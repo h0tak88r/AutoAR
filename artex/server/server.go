@@ -61,6 +61,7 @@ var BuildVersion = "dev"
 type Server struct {
 	autoar *autoarMode   // nil unless AutoAR runs this server (autoar_identity.go)
 	linked linkedSignIns // what linked browsers gave to agents (autoar_linked.go)
+	costs  huntCosts     // of the model calls (autoar_cost.go)
 
 	dreamer       *dreamerService
 	dnslogService dnslogService
@@ -1774,6 +1775,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 // DTO zeroed, which is why callers log the query error instead of assuming it.
 func (s *Server) applyTaskMetrics(dto *TaskDTO, t *Task, metric db.TaskListMetrics) {
 	dto.Tokens = tokenTotalDTO(metric.Tokens)
+	dto.Cost = s.huntCost(t.ID) // AutoAR
 	// prefer the live in-memory heartbeat (fresher) and fall back to the
 	// persisted max activity time (survives restarts) for run-duration display.
 	dto.LastActivity = metric.LastActivity

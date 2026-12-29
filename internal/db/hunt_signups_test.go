@@ -18,7 +18,7 @@ func TestHuntSignups(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	allow := func() string {
 		t.Helper()
-		id, err := AllowHuntSignups("h1", "acme", "ann")
+		id, err := AllowHuntSignups("h1", "acme", "", "ann")
 		if err != nil || len(id) < 20 {
 			t.Fatalf("allow: %q %v", id, err)
 		}
@@ -114,7 +114,7 @@ func TestMoreHuntSignups(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	hunt := func(task int64) string {
 		t.Helper()
-		id, err := AllowHuntSignups("h1", "acme", "ann")
+		id, err := AllowHuntSignups("h1", "acme", "", "ann")
 		if err == nil {
 			err = SetHuntSignupsTask(id, task)
 		}

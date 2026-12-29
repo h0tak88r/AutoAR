@@ -71,7 +71,7 @@ type availableSource struct {
 func classifyProvider(p *providerHealth, stat subdomains.SourceStat, haveStat bool) {
 	switch {
 	case !p.Exists:
-		p.Health, p.Detail = "missing", "subfinder has no source by this name — the key is ignored on every scan"
+		p.Health, p.Detail = "missing", "subfinder has no source by this name, so no scan uses the key"
 	case p.Keys == 0:
 		p.Health, p.Detail = "unconfigured", "no key set"
 	case !haveStat || stat.Runs == 0:
@@ -79,9 +79,9 @@ func classifyProvider(p *providerHealth, stat subdomains.SourceStat, haveStat bo
 	case stat.ResultsTotal > 0:
 		p.Health, p.Detail = "working", "has returned subdomains"
 	case stat.Errors > 0:
-		p.Health, p.Detail = "failing", "every run errored and it has never returned a subdomain — check the key"
+		p.Health, p.Detail = "failing", "every run failed and it never found a subdomain; check the key"
 	case stat.Skipped:
-		p.Health, p.Detail = "skipped", "subfinder skipped this source — usually a credential it could not parse"
+		p.Health, p.Detail = "skipped", "subfinder skipped this source, usually because it could not read the key"
 	default:
 		p.Health, p.Detail = "quiet", "runs without error but has never returned a subdomain"
 	}

@@ -1,10 +1,10 @@
 package api
 
 // Platform submissions: the operator's own reports on HackerOne, Bugcrowd,
-// YesWeHack and Cantina, read with the accounts in Settings every 15 minutes
-// so the Findings tab shows where each report stands. When a report's state or
-// severity changes or a bounty is awarded, one bell notification and one Discord
-// message say so (never the amount: members read both). A report that no finding
+// YesWeHack, Cantina and JetBrains, read with the accounts in Settings every 15
+// minutes so the Findings tab shows where each report stands. When a report's state
+// or severity changes, a bounty is awarded or (JetBrains) somebody writes a comment,
+// one bell notification and one Discord message say so (never the amount: members read both). A report that no finding
 // has a link to gets a finding of its own.
 
 import (
@@ -97,7 +97,7 @@ func runSubmissionsSync() bool {
 	for _, p := range []struct {
 		key   string
 		fetch func() ([]db.PlatformSubmission, int, error)
-	}{{"h1", fetchH1}, {"bc", fetchBCSubmissions}, {"ywh", fetchYWHSubmissions}, {"cantina", fetchCantinaSubmissions}} {
+	}{{"h1", fetchH1}, {"bc", fetchBCSubmissions}, {"ywh", fetchYWHSubmissions}, {"cantina", fetchCantinaSubmissions}, {"jb", fetchJBSubmissions}} {
 		var rows []db.PlatformSubmission
 		var n int
 		var err error
@@ -173,7 +173,7 @@ func submissionsErrText(err error) string {
 	return s
 }
 
-var submissionsPlatformNames = map[string]string{"h1": "HackerOne", "bc": "Bugcrowd", "ywh": "YesWeHack", "cantina": "Cantina"}
+var submissionsPlatformNames = map[string]string{"h1": "HackerOne", "bc": "Bugcrowd", "ywh": "YesWeHack", "cantina": "Cantina", "jb": "JetBrains"}
 
 // submissionsNews says what happened to a report: "new → triaged (high)", "severity medium →
 // high", "triaged → resolved (high), bounty awarded".
@@ -198,6 +198,9 @@ func submissionsNews(c db.SubmissionChange, bold string) string {
 	}
 	if c.Awarded {
 		news = append(news, bold+"bounty awarded"+bold)
+	}
+	if c.Commented {
+		news = append(news, bold+"new comment"+bold)
 	}
 	return strings.Join(news, ", ")
 }
@@ -864,8 +867,8 @@ func apiListSubmissions(c *gin.Context) {
 		}
 	}
 	submissionsStateMu.Lock()
-	platforms := make([]submissionsPlatformState, 0, 3)
-	for _, k := range []string{"h1", "bc", "ywh", "cantina"} {
+	platforms := make([]submissionsPlatformState, 0, 5)
+	for _, k := range []string{"h1", "bc", "ywh", "cantina", "jb"} {
 		if st, ok := submissionsState[k]; ok {
 			platforms = append(platforms, st)
 		}

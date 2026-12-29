@@ -61,7 +61,7 @@ func fetchBizonePrograms(ctx context.Context, sessionCookie string) ([]bbscope.P
 		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			resp.Body.Close()
-			return nil, fmt.Errorf("BI.ZONE session rejected (%d) — paste a fresh sessionid cookie", resp.StatusCode)
+			return nil, fmt.Errorf("BI.ZONE session rejected (%d); paste a fresh sessionid cookie", resp.StatusCode)
 		}
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()

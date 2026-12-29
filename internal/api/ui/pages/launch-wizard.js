@@ -17,14 +17,14 @@
  { id: 'pipeline', cat: 'Asset discovery', title: 'Root Pipeline', accent: '#10b981', badge: 'multi-root',
  blurb: 'Enumerate roots, hosts, optional nuclei. Collect-only mode just fills the asset DB.' },
  { id: 'ports', cat: 'Asset discovery', title: 'Open Ports', accent: '#22d3ee', badge: 'corpus',
- blurb: 'naabu top-100 ports over every live host (or one root) — unlocks appliance/gateway CVEs.' },
+ blurb: 'naabu top-100 ports over every live host (or one root). Finds appliances and gateways with known CVEs.' },
  // ── Subdomain intel ──
  { id: 'subdomains', cat: 'Subdomain intel', title: 'Subdomain Enumeration', accent: '#a78bfa', badge: 'per-domain',
- blurb: 'Passive sources only (no workflow) — fast asset list for a domain.' },
+ blurb: 'Passive sources only (no workflow): a fast asset list for a domain.' },
  { id: 'livehosts', cat: 'Subdomain intel', title: 'Live Hosts', accent: '#34d399', badge: 'per-domain',
  blurb: 'httpx liveness filter over a domain known subdomains.' },
  { id: 'cnames', cat: 'Subdomain intel', title: 'CNAME Records', accent: '#fbbf24', badge: 'per-domain',
- blurb: 'Collect CNAMEs — dangling/third-party takeover leads.' },
+ blurb: 'Collect CNAMEs: leads for dangling and third-party takeovers.' },
  { id: 'dns-takeover', cat: 'Subdomain intel', title: 'DNS Takeover', accent: '#f87171', badge: 'per-domain',
  blurb: 'Check a domain subdomains for takeover-able DNS records.' },
  { id: 'dns', cat: 'Subdomain intel', title: 'DNS (unified)', accent: '#a3e635', badge: 'per-domain',
@@ -52,9 +52,9 @@
     { id: 'cves', cat: 'Vulnerabilities', title: 'CVE templates', accent: '#c084fc', badge: 'scheduled', only: true,
       blurb: 'A few CVEs each run, every CVE once, with its official nuclei template on every live host.' },
  { id: 'nuclei-domain', cat: 'Vulnerabilities', title: 'Nuclei (domain)', accent: '#9333ea', badge: 'per-domain',
- blurb: 'Full nuclei suite over one domain — mode picks the template set.' },
+ blurb: 'Full nuclei suite over one domain. The mode picks the template set.' },
  { id: 'zerodays', cat: 'Vulnerabilities', title: 'Zerodays', accent: '#ef4444', badge: 'per-domain',
- blurb: 'React2Shell / MongoDB / WP zeroday checks for a domain, plus opt-in CVE verifiers (smarty, zammad, php2shell) — blank domain runs the verifiers corpus-wide.' },
+ blurb: 'React2Shell / MongoDB / WP zeroday checks for a domain.' },
  { id: 'misconfig', cat: 'Vulnerabilities', title: 'Cloud Misconfig', accent: '#f59e0b', badge: 'per-domain',
  blurb: 'Cloud misconfiguration scan across a domain assets.' },
  { id: 'asr', cat: 'Vulnerabilities', title: 'ASR', accent: '#fb7185', badge: 'per-domain',
@@ -107,7 +107,7 @@
 
  const webhookField = () => field('Send this scan\u2019s alerts to its own webhook (optional)', '<input id="wiz-webhook" type="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/\u2026">');
 
- const NUCLEI_MODES = [['full', 'full — all templates'], ['cves', 'cves — CVE templates'], ['panels', 'panels — login panels'], ['default-logins', 'default-logins'], ['vulnerabilities', 'vulnerabilities (non-CVE)']];
+ const NUCLEI_MODES = [['full', 'full: all templates'], ['cves', 'cves: CVE templates'], ['panels', 'panels: login panels'], ['default-logins', 'default-logins'], ['vulnerabilities', 'vulnerabilities (non-CVE)']];
 
  // Forms. Generic per-domain form first, specialized ones after.
  const domainForm = () => input('wiz-domain', 'Domain (e.g. example.com)');
@@ -132,11 +132,7 @@
  check('wiz-csp-all', 'Sweep every live host of every program (out-of-scope and paused programs are skipped)'),
  misconfig: domainForm,
  firebase: domainForm,
- zerodays: () => input('wiz-domain', 'Domain (blank = corpus, only with a verifier below)') +
- `<div style="font-size:10.5px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--text-muted);margin:4px 0 8px">Extra CVE verifiers (corpus-capable)</div>` +
- check('wiz-z-smarty', 'Smarty cache-poisoning (CVE-2026-82531)') +
- check('wiz-z-zammad', 'Zammad WS session disclosure (CVE-2026-102489)') +
- check('wiz-z-php2shell', 'php2shell session-fixation (CVE-2026-109618/19)'),
+ zerodays: domainForm,
  // scanASR takes modes 1-5 and defaults to 5; "mode 0" used to run 5.
  asr: () => domainForm() + select('wiz-mode', [['5', 'mode 5 (deepest, default)'], ['4', 'mode 4'], ['3', 'mode 3'], ['2', 'mode 2'], ['1', 'mode 1 (fastest)']], 'width:220px'),
  'nuclei-domain': () => domainForm() + select('wiz-mode', NUCLEI_MODES, 'width:260px'),
@@ -167,9 +163,9 @@
  input('wiz-threads', 'Threads (default 30)', 'width:140px') +
  input('wiz-maxroots', 'Max roots (0 = all)', 'width:140px') +
  check('wiz-newonly', 'New roots only (skip roots that already have subdomains)', true) +
- check('wiz-collectonly', 'Collect only (no nuclei — just fill assets)') +
+ check('wiz-collectonly', 'Collect only (no nuclei, only fill the assets)') +
  area('wiz-template', 'Optional nuclei template (blank = default)'),
- ports: () => input('wiz-root', 'Root domain (optional — blank = ALL live hosts)'),
+ ports: () => input('wiz-root', 'Root domain (optional: empty = all live hosts)'),
  };
 
   let current = null;
@@ -331,22 +327,6 @@
  endpoint = '/api/ports/run';
  payload = { root: val('wiz-root') || undefined, name };
  break;
- case 'zerodays': {
- const ver = [];
- if (chk('wiz-z-smarty')) ver.push('CVE-2026-82531');
- if (chk('wiz-z-zammad')) ver.push('CVE-2026-102489');
- if (chk('wiz-z-php2shell')) ver.push('CVE-2026-109618', 'CVE-2026-109619');
- endpoint = '/scan/zerodays';
- if (!domain) {
- if (!ver.length) throw new Error('Domain is required (or pick a corpus verifier below)');
- payload = { cves: ver }; // verifier-only corpus run
- } else if (ver.length) {
- payload = { domain, cves: ['CVE-2025-55182', 'CVE-2025-14847', 'CVE-2026-63030', ...ver] };
- } else {
- payload = { domain }; // core defaults, unchanged
- }
- break;
- }
  case 'nuclei-domain':
  if (!domain) throw new Error('Domain is required');
  endpoint = '/scan/nuclei';

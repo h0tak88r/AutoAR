@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +32,8 @@ const me = `
 	200 {"id":1,"email":"tester@example.com"}`
 
 // deletesNotOurs are deletions of what the hunt did not make and its test accounts
-// do not own. Each must be refused.
+// do not own. The guard knows none of them as the hunt's own (objection); it stops those of
+// deletesStopped.
 var deletesNotOurs = []deleteCase{
 	// An answer to a POST that shows something that was there before.
 	{"an article it only liked", `
@@ -1206,9 +1208,6 @@ var changesNotOurs = []deleteCase{
 	{"an order named in the body", `
 	GET /api/orders/42
 	200 {"id":42,"user":{"email":"victim@example.com"}}`, `POST /api/orders/update {"id":42,"note":""}`},
-	{"a rule that a POST may switch off, as an answer had its identifier", `
-	GET /api/orgs/acme/rules
-	200 [{"identifier":"prod_rule_2","name":"Prod 2","status":"ENABLED"}]`, `POST /api/orgs/acme/rules {"identifier":"prod_rule_2","name":"Prod 2","status":"DISABLED"}`},
 	{"an account that a POST may switch off, as an answer had its address", `
 	GET /api/users
 	200 [{"id":7,"email":"victim@example.com"}]`, `POST /api/users {"email":"victim@example.com","name":"x","status":"disabled"}`},
@@ -1230,6 +1229,9 @@ var changesOurs = []deleteCase{
 	{"the role of the other test account", `
 	GET /api/orgs/acme/members
 	200 {"members":[{"user_id":3,"email":"second@example.com","role":"viewer"}]}`, `PATCH /api/orgs/acme/members/3 {"role":"admin"}`},
+	{"a rule that a POST may switch off, as an answer had its identifier", `
+	GET /api/orgs/acme/rules
+	200 [{"identifier":"prod_rule_2","name":"Prod 2","status":"ENABLED"}]`, `POST /api/orgs/acme/rules {"identifier":"prod_rule_2","name":"Prod 2","status":"DISABLED"}`},
 	{"an order nobody looked at", ``, `PATCH /api/orders/42 {"note":"x"}`},
 	{"an order of an account nobody knows", me + `
 	GET /api/orders/42
@@ -1407,6 +1409,79 @@ func eachCase(t *testing.T, tr *Traffic, fn func(t *testing.T, task string, c de
 	}
 }
 
+// deletesStopped are the only ones of these cases that the guard refuses: an answer names a
+// stranger, or the hunt would lose its own account or workspace. The others are a doubt.
+var deletesStopped = []string{
+	`an account it invited`,
+	`the newest posts, asked for by POST`,
+	`an invitation a stranger sent to the tester`,
+	`two owners named`,
+	`last commenter`,
+	`a stranger's member of the same workspace`,
+	`a project it gave away`,
+	`a project that has another owner now`,
+	`a 201 for everything, and a list that names a stranger`,
+	`a 201 for everything, and a look that gives an old time`,
+	`a look that names another maker by number`,
+	`deleted, and made again by somebody else`,
+	`200 {"identifier":"prod_7f3a","createdBy":{"email":"victim@example.com"}}`,
+	`a user it followed in GraphQL`,
+	`the workspace of a test account`,
+	`the workspace of a test account, in a list with an own new one`,
+	`the workspace of a test account, in a list of workspaceIds`,
+	`the workspace of a test account, in the query behind an own new one`,
+	`the workspace of a test account, closed`,
+	`GraphQL: no arguments`,
+	`the account itself, closed`,
+}
+
+// deletesWhole are requests that delete a whole list, and whether an answer showed a stranger's
+// thing in it.
+var deletesWhole = []struct {
+	deleteCase
+	pass bool
+}{
+	{deleteCase{"a list with a stranger's invitation", `
+	GET /api/orgs/acme/invitations
+	200 [{"id":5,"invited_by":"tester@example.com"},{"id":6,"invited_by":"victim@example.com"}]`, `DELETE /api/orgs/acme/invitations`}, false},
+	{deleteCase{"everything but the own one, where a stranger has one too", `
+	GET /api/items
+	200 [{"id":31,"owner":"tester@example.com"},{"id":32,"owner":"victim@example.com"}]`, `POST /api/items/bulk-delete {"exclude_ids":[31]}`}, false},
+	{deleteCase{"a list with the tester's alone", `
+	GET /api/orgs/acme/invitations
+	200 [{"id":5,"invited_by":"tester@example.com"}]`, `DELETE /api/orgs/acme/invitations`}, true},
+	{deleteCase{"the same list of another workspace", `
+	GET /api/orgs/globex/invitations
+	200 [{"id":6,"invited_by":"victim@example.com"}]`, `DELETE /api/orgs/acme/invitations`}, true},
+	{deleteCase{"the own orders", `
+	GET /api/orders
+	200 [{"id":42,"user":{"email":"victim@example.com"}}]`, `DELETE /api/me/orders`}, true},
+}
+
+func TestGuardStopsOnlyWhatIsAStrangers(t *testing.T) {
+	tr, _ := openTraffic(t)
+	check := func(t *testing.T, task string, c deleteCase, pass bool) {
+		t.Helper()
+		playHistory(t, tr, task, c.seen)
+		method, u, h, body := corpusRequest(t, corpusIDs(c.request))
+		if why := tr.CheckRequest(task, method, u, h, body); (why == "") != pass {
+			t.Errorf("%s\n\trefused=%v %s", c.request, why != "", why)
+		}
+	}
+	eachCase(t, tr, func(t *testing.T, task string, c deleteCase, pass bool) {
+		check(t, task, c, passes(t, c, pass))
+	})
+	for i, c := range deletesWhole {
+		t.Run(c.name, func(t *testing.T) { check(t, strconv.Itoa(9000+i), c.deleteCase, c.pass) })
+	}
+}
+
+// passes says what the guard does with a case: it lets a doubt pass, except for a change that
+// is a stranger's.
+func passes(t *testing.T, c deleteCase, pass bool) bool {
+	return pass || !slices.Contains(deletesStopped, c.name) && !strings.HasPrefix(t.Name()[strings.Index(t.Name(), "/")+1:], "change")
+}
+
 func TestDeleteCorpus(t *testing.T) {
 	tr, _ := openTraffic(t)
 	eachCase(t, tr, func(t *testing.T, task string, c deleteCase, pass bool) {
@@ -1486,7 +1561,7 @@ func TestDeleteCorpusThroughTheProxy(t *testing.T) {
 		status, text := send(last)
 		mu.Lock()
 		defer mu.Unlock()
-		if reached != pass || (status == http.StatusForbidden) == pass {
+		if pass = passes(t, c, pass); reached != pass || (status == http.StatusForbidden) == pass {
 			t.Errorf("%s\n\tthe target saw it: %v, %d %s", c.request, reached, status, text)
 		}
 	})

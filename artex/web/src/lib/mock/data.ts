@@ -7,6 +7,7 @@ import type {
   Activity,
   Agent,
   AgentDetail,
+  AgentModels,
   Asset,
   Audit,
   Blocker,
@@ -21,11 +22,13 @@ import type {
   HuntProgram,
   HuntProgramDetail,
   HuntProgramRef,
+  HuntSchedule,
   HuntTestAccount,
   InterceptApprovalRow,
   InterceptAudit,
   InterceptPending,
   InterceptRule,
+  ListedModel,
   LLMPoolStatus,
   LLMProfile,
   LLMTask,
@@ -92,6 +95,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     active_llm_profile_id: 1,
     llm_failover_state: "ready",
     source_task_ids: [],
+    cost: { usd: 5.16, plan_calls: 0, unpriced_calls: 0 },
     tokens: { input_tokens: 1284500, output_tokens: 96320, cache_read_tokens: 890400, cache_write_tokens: 132000 },
   },
   {
@@ -123,6 +127,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     active_llm_profile_id: 1,
     llm_failover_state: "ready",
     source_task_ids: ["t-acme-web"],
+    cost: { usd: 0.004, plan_calls: 0, unpriced_calls: 0 },
     tokens: { input_tokens: 642300, output_tokens: 51200, cache_read_tokens: 401000, cache_write_tokens: 60000 },
   },
   {
@@ -153,6 +158,7 @@ export const tasks: (Task & { target_gate_opt_out?: boolean })[] = [
     active_llm_profile_id: 2,
     llm_failover_state: "ready",
     source_task_ids: ["t-acme-web", "t-acme-api"],
+    cost: { usd: 0, plan_calls: 122, unpriced_calls: 0 },
     tokens: { input_tokens: 233000, output_tokens: 18700, cache_read_tokens: 120000, cache_write_tokens: 22000 },
   },
   {
@@ -4790,6 +4796,83 @@ const ownPrograms = new Map<string, OwnProgram>();
 export const huntTestAccounts: HuntTestAccount[] = [
   { id: 1, host: "app.acme.example.com", login: "hunter+a", role: "user", note: "attacker", sign_in: "ok" },
   { id: 2, host: "app.acme.example.com", login: "hunter+b", role: "user", note: "victim", sign_in: "expired" },
+];
+
+// The demo reads "site,login,password,role"; AutoAR's own reader knows more.
+export function importTestAccounts({ text, site, check }: { text: string; site?: string; check?: boolean }) {
+  const rows = text
+    .split("\n")
+    .map((l, i) => ({ line: i + 1, cells: l.split(",").map((cell) => cell.trim()) }))
+    .filter(({ cells }) => cells.length > 2 && cells[1] !== "login")
+    .map(({ line, cells: [host, login, , role = ""] }) => ({ line, host: host || site || "", login, role, note: "" }));
+  if (check) return { rows, needs_site: rows.filter((r) => !r.host).length };
+  const added = rows.map(({ line: _, ...row }, i) => ({ id: huntTestAccounts.length + i + 1, ...row }));
+  huntTestAccounts.push(...added);
+  return { added: added.length, updated: 0, ids: added.map((a) => a.id) };
+}
+
+const automatic = { provider: "", model: "" };
+const opus = { provider: "claudecode", model: "claude-opus-5-6" };
+const flash = { provider: "commandcode", model: "deepseek/deepseek-v4.1-flash" };
+
+export const agentModels: AgentModels = {
+  agents: [
+    ...agents.map((a) => ({
+      key: a.key,
+      name: a.name,
+      ...automatic,
+      usual: ["goals", "planner"].includes(a.key) ? opus : flash,
+    })),
+    { key: "dreamer", name: "Dreamer", provider: "claudecode", model: "claude-mythos-5-2", usual: opus },
+  ],
+  providers: [
+    { id: "commandcode", name: "Command Code", ready: true, lists: true },
+    { id: "vercel", name: "Vercel", ready: true, lists: true },
+    { id: "zai", name: "Z.ai (GLM)", ready: false, lists: false },
+    {
+      id: "claudecode",
+      name: "Claude Code (your plan)",
+      ready: true,
+      lists: false,
+      note: "Your Claude plan works only in hunts that an admin started. In other hunts, and while the plan is at its limit, the automatic model takes over.",
+      models: [{ id: "claude-opus-5-6" }, { id: "claude-mythos-5-2" }, { id: "claude-sonnet-5-6" }],
+    },
+  ],
+};
+
+export const listedModels: ListedModel[] = [
+  { id: "deepseek/deepseek-v4.1-flash", context: 1_000_000 },
+  { id: "deepseek/deepseek-v4.1-pro", context: 1_000_000 },
+  { id: "zai/glm-5.3", context: 200_000 },
+];
+
+export const huntSchedules: HuntSchedule[] = [
+  {
+    id: 1,
+    name: "Weekly Acme",
+    starts_at: "2026-12-26T03:00",
+    timezone: "Africa/Cairo",
+    repeat: "weekly",
+    form: { program: "Acme" },
+    body: {
+      platform: "h1",
+      handle: "acme",
+      targets: ["app.acme.example.com"],
+      instructions: "",
+      limits: null,
+      test_account_ids: [1],
+      workers: 3,
+      blind: true,
+      signups: false,
+      description: "",
+      goal: "Find an IDOR between two accounts.",
+      timeout_minutes: 90,
+      intercept_rules: null,
+      credentials: null,
+      target_gate: null,
+      turbo: false,
+    },
+  },
 ];
 
 const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();

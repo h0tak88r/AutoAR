@@ -56,6 +56,28 @@ test('a scheduled scan row is inert text and links each scan of the last run', (
   assert.match(html, /Every day at 03:00/);
 });
 
+test('a scheduled hunt links to its hunts and is edited in the New hunt form', async () => {
+  const { w, sent } = load();
+  const hunt = schedule({ id: 8, kind: 'hunt', scan_type: 'hunt', name: 'Weekly', target: 'Acme · everything in scope', last_run_at: 1798164000, last_scans: ['12'] });
+  const html = w.ScanSchedules.rowHTML(hunt);
+  assert.match(html, /href="\/hunts\/function\/tasks\/detail\/\?id=12" data-ss-hunt="12"/);
+  assert.doesNotMatch(html, /\/scans\//);
+  assert.match(html, /Hunt · Acme · everything in scope/);
+  assert.doesNotMatch(w.ScanSchedules.rowHTML({ ...hunt, last_failed: true, last_note: 'paused' }), /<a /, 'the kept hunt is an older one');
+  const opened = [];
+  w.HuntEnginePage = { open: (p) => opened.push(p) };
+  w.openLaunchWizard = () => opened.push('wizard');
+  await w.ScanSchedules.act('edit', hunt);
+  await w.ScanSchedules.act('edit', schedule({}));
+  assert.deepEqual(opened, ['/function/tasks/?schedule=8', 'wizard']);
+  let asked = '';
+  w.uiConfirm = async (text) => { asked = text; return false; };
+  await w.ScanSchedules.act('delete', hunt);
+  assert.match(asked, /The hunts it started stay/);
+  await w.ScanSchedules.act('pause', hunt);
+  assert.deepEqual(sent, [['PATCH', '/api/scan-schedules/8', { enabled: false }]]);
+});
+
 test('ended schedules are out of the way, a failed one stays in sight', () => {
   const { w, known } = load();
   w.ScanSchedules.set([schedule({ name: 'Live one' }), schedule({ id: 2, name: 'Done one', state: 'ended' }), schedule({ id: 3, name: 'Broken one', state: 'ended', last_failed: true, last_note: 'no live hosts' })]);

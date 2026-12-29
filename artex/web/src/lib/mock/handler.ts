@@ -22,6 +22,8 @@ import type {
   FindingRetest,
   FindingTraffic,
   FindingTrafficBinding,
+  HuntScheduleBody,
+  HuntWhen,
   IntentAsset,
   NotificationFilter,
   OwnProgram,
@@ -1155,6 +1157,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/autoar/programs/own" && m === "POST") return D.addOwnProgram(b as unknown as OwnProgram);
   if (path === "/autoar/hunt/engine/test-accounts") return { accounts: D.huntTestAccounts };
+  if (path === "/autoar/test-accounts/import")
+    return D.importTestAccounts(b as { text: string; site?: string; check?: boolean });
   if (seg[0] === "autoar" && seg[3] === "tasks" && seg[5] === "test-accounts" && m === "GET") {
     return { accounts: D.huntTestAccounts };
   }
@@ -1163,6 +1167,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       available: true,
       mailboxes: ["tester@example.com"],
       address: "hunter-7@wearehackerone.com",
+      addresses: ["hunter-7@wearehackerone.com", "hunter-8@wearehackerone.com"],
       all_mail: true,
     };
   }
@@ -1184,6 +1189,27 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path.startsWith("/autoar/hunt/engine/browser-links/") && m === "DELETE") {
     mockBrowserLinks = mockBrowserLinks.filter((link) => String(link.id) !== seg[4]);
     return;
+  }
+  if (path.startsWith("/autoar/hunt/engine/schedules")) {
+    if (m === "GET") return { schedules: D.huntSchedules };
+    const { payload, ...time } = b as unknown as { payload: HuntScheduleBody; at: string } & HuntWhen;
+    const old = D.huntSchedules.find((s) => String(s.id) === seg[4]);
+    const schedule = {
+      ...time,
+      id: old?.id ?? Date.now(),
+      name: String(b.name ?? ""),
+      starts_at: time.at,
+      body: payload,
+    };
+    if (old) Object.assign(old, schedule);
+    else D.huntSchedules.push(schedule);
+    return schedule;
+  }
+  if (path === "/autoar/hunt/engine/agent-models") return structuredClone(D.agentModels);
+  if (path.startsWith("/autoar/hunt/engine/agent-models/")) {
+    if (m === "GET") return { models: D.listedModels };
+    const agent = D.agentModels.agents.find((a) => a.key === seg[4]);
+    return { agent: agent && Object.assign(agent, b), note: "" };
   }
   if (path === "/autoar/hunt/engine/tasks" && m === "POST") {
     const created = route("POST", "/tasks", ["tasks"], new URLSearchParams(), {

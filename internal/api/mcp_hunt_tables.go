@@ -16,7 +16,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 	other: map[string]string{"start": "create", "stop": "pause", "answer": "hunt_approvals", "approve": "hunt_approvals"},
 	actions: []huntAction{
 		{"", "", "", "Read"},
-		{"list", "GET /api/tasks", "limit", "number, state, goals, findings and page of each hunt"},
+		{"list", "GET /api/tasks", "limit", "number, state, goals, findings, cost of the model calls and page of each hunt"},
 		{"status", "GET /api/tasks/{id} + GET /api/tasks/{id}/goals + GET /api/tasks/{id}/constraints + GET /api/tasks/{id}/outcome", "", "one hunt: its goals and rules with their ids, its results in numbers"},
 		{"observations", "GET /api/exploration/nodes?task={id}", "kind q page", "what its agents noted, the latest first; kind=intent lists its checks"},
 		{"coverage", "GET /api/tasks/{id}/coverage", "", "what was tested, and what is left"},
@@ -43,10 +43,15 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		{"program", "GET /api/hunt/engine/programs/{platform}/{handle}", "", "its scope, its rules and the usual limits"},
 		{"accounts", "GET /api/hunt/engine/test-accounts?program={handle}", "platform", "saved test accounts for hunt.test_account_ids; with platform also the sign-ins the program hands out, their ids are below 0"},
 		{"signups", "GET /api/hunt/engine/signups?platform={platform}&handle={handle}", "", "whether a hunt can sign up by itself; missing names what is off: server is AUTOAR_HUNT_ALLOW_SENSITIVE, mailbox a connected Gmail"},
-		{"signups_left", "GET /api/hunt/engine/signups/{id}", "", "how many addresses for accounts a hunt has used, and its limit (admin)"},
-		{"signups_more", "POST /api/hunt/engine/signups/{id}/more", "", "5 more for a hunt, up to 20 in all, when the person has decided it (admin); then answer its blocker in hunt_approvals"},
+		{"signups_left", "GET /api/hunt/engine/signups/{id}", "", "how many addresses for accounts a hunt has used, and its limit"},
+		{"signups_more", "POST /api/hunt/engine/signups/{id}/more", "", "5 more for a hunt, up to 20 in all, when the person has decided it; then answer its blocker in hunt_approvals"},
 		{"create", "POST /api/hunt/engine/tasks", "hunt:spread!", "starts a hunt on a program"},
 		{"create_free", "POST /api/tasks", "turbo=false target_gate=true hunt:spread!", "starts one without a program: only when the person names the target and says that they may test it. hunt then needs description and goal"},
+		{"schedules", "GET /api/hunt/engine/schedules", "", "hunts that start later or again and again; the Scans page shows them too"},
+		{"schedule", "POST /api/hunt/engine/schedules", "hunt>payload:form! at! timezone repeat", "starts a hunt on a program later: only when the person asks for a time or a repeat, and says yes to it. The scope is read again before each run, and one is left out while the last hunt runs or is paused. Each run uses the models' credit"},
+		{"schedule_edit", "PATCH /api/hunt/engine/schedules/{item}", "hunt>payload:form at timezone repeat enabled", "enabled=false pauses it"},
+		{"schedule_run", "POST /api/hunt/engine/schedules/{item}/run", "", "starts its hunt now, out of turn"},
+		{"schedule_delete", "DELETE /api/hunt/engine/schedules/{item}", "confirm:same!", "the hunts it started stay"},
 		{"pause", "POST /api/tasks/{id}/control", "action=pause", "this is also how a hunt is stopped"},
 		{"resume", "POST /api/tasks/{id}/control", "action=resume", ""},
 		{"resume_planning", "POST /api/tasks/{id}/control", "action=resume_planning", ""},
@@ -147,6 +152,9 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		"state":        strProp("filter (archives)"),
 		"enabled":      boolProp("on or off"),
 		"minutes":      intProp("minutes to add"),
+		"at":           strProp("schedule: first run, \"2026-12-26 03:00\", or \"03:00\" for the next time it is that late"),
+		"timezone":     strProp("time zone of at, e.g. Africa/Cairo (default UTC); use the operator's"),
+		"repeat":       strProp("once (default) | daily | weekly | monthly"),
 		"ids":          strArrProp("ids of assets"),
 		"rules":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "templates: as hunt.intercept_rules; asset_add: {kind: domain | ip | cidr, value}"},
 		"username":     strProp("user name of a test account"),
@@ -175,7 +183,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 	}}
 
 // huntOfProgram are the fields of the form that only a hunt on a program has.
-var huntOfProgram = []string{"platform", "handle", "targets", "limits", "instructions", "test_account_ids", "signups", "blind"}
+var huntOfProgram = []string{"platform", "handle", "targets", "limits", "instructions", "test_account_ids", "signups", "signup_address", "blind"}
 
 const huntDeletesWords = "assets | traffic | files | findings | llm_records"
 
@@ -194,9 +202,10 @@ var huntFormProp = map[string]any{"type": "object", "description": "the New hunt
 	"workers":                intProp("checks at the same time, 1 to 20"),
 	"timeout_minutes":        intProp("time limit, 0 = none"),
 	"blind":                  boolProp("true: the agents are not told what AutoAR already knows"),
-	"test_account_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "saved test accounts, ids from accounts (admin). Left out: the ones that have a saved sign-in; []: none"},
+	"test_account_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "saved test accounts, ids from accounts. Left out: the ones that have a saved sign-in; []: none"},
 	"credentials":            map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "typed test accounts {domain, username, password, note}"},
-	"signups":                boolProp("it may sign up with the connected Gmail (admin)"),
+	"signups":                boolProp("it may sign up with the connected Gmail"),
+	"signup_address":         strProp("the researcher address it signs up with, one of addresses from signups; left out: the first"),
 	"turbo":                  boolProp("true gives approvals by itself, but opens no new host"),
 	"target_gate":            boolProp("calls to hosts outside the scope wait for an approval (default true)"),
 	"auto_open_hosts":        boolProp("true: a new host that the hunt asks for opens at once, without a person. What is excluded, private, refused or closed again by a person stays closed (default false)"),
@@ -227,7 +236,7 @@ var huntApprovalsTool = &huntTool{name: "hunt_approvals", numbers: true,
 		{"history", "GET /api/intercept/history", "status source>decision_source by>decided_by page:int limit>size", "what was decided, and by whom"},
 		{"history_of", "GET /api/intercept/task/{id}", "status source>decision_source by>decided_by page:int limit>size", "the same for one hunt"},
 		{"decided", "GET /api/intercept/history/{item} + GET /api/intercept/history/{item}/execution", "", "one decision, and what the command did then"},
-		{"blockers", "GET /api/tasks/{id}/blockers", "", "what one hunt waits for. kind=host is settled with decide and its id, the others with answer or not_needed. account=true: an admin can give it one of hunt_runs action=saved_accounts with saved_account_add, then answer. host or hosts in another kind: it asks to open those, see open_host. signups=true: its sign-ups are used up, see hunt_runs action=signups_more, then answer"},
+		{"blockers", "GET /api/tasks/{id}/blockers", "", "what one hunt waits for. kind=host is settled with decide and its id, the others with answer or not_needed. account=true: give it one of hunt_runs action=saved_accounts with saved_account_add, then answer. host or hosts in another kind: it asks to open those, see open_host. signups=true: its sign-ups are used up, see hunt_runs action=signups_more, then answer"},
 		{"answer", "POST /api/tasks/{id}/blockers/{item}", "text>answer!", "gives the hunt what it asked for, also in Turbo mode, and closes the blockers in same too"},
 		{"open_host", "POST /api/tasks/{id}/blockers/{item}", "host>open hosts>open_hosts text>answer", "opens what a blocker asks for, for this hunt alone, and tells the hunt. host is one name that the blocker shows, once more, and its other hosts go on waiting; hosts are all that the person opens of them, and the blocker is answered: the others stay closed. When one of them may not open, none does"},
 		{"not_needed", "POST /api/tasks/{id}/blockers/{item}", "not_needed=true text>answer", "it goes on without"},
@@ -341,7 +350,10 @@ var huntSetupTool = &huntTool{name: "hunt_setup",
 		{"agent_add", "POST /api/agents", "key! name! description", ""},
 		{"agent_edit", "PATCH /api/agents/{id}", "name description", "one you added"},
 		{"agent_delete", "DELETE /api/agents/{id}", "", ""},
-		{"agent_config", "PUT /api/agents/{id}/config", "llm_profile_id:none max_turns run_seconds web_search interactive_shell trigger_run_mode trigger_merge_mode trigger_max_parallel", "llm_profile_id 0 = the usual model"},
+		{"agent_config", "PUT /api/agents/{id}/config", "max_turns run_seconds web_search interactive_shell trigger_run_mode trigger_merge_mode trigger_max_parallel", ""},
+		{"agent_models", "GET /api/hunt/engine/agent-models", "", "the provider and the model of each agent, also of the Dreamer (id dreamer), and the providers to choose from. usual is what an agent without its own has now"},
+		{"agent_model_list", "GET /api/hunt/engine/agent-models/{provider}", "", "the models of a provider that can use tools"},
+		{"agent_model_set", "PUT /api/hunt/engine/agent-models/{id}", "provider model", "gives an agent its own model, also in hunts that run; without provider and model it is on Automatic again"},
 		{"agent_sees", "PUT /api/agents/{id}/visibility", "mcp skill", "ids of MCP servers and names of skills"},
 		{"prompt_versions", "GET /api/agents/{id}/prompts", "", ""},
 		{"prompt_save", "PUT /api/agents/{id}/prompt", "template! note", ""},
@@ -429,13 +441,10 @@ var huntSetupTool = &huntTool{name: "hunt_setup",
 
 		{"", "", "", "System settings"},
 		{"status", "GET /api/hunt/engine/status", "", "whether the hunt engine runs, and what waits"},
-		{"settings", "GET /api/settings + GET /api/settings/noise + GET /api/settings/dnslog + GET /api/settings/ssrf-verification", "", ""},
+		{"settings", "GET /api/settings + GET /api/settings/noise", "", ""},
 		{"settings_set", "PUT /api/settings", "workers task_concurrency_enabled task_concurrency_limit traffic_capture traffic_retention_days agent_traffic_binding llm_record noise_profile " +
 			"web_search_enabled web_search_backend web_search_proxy global_proxy proxy_check_url python_interpreter llm_pool_enabled llm_pool_bind_fallback constraints_inject_planner constraints_inject_worker " +
 			"triage_profile_id triage_min_confidence noa_compaction notify_enabled notify_public_base_url notify_digest_interval_min notify_summary_max_runes notify_assets_max_shown", ""},
-		{"dnslog_set", "PUT /api/settings/dnslog", "enabled server domain", ""},
-		{"dnslog_test", "POST /api/settings/dnslog/test", "", ""},
-		{"ssrf_url_set", "PUT /api/settings/ssrf-verification", "url!", ""},
 		{"web_search_test", "POST /api/settings/web-search/test", "web_search_backend web_search_proxy", ""},
 		{"python_detect", "POST /api/settings/python/detect", "", ""},
 		{"clean_up", "POST /api/gc", "", "removes old work files"},
@@ -513,7 +522,7 @@ var huntTools = []struct {
 	brief bool // the arguments come from action=help
 	about string
 }{
-	{huntRunsTool, false, "The hunts that AutoAR runs with its own agents (the page Hunt), and everything about one of them. " +
+	{huntRunsTool, false, "The hunts that AutoAR runs with its own agents (the page AutoAi), and everything about one of them. " +
 		"When you are told to hunt a program, test it yourself with your own tools and start no hunt here: create one only when the person asks for a hunt in AutoAR, for it costs money. " +
 		"Change a rule, the scope, a goal or a test account only when the person you work for has decided it, and say afterwards what you did. " +
 		"You may do what the owner of your token may do on the page. The schema lists every action with its arguments; one in [ ] may be left out. " +
@@ -525,7 +534,7 @@ var huntTools = []struct {
 	{huntTrafficTool, false, "The HTTP traffic of AutoAR's hunts: search it, read it, send a request again, and keep the requests that prove a finding. " +
 		"Send a request again only to a host you may test. Never over MCP: wiping all traffic. What you captured yourself goes to captured_traffic. " +
 		"The schema lists every action with its arguments; one in [ ] may be left out."},
-	{huntSetupTool, true, "How AutoAR's hunts work: the pages under Hunt besides the hunts themselves. Most changes are for an admin; the engine refuses the others. " +
+	{huntSetupTool, true, "How AutoAR's hunts work: the pages under AutoAi besides the hunts themselves. The MCP servers of the agents are for an admin; everything else is for members too. " +
 		"Change something only when the person you work for has decided it, and say what you did. " +
 		"Call action=help with q first: it lists what an action takes, which goes in fields. " +
 		"Never over MCP, a person does it on the page: keys, passwords, tokens and headers, adding a model, the switch that opens all mail to hunts, and the switch for sensitive tools."},
@@ -542,6 +551,7 @@ func init() {
 // read before, so that what the agent leaves out stays as it is. of is the argument with its
 // id; without it there is only one.
 var huntKeeps = map[string]struct{ list, of string }{
+	"hunt_runs.schedule_edit":        {"GET /api/hunt/engine/schedules", "item"},
 	"hunt_runs.goal_edit":            {"GET /api/tasks/{id}/goals", "item"},
 	"hunt_runs.rule_edit":            {"GET /api/tasks/{id}/constraints", "item"},
 	"hunt_runs.host_rule_edit":       {"GET /api/tasks/{id}/intercept-rules", "item"},
@@ -557,7 +567,6 @@ var huntKeeps = map[string]struct{ list, of string }{
 	"hunt_setup.rule_edit":           {"GET /api/intercept/rules", "id"},
 	"hunt_setup.host_rule_edit":      {"GET /api/asset-intercept/rules", "id"},
 	"hunt_setup.judge_set":           {"GET /api/intercept/judge", ""},
-	"hunt_setup.dnslog_set":          {"GET /api/settings/dnslog", ""},
 	"hunt_setup.model_edit":          {"GET /api/llm/profiles", "id"},
 	"hunt_setup.retry_policy_set":    {"GET /api/llm/retry-policy", ""},
 }
@@ -638,6 +647,8 @@ var huntNotOverMCP = func() map[string]string {
 		"DELETE /api/tasks/{id}/chat/side-questions", "DELETE /api/tasks/{id}/intents/{iid}/side-questions", "DELETE /api/conversations/{id}/side-questions")
 	add("a program that captures traffic sends it", "POST /api/traffic/ingest")
 	add("wiping all traffic is for a person on the page", "DELETE /api/traffic/all")
+	add("hunts use callback addresses of AutoAR", "GET /api/settings/dnslog", "PUT /api/settings/dnslog", "POST /api/settings/dnslog/test")
+	add("an address for proving SSRF belongs into the rules of the hunt whose program asks for it", "GET /api/settings/ssrf-verification", "PUT /api/settings/ssrf-verification")
 	add("it takes a key, so a person does it on the page",
 		"POST /api/llm", "POST /api/llm/models", "POST /api/notify/channels", "POST /api/sync/scopesentry/datasource")
 

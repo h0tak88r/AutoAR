@@ -198,13 +198,13 @@ func buildProgramAccountsCard(platform, handle string, probe map[string]string) 
 	switch {
 	case len(out.Holders) > 0:
 	case out.Source == "live":
-		out.Note = "No account of yours can see this program — it may be a private invite you do not hold, or the handle may be wrong."
+		out.Note = "No account of yours can see this program. It may be private without an invite for you, or the handle is wrong."
 	case len(rows) == 0:
 		out.Note = "No " + strings.ToUpper(platform) + " account is configured yet. Add one under Settings ▸ Platforms."
 	case out.CanProbe:
 		out.Note = "Not recorded yet. check=true asks each account whether it can see this program."
 	default:
-		out.Note = "Not recorded yet, and a live check is not available for this platform — run a Platforms catalog sync to fill it in."
+		out.Note = "Not saved yet, and AutoAR cannot check this platform live. Run a catalog sync on Platforms."
 	}
 	return out
 }
@@ -328,9 +328,9 @@ func probeVerdict(code int) string {
 	case code == http.StatusNotFound || code == http.StatusForbidden:
 		return "no"
 	case code == http.StatusUnauthorized:
-		return "token rejected (401) — refresh this account"
+		return "token rejected (401); refresh this account"
 	case code == http.StatusTooManyRequests:
-		return "rate limited (429) — try again shortly"
+		return "rate limited (429); try again in a moment"
 	case code < 0:
 		return "could not reach the platform"
 	default:

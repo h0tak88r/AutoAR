@@ -629,9 +629,9 @@ func runFindingWriteup(w *db.FindingWriteup) {
 }
 
 // claudeMayWrite tells whether the admin's Claude plan may answer for this report. While the
-// hunts run on OpenCode Go or Command Code it does so only for one the admin asked for.
+// hunts' workers run on another plan it does so only for one the admin asked for.
 func claudeMayWrite(w *db.FindingWriteup) bool {
-	return w.ByAdmin && !(w.ForHunt && huntllm.DeepSeekOnly())
+	return w.ByAdmin && !(w.ForHunt && huntllm.OnPlan())
 }
 
 // writeupAgain repeats a turn whose text was changed while it ran: by a person, then theirs
@@ -662,7 +662,7 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 		return err
 	}
 	if f.Module == "platform-report" {
-		return errors.New("this is a report that is with the platform already")
+		return errors.New("this report was sent to the platform already, so AutoAR does not change it")
 	}
 	before := f.ReportMD
 	parts, err := gatherWriteup(ctx, f, w)

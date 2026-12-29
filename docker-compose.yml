@@ -9,10 +9,10 @@
 # Optional hunt engine (profile: hunt) — needs its own database and three settings
 # in .env first, see docs/HUNT_ENGINE.md:
 #   docker compose --profile hunt up -d --build
-# Its optional helpers (profiles: ghidra, jepa) are in the same guide.
+# Its optional helper (profile: jepa) is in the same guide.
 
-# What those helpers have in common. They read what targets sent, so they hold no
-# rights; only the engine reaches them, and they reach nothing (networks, below).
+# What the containers of that helper have in common. They read what targets sent, so they
+# hold no rights; only the engine reaches them, and they reach nothing (networks, below).
 x-hunt-helper: &hunt-helper
     read_only: true
     cap_drop:
@@ -239,8 +239,6 @@ services:
             - OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT
             - OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT
             - ARTEX_OTEL_CAPTURE_REASONING
-            - ARTEX_GHIDRA_URL
-            - ARTEX_GHIDRA_API_KEY
             # The token turns the world model on.
             - ARTEX_JEPA_TOKEN
             - ARTEX_JEPA_URL=${ARTEX_JEPA_TOKEN:+http://jepa:8790}
@@ -286,29 +284,6 @@ services:
             options:
                 max-size: "10m"
                 max-file: "3"
-
-    # Ghidra, for the engine's ghidra_* tools (--profile ghidra). It analyses one file
-    # at a time and never runs it. The image exists for amd64 only.
-    ghidra:
-        <<: *hunt-helper
-        image: biniamfd/ghidra-headless-rest:1.2.1@sha256:971591a3a8448d8ed969079b452306e806f36079c3ddd298f4a618d6e2f1442d
-        container_name: autoar-ghidra
-        profiles:
-            - ghidra
-        restart: unless-stopped
-        environment:
-            - MAX_CONCURRENT_ANALYSES=1
-            - MAX_UPLOAD_SIZE=536870912
-        networks:
-            - hunt-helpers
-        volumes:
-            - ghidra-data:/data/ghidra_projects
-        tmpfs:
-            - /tmp:rw,noexec,nosuid,size=512m
-            - /var/tmp:rw,noexec,nosuid,size=128m
-            - /home/ghidra:rw,nosuid,size=128m,uid=10001,gid=10001,mode=0700
-        mem_limit: 4g
-        cpus: 2.0
 
     # The engine's world model (--profile jepa). It learns from recorded requests.
     jepa:
@@ -404,7 +379,6 @@ volumes:
     autoar-pgdata:
     hunt-data:
     hunt-keys:
-    ghidra-data:
     jepa-model:
 # Usage Examples:
 #

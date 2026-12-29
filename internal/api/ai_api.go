@@ -117,6 +117,8 @@ func apiAIProviders(c *gin.Context) {
 		},
 		"hunt_opencode_go": huntllm.UsesOpenCodeGo(),
 		"hunt_commandcode": huntllm.UsesCommandCode(),
+		"hunt_vercel":      huntllm.UsesVercel(),
+		"hunt_millionseek": huntllm.UsesMillionSeek(),
 		"active":           active.ID,
 		"available":        active.Configured(),
 		"chain_available":  brain.Available(),

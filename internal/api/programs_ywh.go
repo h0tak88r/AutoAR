@@ -124,12 +124,12 @@ func fetchYWHProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Prog
 			Name:                  name,
 			URL:                   "https://yeswehack.com/programs/" + it.Slug,
 			State:                 it.Status,
-			SubmissionState:       ternaryYWHOpen(it.Status),
+			SubmissionState:       submissionStateOf(it.State()),
 			OffersBounties:        it.Bounty,
 			ScopeTargets:          it.ScopesCount,
 			LatestTargetUpdatedAt: it.LastUpdate,
 		}
-		if !includeScope {
+		if !includeScope || out[i].SubmissionState != "open" {
 			continue
 		}
 		wg.Add(1)
@@ -267,12 +267,11 @@ func parseYWHProgramMetrics(slug string, body []byte) (db.ProgramMetrics, map[st
 	return m, grids, r.Get("bounty").Bool()
 }
 
-// ternaryYWHOpen maps the YWH list-API status code to a SubmissionState:
-// "V" (visible/live) is open; anything else is treated as closed so the
-// program-watch pause detector can see the transition.
-func ternaryYWHOpen(status string) string {
-	if strings.TrimSpace(status) == "V" {
+// submissionStateOf is the catalog's status of a program in the words of the program list:
+// a running program is open there.
+func submissionStateOf(status string) string {
+	if status == "active" {
 		return "open"
 	}
-	return "closed"
+	return status
 }

@@ -221,7 +221,6 @@ func TestHuntActionsSendWhatThePagesSend(t *testing.T) {
 	call := huntMCPCaller(t, r)
 	e.answer["GET /api/tools"] = `{"tools":[{"key":"curl","description":"old","schema":{"a":1},"agents":["worker"],"enabled":true,"kind":"http","exec":{"url":"https://example.com","headers":{"X-Key":"__masked__"}},"calls":4}],"note":"x"}`
 	e.answer["GET /api/mcp"] = `{"servers":[{"id":5,"name":"web","transport":"http","url":"https://mcp.example.com/mcp","enabled":true,"env":{"Authorization":"__masked__"},"ask":false}]}`
-	e.answer["GET /api/settings/dnslog"] = `{"enabled":false,"server":"https://dns.example.com","domain":"d.example.com","token_set":true}`
 	e.answer["GET /api/tasks/3/goals"] = `{"goals":[{"id":"9","text":"Find one","vulnclass":"idor","state":"open"}]}`
 	e.answer["GET /api/tasks/3/dreamer/settings"] = `{"enabled":false,"revision":"12"}`
 	e.answer["GET /api/agents/worker/visibility"] = `{"mcp":[4],"skill":[]}`
@@ -266,7 +265,6 @@ func TestHuntActionsSendWhatThePagesSend(t *testing.T) {
 		{"hunt_setup", map[string]any{"action": "tool_edit", "id": "curl", "fields": map[string]any{"enabled": false}}, `PUT /api/tools/curl {"agents":["worker"],"description":"old","enabled":false,"schema":{"a":1}}`},
 		{"hunt_setup", map[string]any{"action": "mcp_server_save", "id": "5", "fields": map[string]any{"enabled": false}}, `POST /api/mcp {"ask":false,"enabled":false,"env":{"Authorization":"__masked__"},"id":5,"name":"web","transport":"http","url":"https://mcp.example.com/mcp"}`},
 		{"hunt_setup", map[string]any{"action": "model_edit", "id": "2", "fields": map[string]any{"context_window_k": 200, "rate_per_second": 0.5}}, `POST /api/llm/profiles {"base_url":"https://models.example.com/v1","context_window_k":200,"format":"openai","id":2,"model":"large","name":"main","priority":3,"proxy":"__masked__","rate_per_second":0.5,"retry":{"connect":{"attempts":2}},"streaming":false,"user_agent":"acme"}`},
-		{"hunt_setup", map[string]any{"action": "dnslog_set", "fields": map[string]any{"enabled": true}}, `PUT /api/settings/dnslog {"domain":"d.example.com","enabled":true,"server":"https://dns.example.com"}`},
 		{"hunt_setup", map[string]any{"action": "skill_file_save", "id": "notes", "file": "docs/a b.md", "fields": map[string]any{"content": "x"}}, `PUT /api/skills/notes/files/docs/a%20b.md {"content":"x"}`},
 		{"hunt_setup", map[string]any{"action": "settings_set", "fields": `{"workers":4}`}, `PUT /api/settings {"workers":4}`},
 	} {
@@ -370,7 +368,6 @@ func TestHuntActionsRefuse(t *testing.T) {
 		{"hunt_setup", map[string]any{"action": "model_edit", "id": "1", "fields": map[string]any{"api_key": "sk-1"}}, keys},
 		{"hunt_setup", map[string]any{"action": "model_edit", "id": "1", "fields": map[string]any{"base_url": "https://models.example.com"}}, `does not take "base_url"`},
 		{"hunt_setup", map[string]any{"action": "settings_set", "fields": map[string]any{"brave_search_api_key": "k"}}, keys},
-		{"hunt_setup", map[string]any{"action": "dnslog_set", "fields": map[string]any{"token": "k"}}, keys},
 		{"hunt_setup", map[string]any{"action": "mcp_server_save", "fields": map[string]any{"name": "web", "env": map[string]any{"Authorization": "Bearer k"}}}, keys},
 		{"hunt_setup", map[string]any{"action": "custom_tool_add", "fields": map[string]any{"key": "x", "description": "x", "kind": "http", "exec": map[string]any{"headers": map[string]any{"X-Key": "k"}}}}, keys},
 		{"hunt_setup", map[string]any{"action": "proxy_add", "fields": map[string]any{"label": "x", "address": "socks5://u:p@proxy.example.com:1080"}}, keys},

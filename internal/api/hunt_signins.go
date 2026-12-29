@@ -202,12 +202,12 @@ func saveSignIn(keys huntengine.Config, in huntSignInAsk) (gin.H, *huntError, er
 			continue
 		}
 		if _, other, err := openSignIn(keys, s); err == nil && strings.EqualFold(other.Marker, now.Marker) {
-			return nil, huntRefuse(http.StatusConflict, "Another account is already known by this text. Name one that only this account shows, such as its e-mail address."), nil
+			return nil, huntRefuse(http.StatusConflict, "This text already identifies another account. Use one that only this account shows, such as its e-mail address."), nil
 		}
 	}
 	session := huntCoverageSession(in.Task)
 	if a == nil {
-		row := db.TargetTestAccount{Host: huntAccountPlace(in.Host), Login: in.Login, Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: session}
+		row := db.TargetTestAccount{Host: huntAccountPlace(in.Host), Login: in.Login, Source: huntCoverageSource, Agent: "AutoAi", Session: session}
 		if err := row.Clean(); err != nil {
 			return nil, huntRefuse(http.StatusBadRequest, "The account cannot be saved: %v.", err), nil
 		}

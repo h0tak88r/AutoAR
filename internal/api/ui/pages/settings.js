@@ -69,8 +69,8 @@
  };
  const [cls, text] = map[row.health] || ['', ''];
  if (!text) return '';
- const perKey = (row.check && row.check.keys || []).map((k) => `\n${k.key}: ${k.status}${k.detail ? ' — ' + k.detail : ''}`).join('');
- const title = (row.detail || '') + (row.runs ? ` — ${row.results_total} subdomain(s) over ${row.runs} run(s)` : '') + perKey;
+ const perKey = (row.check && row.check.keys || []).map((k) => `\n${k.key}: ${k.status}${k.detail ? ', ' + k.detail : ''}`).join('');
+ const title = (row.detail || '') + (row.runs ? ` · ${row.results_total} subdomain(s) in ${row.runs} run(s)` : '') + perKey;
  return `<span class="st-chip ${cls}" title="${escValue(title)}">${text}</span>`;
  }
 
@@ -311,7 +311,7 @@
  ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
  ${navBtn('notifications', 'Notifications', 'Discord channels')}
  ${navBtn('timeouts', 'Scans &amp; Timeouts', 'Limits, CVE runs, watchers, proxies')}
- ${navBtn('hunts', 'Hunts', 'Hosts, limits, workers, messages, logs')}
+ ${navBtn('hunts', 'AutoAi', 'Hosts, limits, workers, messages, logs')}
  ${navBtn('templates', 'Report Templates', 'Markdown for your reports')}
  ${adminOnly(navBtn('users', 'Users', 'Accounts, password, activity'))}
  ${navBtn('status', 'System', isAdmin() ? 'Health &amp; backups' : 'Health')}
@@ -413,8 +413,8 @@
  ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}
  ${group('Scan Nodes', scanNodesSection(), { act: button('Add node', 'showScanNodeForm()'), about: 'Other servers that run your scans. While one is on, every scan runs there and none on this server. Hunts are not affected.' })}`)}
 
- ${section('hunts', 'Hunts', about('What every hunt may use, and the settings of the hunt engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
- ${group('Hunt engine', card(huntRows()))}`)}
+ ${section('hunts', 'AutoAi', about('What every hunt may use, and the settings of the hunt engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
+ ${group('AutoAi engine', card(huntRows()))}`)}
 
  ${section('notifications', 'Notifications', about('Each kind of message can have a Discord channel of its own.'), `<div id="discord-settings">${card(note('Loading…'))}</div>`)}
 
@@ -469,13 +469,16 @@
  labels: { token: 'Token (optional)' },
  help: 'With email, password (and the 2FA secret if 2FA is on) AutoAR refreshes the short-lived JWT automatically. Leave Token blank to use email and password.' },
  { id: 'bizone', name: 'BI.ZONE', fields: ['token'],
- labels: { token: 'Session cookie — the sessionid value' },
+ labels: { token: 'Session cookie (the sessionid value)' },
  help: 'BI.ZONE has no public API. Sign in at bugbounty.bi.zone, copy the sessionid cookie’s value from your browser, and paste it here. Re-paste when it expires.' },
  { id: 'sa', name: 'bugbounty.sa', fields: ['email', 'password', 'totp_secret'],
  help: 'Your portal login, kept here so it is with your other accounts. Nothing is fetched with it: the programs are added through the ASM MCP programs tool.' },
  { id: 'cantina', name: 'Cantina', fields: ['token'],
  labels: { token: 'API key (Bearer)' },
  help: 'Paste a Cantina API key (cantina.xyz → Settings → API keys). AutoAR reads the findings you submitted in each contest/bounty you review, with their status and reward. Cantina has no program-list API, so only that uses this key.' },
+    { id: 'jb', name: 'JetBrains', fields: ['token'],
+      labels: { token: 'YouTrack token' },
+      help: 'JetBrains takes reports in YouTrack (youtrack.jetbrains.com). There, open your profile, Account Security, Tokens, make a token with the scope YouTrack, and paste it here. Every issue this account reported is read every 15 minutes; a new state or a new comment is a notification. Nothing is written there. Add one entry for each of your accounts.' },
  ];
  const ACCT_FIELD_LABELS = {
  username: 'Username', token: 'Token', email: 'Email', password: 'Password',
@@ -704,7 +707,7 @@
  if (!r || !r.code) { window.showToast('error', 'No code', 'Could not generate a 2FA code.'); return; }
  await copyToClipboard(r.code);
  flashBtn(btn, 'Copied');
- window.showToast('success', `Code ${r.code}`, `Copied — valid for ${r.expires_in}s.`);
+ window.showToast('success', `Code ${r.code}`, `Copied. It is valid for ${r.expires_in} seconds.`);
  } catch (e) {
  window.showToast('error', '2FA code failed', e.message || String(e));
  }
@@ -792,7 +795,7 @@
  try {
  await window.apiPost('/api/accounts', body);
  saved(`acct-${platformId}-label`);
- window.showToast('success', 'Account added', `${label} saved — programs will refresh in the background.`);
+ window.showToast('success', 'Account added', `${label} saved. Its programs load in the background.`);
  await loadSettingsAccounts();
  } catch (e) {
  window.showToast('error', 'Add failed', saveErrorMessage(e));
@@ -973,7 +976,7 @@
  // Rendered from GET /api/ai/providers. Exactly one provider is
  // active (DeepSeek by default); each provider has a masked key and a model.
  // Handlers are bound via data-* attributes, never interpolated into onclick.
- const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', anthropic: 'anthropic_model', claudecode: 'claude_code_model' };
+ const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', vercel: 'vercel_model', '100millionseek': 'millionseek_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', anthropic: 'anthropic_model', claudecode: 'claude_code_model' };
 
  async function loadAIProviders() {
  const host = document.getElementById('ai-providers-panel');
@@ -1297,69 +1300,71 @@
  }
  }
 
- // Models of the hunt engine's agents — appended under the provider rows.
- const HUNT_MODELS = {
- hunt_planner_model: ['Planner', 'Sets the goals and plans each step.'],
- hunt_brainstorm_model: ['Dreamer', 'Off until you switch it on in a hunt. Reads its notes and adds facts and open questions the others missed.'],
- hunt_worker_model: ['Workers', 'Every other agent: testing, writing up and chat.'],
- hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit.'],
- };
- // One of these plans runs every agent on DeepSeek, with all of its keys.
+ // The model of each agent is chosen on the Agents page, next to its prompt.
+ const AGENTS_PAGE = '<a href="/hunts/system/agents/" data-hunt-link>Agents page</a>';
+ // The plans that hunts may use, and their limit on the Claude plan, appended under the providers.
+ // One of these plans runs the agents that are on Automatic, with all of its keys. Those that are
+ // on are asked in this order (workerChain in internal/huntllm).
  const HUNT_PLANS = {
  hunt_opencode_go: ['opencode-go', 'OpenCode Go', ` OpenCode made the plan for ${link('https://opencode.ai/docs/console/go', 'coding agents')}, so this is your decision.`],
+ hunt_millionseek: ['100millionseek', '100millionseek', ' 100millionseek keeps every request for up to 90 days and may share it as training data, with the passwords, cookies and bugs in it. Its Scale plan takes 40 calls a minute, enough for 5 workers.'],
+ hunt_vercel: ['vercel', 'Vercel', ' Make its key with "Restrict to Token Pass only". With any other key your Vercel credits pay once the plan is used up.'],
  hunt_commandcode: ['commandcode', 'Command Code', ''],
  };
+ const askedInTurn = (fields) => fields.map((f) => HUNT_PLANS[f][1]).join(', then ').replace(', then ', ' first, then ');
  function renderHuntModels(host, data) {
- const known = (Array.isArray(data.hunt_models) ? data.hunt_models : []).filter((m) => HUNT_MODELS[m.field]);
- if (!known.length) return;
+ const saved = Object.fromEntries((Array.isArray(data.hunt_models) ? data.hunt_models : []).map((m) => [m.field, m]));
+ const limit = saved.hunt_planner_max_calls;
+ if (!limit) return;
+ const usual = (field) => String((saved[field] || {}).model || '');
+ const worker = usual('hunt_worker_model');
  const on = Object.keys(HUNT_PLANS).filter((f) => data[f]);
  const part = document.createElement('div');
  part.id = 'ai-hunt-models';
- part.innerHTML = group('Hunt models', card(`${Object.entries(HUNT_PLANS).map(([field, [id, name, more]]) => {
+ part.innerHTML = group('AutoAi models', card(`${Object.entries(HUNT_PLANS).map(([field, [id, name, more]]) => {
  const p = (data.providers || []).find((x) => x.id === id) || {};
  const keys = (p.keys || []).length;
  return row({
  key: `ai-${field}`, name: `Use my ${name} plan`, chips: chip(keys ? `${keys} key${keys === 1 ? '' : 's'}` : 'no key', keys || !data[field] ? '' : 'warn'),
- about: `Every agent runs DeepSeek V4.1 Flash on it, and none uses your Claude plan.${more}`,
+ about: `Agents on Automatic run DeepSeek V4.1 Flash on it instead of your Claude plan.${more}`,
  end: `<input type="checkbox" role="switch" class="st-switch" id="ai-${field.replace(/_/g, '-')}" data-hunt-plan="${field}" aria-label="Use my ${name} plan" ${data[field] ? 'checked' : ''}>`,
  });
- }).join('')}${known.filter((m) => !on.length || m.field.endsWith('_model')).map((m) => {
- const [name, text] = HUNT_MODELS[m.field];
- return row({
- key: `ai-${m.field}`, name, about: text, chips: chip(escValue(m.model)),
- edit: on.length ? '' : fields(`<div class="st-in"><input type="text" id="ai-${m.field}" aria-label="${name}${m.field.endsWith('_model') ? ' model' : ''}" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input"></div>`)
- + actions(`<button class="btn btn-primary btn-sm" type="button" data-hunt-model="${m.field}">Save</button>`),
- });
- }).join('')}`), { about: on.length
- ? `${on.length > 1 ? 'OpenCode Go is asked first, then Command Code. ' : ''}When a key is at its limit, the next one goes on. When none is left, your other providers do.`
- : '<code>claude-*</code> runs on your Claude plan, and only in hunts an admin started. DeepSeek V4.1 Flash runs on the first of Command Code, OpenRouter, OpenCode and DeepSeek with a working key; so do all hunts while the Claude plan is at its limit.' });
+ }).join('')}${row({
+ key: 'ai-hunt_planner_max_calls', name: 'Planning calls per hunt', chips: chip(escValue(limit.model)),
+ about: 'How often the planner and the Dreamer of one hunt may ask your Claude plan. After that they run DeepSeek, and the hunt says so. 0 is no limit.',
+ edit: fields(`<div class="st-in"><input type="text" inputmode="numeric" id="ai-hunt_planner_max_calls" aria-label="Planning calls per hunt" value="${escValue(limit.model === limit.default_model ? '' : limit.model)}" placeholder="${escValue(limit.default_model)}" autocomplete="off" class="form-control premium-input"></div>`)
+ + actions('<button class="btn btn-primary btn-sm" type="button" id="ai-hunt-calls-save">Save</button>'),
+ })}`), { about: `You choose the provider and the model of each agent on the ${AGENTS_PAGE}. ${on.length
+ ? `The agents on Automatic run on ${on.length > 1 ? `your plans: hunts ask ${askedInTurn(on)}` : `your ${HUNT_PLANS[on[0]][1]} plan`}. When a key is at its limit, the next one goes on. When none is left, your other providers do.`
+ : `On Automatic, the planner runs <code>${escValue(usual('hunt_planner_model'))}</code>, the Dreamer <code>${escValue(usual('hunt_brainstorm_model'))}</code> and the others ${worker.startsWith('claude-') ? `<code>${escValue(worker)}</code>` : 'DeepSeek V4.1 Flash'}. Claude models use your Claude plan, only in hunts an admin started. DeepSeek runs on the first of Command Code, Vercel, OpenRouter, OpenCode and DeepSeek with a working key.`}` });
  host.appendChild(part);
  restore();
- part.querySelectorAll('[data-hunt-plan]').forEach((box) => box.addEventListener('change', () => saveHuntPlan(box, on, (data.providers || []).some((p) => p.id === HUNT_PLANS[box.dataset.huntPlan][0] && (p.keys || []).length))));
- part.querySelectorAll('[data-hunt-model]').forEach((b) => b.addEventListener('click', () => saveHuntModel(b.dataset.huntModel, b)));
+ part.querySelectorAll('[data-hunt-plan]').forEach((box) => box.addEventListener('change', () => saveHuntPlan(box, on, (id) => (data.providers || []).some((p) => p.id === id && (p.keys || []).length))));
+ part.querySelector('#ai-hunt-calls-save')?.addEventListener('click', (e) => saveHuntCalls(e.currentTarget));
  }
 
- async function saveHuntModel(field, btn) {
- const input = document.getElementById(`ai-${field}`);
+ async function saveHuntCalls(btn) {
+ const input = document.getElementById('ai-hunt_planner_max_calls');
  if (!input) return;
- const model = input.value.trim();
+ const calls = input.value.trim();
  try {
- await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }, `ai-${field}`));
- window.showToast('success', 'Saved', `${HUNT_MODELS[field][0]}: ${model || 'default'}. New hunts use it within a minute.`);
+ await withBusy(btn, 'Saving…', () => saveAISetting({ hunt_planner_max_calls: calls }, 'ai-hunt_planner_max_calls'));
+ window.showToast('success', 'Saved', calls === '0' ? 'A hunt may plan on your Claude plan without a limit.' : `A hunt may ask your Claude plan ${calls || 'the usual number of'} times.`);
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
  }
  }
 
  async function saveHuntPlan(box, before, hasKey) {
- const field = box.dataset.huntPlan, on = box.checked, name = HUNT_PLANS[field][1];
- const left = before.filter((f) => f !== field).map((f) => HUNT_PLANS[f][1]);
+ const field = box.dataset.huntPlan, on = box.checked;
+ const [id, name] = HUNT_PLANS[field];
+ const left = before.filter((f) => f !== field);
  box.disabled = true;
  try {
  await saveAISetting({ [field]: on });
- if (on && !hasKey) window.showToast('warning', 'Saved', `${name} has no key yet. Until you add one above, your other providers answer.`);
- else window.showToast('success', 'Saved', on ? (left.length ? 'Hunts ask OpenCode Go first, then Command Code, also those under way.' : `Hunts run on ${name} now, also those under way.`)
- : left.length ? `Hunts run on ${left[0]}. Your other providers go on when its keys are at their limit.` : 'Hunts use the models below again.');
+ if (on && !hasKey(id)) window.showToast('warning', 'Saved', `${name} has no key yet. Until you add one above, your other providers answer.`);
+ else window.showToast('success', 'Saved', on ? (left.length ? `Hunts ask ${askedInTurn(Object.keys(HUNT_PLANS).filter((f) => f === field || left.includes(f)))}, also those under way.` : `Hunts run on ${name} now, also those under way.`)
+ : left.length > 1 ? `Hunts ask ${askedInTurn(left)}.` : left.length ? `Hunts run on ${HUNT_PLANS[left[0]][1]}. Your other providers go on when its keys are at their limit.` : 'The planner and the Dreamer are on your Claude plan again, and the others use your providers in turn.');
  } catch (e) {
  box.checked = !on;
  box.disabled = false;
@@ -1466,7 +1471,7 @@
  const res = await withBusy(btn, 'Loading…', () => window.apiFetch(`/api/ai/models?provider=${encodeURIComponent(id)}`));
  const models = (res && res.models) || [];
  dl.innerHTML = models.map((m) => `<option value="${escValue(m)}"></option>`).join('');
- window.showToast('success', 'Models loaded', `${models.length} model(s) — pick one from the model field's suggestions.`);
+ window.showToast('success', 'Models loaded', `${models.length} model(s). Pick one from the suggestions of the model field.`);
  } catch (e) {
  window.showToast('error', 'Could not list models', e.message || String(e));
  }
@@ -1633,7 +1638,7 @@
  const untold = problems.filter((r) => !r.why); // the others say it in their own row
  const problemList = untold.length
  ? `<ul>` +
- untold.map((r) => `<li><strong>${escValue(r.source)}</strong> — ${escValue(r.detail)}</li>`).join('') +
+ untold.map((r) => `<li><strong>${escValue(r.source)}</strong> (${escValue(r.detail)})</li>`).join('') +
  `</ul>`
  : '';
 
@@ -1793,7 +1798,7 @@
  const val = el ? el.value.trim() : '';
  if (!val) { window.showToast('info', 'No change', 'Enter your hunter ID.'); return; }
  try {
- await postSettings({ bb_hunter_id: val }, 'Hunter ID saved — outgoing requests will include X-Bug-Bounty-Hunter: ' + val, 'bb-hunter-id-input');
+ await postSettings({ bb_hunter_id: val }, 'Hunter ID saved. AutoAR now sends X-Bug-Bounty-Hunter: ' + val, 'bb-hunter-id-input');
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
@@ -1906,7 +1911,7 @@
  if (n) body.ha_include_native = n.checked; // bool always sent so the toggle persists
  if (!token && !n) { window.showToast('info', 'No change', 'Enter a HackAdvisor token.'); return; }
  try {
- await postSettings(body, 'HackAdvisor saved — external targets will load on the next Programs refresh.', 'ha-token-input');
+ await postSettings(body, 'HackAdvisor saved. External targets load at the next refresh of Programs.', 'ha-token-input');
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
@@ -1925,7 +1930,7 @@
  if (me.username) {
  label.innerHTML = `Signed in as <strong>${escValue(me.username)}</strong>, ${escValue(me.role || 'user')}.`;
  } else {
- label.textContent = me.auth_enforced ? '' : 'Authentication is disabled — set DASHBOARD_USER / DASHBOARD_PASSWORD, or add users below to require login.';
+ label.textContent = me.auth_enforced ? '' : 'Anyone can open AutoAR without a login. Add a user below, or set DASHBOARD_USER and DASHBOARD_PASSWORD.';
  }
  }
 
@@ -1993,7 +1998,7 @@
  try {
  const created = await window.apiPost('/api/users', { username: name, password: pass, role });
  const finalRole = (created && created.role) || role;
- const forced = created && created.role_forced ? ' (made admin — there was no other admin)' : '';
+ const forced = created && created.role_forced ? ' (made admin, because there was no other one)' : '';
  window.showToast('success', 'User created', `${name} added as ${finalRole}${forced}.`);
  saved('newuser-name');
  loadUsersPanel();
@@ -2023,7 +2028,7 @@
  if (pass.length < 8) { window.showToast('error', 'Weak password', 'Password must be at least 8 characters.'); return; }
  try {
  await window.apiPut(`/api/users/${Number(id)}`, { password: pass });
- window.showToast('success', 'Password reset', `${name}'s password updated — their sessions were signed out.`);
+ window.showToast('success', 'Password reset', `${name}'s password changed. They are signed out everywhere.`);
  } catch (e) { window.showToast('error', 'Reset failed', e.message || String(e)); }
  }
 
@@ -2101,7 +2106,7 @@
  const when = ev.timestamp ? new Date(ev.timestamp).toLocaleString() : '';
  const action = AUDIT_ACTION_LABELS[ev.action] || ev.action;
  const failed = ev.action === 'auth.login_failed';
- const detail = [ev.target, ev.detail].filter(Boolean).map(escValue).join(' — ');
+ const detail = [ev.target, ev.detail].filter(Boolean).map(escValue).join(' · ');
  return `<tr><td>${escValue(when)}</td><td><b>${escValue(ev.actor || '—')}</b></td><td${failed ? ' class="is-bad"' : ''}>${escValue(action)}</td><td>${detail || ''}</td><td>${escValue(ev.ip || '')}</td></tr>`;
  }).join('');
  host.innerHTML = `${card(`<table class="st-log"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th><th>IP</th></tr></thead><tbody>${rows}</tbody></table>`)}
@@ -2220,7 +2225,7 @@
  document.getElementById('mcp-token-new').hidden = false;
  out.focus();
  out.select(); // so ⌘C works straight away, not only the Copy button
- window.showToast('success', 'Rotated', 'New token issued — copy it now, it is shown only here');
+ window.showToast('success', 'Rotated', 'Copy the new token now. It is shown only here.');
  loadMCPStatus();
  } catch (e) {
  window.showToast('error', 'Error', e.message);
@@ -2233,7 +2238,7 @@
  const out = document.getElementById('mcp-token-out');
  const token = out && out.value.trim();
  if (!token) {
- window.showToast('error', 'Nothing to copy', 'Rotate the token first — an existing token cannot be read back.');
+ window.showToast('error', 'Nothing to copy', 'Rotate the token first. An existing token cannot be shown again.');
  return;
  }
  try {
@@ -2241,7 +2246,7 @@
  window.showToast('success', 'Copied', 'MCP token copied. Paste it into your client now.');
  } catch (e) {
  out.select();
- window.showToast('error', 'Copy blocked', 'The browser refused clipboard access — the token is selected, press ⌘C / Ctrl+C.');
+ window.showToast('error', 'Copy blocked', 'The browser refused to copy. The token is selected: press ⌘C / Ctrl+C.');
  }
  }
 
@@ -2281,7 +2286,7 @@
  if (out) { out.value = r.token || ''; out.focus(); out.select(); }
  if (input) input.value = '';
  saved('mcp-member-label');
- window.showToast('success', 'Member token created', 'Copy it now — it is shown only here');
+ window.showToast('success', 'Member token created', 'Copy it now. It is shown only here.');
  loadMCPStatus();
  } catch (e) {
  window.showToast('error', 'Error', e.message);
@@ -2342,8 +2347,8 @@
  return `<div class="st-name">Once for this AutoAR</div>
  ${note('Google wants every site that reads Gmail registered by its owner. After this, each account is one click.')}
  <ol class="st-steps">
- <li>Open ${google('auth/overview/personal', "Google's page for a personal app")}, or ${google('auth/clients', 'Clients')} in a project you have, and make a client of the type "Web application" with the redirect address below.</li>
- <li>Enable the ${google('apis/library/gmail.googleapis.com', 'Gmail API')} in the same project. If that is one you had before, set it to "In production" under ${google('auth/audience', 'Audience')} too: in "Testing" Google ends every account after 7 days.</li>
+ <li>Open ${google('auth/overview/personal', "Google's page for a personal app")}, or ${google('auth/clients', 'Clients')} in a project of the user type "External", and make a client of the type "Web application" with the redirect address below. A personal app takes only the Google account that made it, and no other (Google says client_user_mismatch); "External" takes them all.</li>
+ <li>Enable the ${google('apis/library/gmail.googleapis.com', 'Gmail API')} in the same project. If its user type is "External", set it to "In production" under ${google('auth/audience', 'Audience')} too: in "Testing" Google ends every account after 7 days.</li>
  <li>Paste the client ID and secret here. Google shows the secret only once. If it warns later that the app is not verified, go on: it is your own.</li>
  </ol>
  <div class="st-field"><label for="gmail-redirect">Redirect address</label><div class="st-in"><input type="text" id="gmail-redirect" class="form-control premium-input" readonly value="${escValue(gmailRedirect())}">${button('Copy', 'copyGmailRedirect()')}</div></div>
@@ -2354,7 +2359,7 @@
  function gmailCard(s, problem) {
  const alert = (html, kind) => `<p class="st-note is-${kind}" role="alert">${html}</p>`;
  const gmail = (r) => row({ key: 'gmail', tile: icon('mail'), name: 'Gmail', ...r });
- if (!s.engine) return gmail({ about: 'This AutoAR has no hunt engine, so there is nothing that signs up.' });
+ if (!s.engine) return gmail({ about: 'The hunt engine is not set up, so no hunt can sign up anywhere.' });
  const here = gmailRedirectOK();
  const production = `set it to "In production" under ${link('https://console.cloud.google.com/auth/audience', 'Audience')}`;
  const connect = s.accounts.length ? 'Add another' : 'Connect with Google';
@@ -2369,8 +2374,8 @@
  const names = row({
  key: 'researcher', name: 'Researcher addresses', open: aliases.length ? 'Edit' : 'Add',
  about: aliases.length ? escValue(aliases.join(', ')) : 'Hunts on HackerOne, Bugcrowd and Intigriti can sign up with your address there.',
- edit: fields(field({ id: 'gmail-aliases', label: 'One for each platform', value: aliases.join(', '), hint: 'you@wearehackerone.com, you@bugcrowdninja.com, you@intigriti.me' }))
- + note('The platform has to forward them to one of the mailboxes above.') + actions(saveButton('saveGmailAliases()', 'Save')),
+ edit: fields(field({ id: 'gmail-aliases', label: 'Your addresses at the platforms', value: aliases.join(', '), hint: 'you@wearehackerone.com, you@bugcrowdninja.com, you@intigriti.me' }))
+ + note('With several at one platform, a hunt uses the first, or the one chosen in New hunt. The platform has to forward them to one of the mailboxes above, or hunts never see the confirmation mails.') + actions(saveButton('saveGmailAliases()', 'Save')),
  });
  // One that is on can always be switched off, also with no account left.
  const allMail = !s.accounts.length && !s.all_mail ? '' : row({

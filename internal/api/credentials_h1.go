@@ -40,7 +40,7 @@ func markH1SessionStatus(accountID int64, status, username, label string) {
 	_ = db.CreateNotification(db.Notification{
 		Kind:  "credentials",
 		Title: "HackerOne session expired",
-		Body:  fmt.Sprintf("%s — credential discovery and claiming are paused until a fresh web session is pasted.", who),
+		Body:  fmt.Sprintf("%s: credential discovery and claiming are paused until a fresh web session is pasted.", who),
 		Link:  "/settings",
 	})
 	utils.SendDiscordText("credentials", fmt.Sprintf("[AUTH] **HackerOne session expired** — account **%s**. Credential discovery/claim is paused until you paste a fresh session (Settings ▸ Platforms).", who))
@@ -248,14 +248,14 @@ func credentialProbeH1Program(a accounts.Account, sess *db.H1WebSession, slug, t
 			// H1 accepts ONE response per inquiry with no way to amend it, so a
 			// wrong address burns the claim for good — refuse rather than guess.
 			row.Status = db.CredStatusBlocked
-			row.LastError = fmt.Sprintf("this program requires an @%s address (you have %s) — set a matching cred email on this H1 session, then claim", reqDomain, credEmail)
+			row.LastError = fmt.Sprintf("this program requires an @%s address (you have %s); set a matching cred email on this H1 session, then claim", reqDomain, credEmail)
 		case inquiryID != "" && credEmail != "" && (autoClaim || reqDomainMatches):
 			details := h1InquiryDetails(sc.InquiryDesc, sess.Username, credEmail)
 			ok, raw, ce := h1ClaimInquiry(sess, inquiryID, details)
 			switch {
 			case ce != nil && strings.Contains(strings.ToLower(ce.Error()), "already submitted"):
 				// Benign: the inquiry went in on an earlier pass.
-				row.Status, row.LastError, row.RawJSON = db.CredStatusAvailable, "inquiry already submitted — awaiting provisioning", raw
+				row.Status, row.LastError, row.RawJSON = db.CredStatusAvailable, "inquiry sent before; waiting for HackerOne to hand out the login", raw
 			case ce != nil:
 				row.Status, row.LastError, row.RawJSON = db.CredStatusError, credErrStr(ce), raw
 			case ok:
@@ -265,7 +265,7 @@ func credentialProbeH1Program(a accounts.Account, sess *db.H1WebSession, slug, t
 					newClaims++
 					notifyCredentialClaimed("h1", slug, title, label, poolName)
 				} else {
-					row.Status, row.LastError = db.CredStatusAvailable, "inquiry submitted — awaiting provisioning"
+					row.Status, row.LastError = db.CredStatusAvailable, "inquiry sent; waiting for HackerOne to hand out the login"
 				}
 			default:
 				row.Status, row.LastError = db.CredStatusAvailable, "inquiry submit was not successful"
@@ -276,9 +276,9 @@ func credentialProbeH1Program(a accounts.Account, sess *db.H1WebSession, slug, t
 			row.Status = db.CredStatusAvailable
 			switch {
 			case credEmail == "" && reqDomain != "":
-				row.LastError = fmt.Sprintf("needs an @%s address — set a cred email on this H1 session, then claim", reqDomain)
+				row.LastError = fmt.Sprintf("needs an @%s address; set a cred email on this H1 session, then claim", reqDomain)
 			case credEmail == "":
-				row.LastError = "no cred email for this account — add an Email on the account (Settings ▸ Platforms) or a cred email on its H1 session"
+				row.LastError = "no cred email for this account; add an Email on the account (Settings ▸ Platforms) or a cred email on its H1 session"
 			}
 		default:
 			row.Status = db.CredStatusAvailable

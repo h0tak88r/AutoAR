@@ -2,6 +2,12 @@
 // account and of a public list. An action of the Programs tab, as is reading the catalog anew.
 (() => {
   const SOURCES = { h1: 'HackerOne', bc: 'Bugcrowd', it: 'Intigriti', ywh: 'YesWeHack', as93: 'External' };
+  // A program that takes no reports now is found all the same: it may come back.
+  const STATUS = {
+    paused: ['Paused', 'The program takes no reports now.'],
+    closed: ['Closed', 'The program takes no reports any more.'],
+    gone: ['No longer listed', 'Its platform does not list it to your accounts any more.'],
+  };
   const { tag } = window.AssetsPage.cells;
   const esc = (v) => window.esc(v);
   // Addresses come from the platforms and a public list: only http(s) may become a link.
@@ -34,7 +40,7 @@
   // itself or a wildcard over it, in scope or out. A program that only lists a related host,
   // or is only named like the domain, is no verdict.
   function scopeTag(r) {
-    if (r.match_type !== 'domain') return '';
+    if (r.match_type !== 'domain' || r.old_scope) return '';
     if (r.match_kind === 'guess') return tag('Name match', `No program lists this host. This one is named like ${r.matched_domain}: see whether the host is in its scope before testing.`);
     if (r.match_kind === 'related' || typeof r.in_scope !== 'boolean') return tag('Related', 'The program lists a parent host or a wildcard of this one: read how its scope is worded.');
     return r.in_scope ? '<span class="as-in">In scope</span>' : '<span class="as-out">Out of scope</span>';
@@ -45,10 +51,11 @@
     return `<p class="fx-muted">${results.length === 1 ? '1 program' : `${results.length} programs`} for “${esc(query)}”${root ? `; none lists the host itself, these belong to ${esc(root)}` : ''}</p>
       <ul class="as-results">${results.map((r) => {
     const about = [
-      r.match_type === 'domain' && r.match_kind !== 'guess' && `lists ${r.matched_domain}`, r.rewards, r.safe_harbor && `safe harbor: ${r.safe_harbor}`,
+      r.match_type === 'domain' && r.match_kind !== 'guess' && (r.old_scope ? `listed ${r.matched_domain} when its scope was last read` : `lists ${r.matched_domain}`), r.rewards, r.safe_harbor && `safe harbor: ${r.safe_harbor}`,
       (r.accounts || []).length && `seen by ${r.accounts.join(', ')}`, // which account can submit there
     ].filter(Boolean).join(' · ');
-    return `<li><div><b>${webLink(r.url) ? `<a href="${esc(webLink(r.url))}" target="_blank" rel="noopener noreferrer">${esc(r.company)}</a>` : esc(r.company)}</b> ${tag(SOURCES[r.source] || r.source)}<small>${esc(about)}</small></div>${scopeTag(r)}</li>`;
+    const [state, why] = STATUS[r.status] || [];
+    return `<li><div><b>${webLink(r.url) ? `<a href="${esc(webLink(r.url))}" target="_blank" rel="noopener noreferrer">${esc(r.company)}</a>` : esc(r.company)}</b> ${tag(SOURCES[r.source] || r.source)}${state ? ` <span class="as-paused" title="${esc(why)}">${state}</span>` : ''}<small>${esc(about)}</small></div>${scopeTag(r)}</li>`;
   }).join('')}</ul>`;
   }
 

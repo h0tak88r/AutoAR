@@ -301,6 +301,8 @@ type UpdateSettingsBody struct {
 	CommandCodeKey   string  `json:"commandcode_key"`
 	OpenCodeGoModel  *string `json:"opencode_go_model,omitempty"`
 	CommandCodeModel *string `json:"commandcode_model,omitempty"`
+	VercelModel      *string `json:"vercel_model,omitempty"`
+	MillionSeekModel *string `json:"millionseek_model,omitempty"`
 	CommandCodeMOAT  *bool   `json:"commandcode_moat,omitempty"` // pay from its credits, not from the plan
 	AIFallback       *string `json:"ai_fallback,omitempty"`
 	AIFreeTraining   *bool   `json:"ai_free_training,omitempty"` // free models that train on what they get
@@ -314,6 +316,8 @@ type UpdateSettingsBody struct {
 	HuntPlannerMaxCalls *string `json:"hunt_planner_max_calls,omitempty"`
 	HuntOpenCodeGo      *bool   `json:"hunt_opencode_go,omitempty"`
 	HuntCommandCode     *bool   `json:"hunt_commandcode,omitempty"`
+	HuntVercel          *bool   `json:"hunt_vercel,omitempty"`
+	HuntMillionSeek     *bool   `json:"hunt_millionseek,omitempty"`
 	// Scan phase timeouts (seconds; 0 = unlimited, omit to keep current)
 	TimeoutZerodays  *int `json:"timeout_zerodays,omitempty"`
 	TimeoutNuclei    *int `json:"timeout_nuclei,omitempty"`
@@ -448,7 +452,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	rejectGlued := func(key, val string) bool {
 		if countTokenPrefixes(val) > 1 {
 			credWarnings = append(credWarnings,
-				key+" not saved: value looks like two tokens pasted together — clear the field and paste exactly one")
+				key+" not saved: it looks like two tokens pasted together. Clear the field and paste one.")
 			log.Printf("[settings] rejected %s: multiple token prefixes in one value (paste accident)", key)
 			return true
 		}
@@ -662,6 +666,8 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel("ANTHROPIC_MODEL", body.AnthropicModel)
 	saveModel("OPENCODE_GO_MODEL", body.OpenCodeGoModel)
 	saveModel("COMMANDCODE_MODEL", body.CommandCodeModel)
+	saveModel("VERCEL_MODEL", body.VercelModel)
+	saveModel("MILLIONSEEK_MODEL", body.MillionSeekModel)
 	saveModel(brain.ClaudeCodeModelEnv, body.ClaudeCodeModel)
 	saveModel(huntllm.PlannerModelEnv, body.HuntPlannerModel)
 	saveModel(huntllm.BrainstormModelEnv, body.HuntBrainstormModel)
@@ -679,6 +685,8 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	}
 	saveSwitch(huntllm.OpenCodeGoEnv, body.HuntOpenCodeGo)
 	saveSwitch(huntllm.CommandCodeEnv, body.HuntCommandCode)
+	saveSwitch(huntllm.VercelEnv, body.HuntVercel)
+	saveSwitch(huntllm.MillionSeekEnv, body.HuntMillionSeek)
 	saveSwitch(brain.MOATEnv, body.CommandCodeMOAT)
 
 	// Scan phase timeouts — persist to DB (survives redeployments) AND apply
@@ -1170,14 +1178,14 @@ func launchGlobalNuclei(template, name, actor string, targeted bool, webhook str
 	if targeted {
 		keywords := templateTechKeywords(templateForRun)
 		if len(keywords) == 0 {
-			return "", "", fmt.Errorf("the template has no technology tags to target by — run it against the whole corpus instead")
+			return "", "", fmt.Errorf("the template has no technology tags to target by; run it on all live hosts instead")
 		}
 		hosts, err := fingerprintedHostURLs(keywords, targetedHostCap)
 		if err != nil {
 			return "", "", fmt.Errorf("fingerprint lookup failed: %w", err)
 		}
 		if len(hosts) == 0 {
-			return "", "", fmt.Errorf("no live host is fingerprinted as %s — nothing to target", strings.Join(keywords, "/"))
+			return "", "", fmt.Errorf("no live host is known to run %s, so there is nothing to scan", strings.Join(keywords, "/"))
 		}
 		targetHosts = hosts
 		target = "fingerprint-targeted"
@@ -1300,7 +1308,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 		corpus = ck.Total
 	}
 	if totalSubs == 0 && !resumed {
-		return fmt.Errorf("no live hosts found in the database — run a scan/httpx first so there are live URLs to test")
+		return fmt.Errorf("AutoAR has no live hosts yet; run a scan that finds live hosts first")
 	}
 
 	switch {
@@ -1936,13 +1944,13 @@ func apiRescan(c *gin.Context) {
 		return
 	}
 	if record.Command == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "scan has no stored command — cannot rescan"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this scan has no saved command, so it cannot run again"})
 		return
 	}
 	// Only rescan completed or failed scans (not running/paused ones).
 	st := strings.ToLower(record.Status)
 	if st == "running" || st == "starting" || st == "paused" || st == db.ScanStatusQueued {
-		c.JSON(http.StatusConflict, gin.H{"error": "scan is still active — cancel it first before rescanning"})
+		c.JSON(http.StatusConflict, gin.H{"error": "this scan is still running; cancel it first"})
 		return
 	}
 	if msg := rescanRefusalReason(record); msg != "" {
@@ -1972,7 +1980,7 @@ func apiRescan(c *gin.Context) {
 		// generic "not supported".
 		if strings.EqualFold(record.ScanType, "nuclei") && !strings.Contains(record.Command, " template=") {
 			_ = db.DeleteScanWebhook(newScanID)
-			c.JSON(http.StatusBadRequest, gin.H{"error": "this nuclei scan predates template tracking — re-run the template from the Scans page instead"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "AutoAR did not save the template of this old scan; run the template from the Scans page instead"})
 			return
 		}
 		if !runInProcessRescan(newScanID, record.ScanType, record.Target, record.Command) {

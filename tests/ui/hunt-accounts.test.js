@@ -28,7 +28,7 @@ async function page({ role = 'admin', rows = [account()], at = '/test-accounts',
   goTo(at);
   let dialog = null;
   const newDialog = () => {
-    const inside = { form: element({ elements: { host: { focus() {} } } }), '.ff-err': element({ hidden: true }), '[type="submit"]': element() };
+    const inside = { form: element({ elements: { host: { focus() {} }, file: element() }, querySelector: (sel) => inside[sel] }), '.ta-read': element(), '.ta-site': element({ hidden: true }), '.ff-err': element({ hidden: true }), '[type="submit"]': element() };
     dialog = element({ setAttribute() {}, querySelector: (sel) => inside[sel], showModal() { this.open = true; }, close() { if (this.open) { this.open = false; this.on.close(); } }, remove() { dialog = null; } });
     return dialog;
   };
@@ -64,7 +64,7 @@ async function page({ role = 'admin', rows = [account()], at = '/test-accounts',
     return e;
   };
   const p = {
-    window, calls, toasts, went, asked, html, confirm: true,
+    window, calls, toasts, went, asked, html, answers, confirm: true,
     part: byId,
     dialog: () => dialog,
     text: () => html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
@@ -226,7 +226,7 @@ test('delete asks first, and says what stays', async () => {
 
 test('add sends what the form holds, and for the program the page shows', async () => {
   const p = await page({ at: '/test-accounts?platform=h1&program=acme', answers: { 'POST /api/test-accounts': { created: true } } });
-  assert.equal(p.part('ta-add').hidden, false);
+  assert.match(read('index.html'), /<button[^>]*data-ta="add">/, 'nothing hides the button');
   assert.equal(p.part('ta-program').innerHTML, '<span>acme</span>', 'the list does not go by the platform');
   await p.act('add');
   const form = p.dialog().innerHTML;
@@ -251,6 +251,42 @@ test('add sends what the form holds, and for the program the page shows', async 
   await refused.submit({ host: '/' });
   const error = refused.dialog().querySelector('.ff-err');
   assert.deepEqual([error.hidden, error.textContent, refused.dialog().querySelector('[type="submit"]').disabled], [false, 'host is required', false]);
+});
+
+test('a file is shown first and saved then', async () => {
+  const SAVED = { added: 2, updated: 1, ids: [1, 2, 3], skipped: [{ line: 4, why: 'no password' }] };
+  const p = await page({ at: '/test-accounts?platform=h1&program=acme' });
+  const sent = () => p.calls.filter((c) => Array.isArray(c)).map(([, body]) => body);
+  await p.act('import');
+  const box = p.dialog();
+  const [read, site, ok, error] = ['.ta-read', '.ta-site', '[type="submit"]', '.ff-err'].map((sel) => box.querySelector(sel));
+  const choose = (...files) => box.querySelector('form').elements.file.on.change({ target: { files } });
+  const file = (text, over) => ({ name: 'accounts.csv', size: text.length, text: async () => text, ...over });
+  assert.equal(ok.disabled, true, 'there is nothing to import yet');
+
+  await choose(file('x', { size: 2 << 20 }));
+  assert.deepEqual([error.hidden, error.textContent, sent().length], [false, 'The file is larger than 1 MB.', 0]);
+
+  p.answers['POST /api/test-accounts/import'] = { rows: [], skipped: [{ line: 1, why: `no login ${EVIL}` }], added: 0, updated: 0 };
+  await choose(file('nothing'));
+  assert.match(read.innerHTML, /No account found.*Line 1: no login &quot;&gt;&lt;img/s);
+  assert.deepEqual([error.hidden, ok.disabled, site.hidden], [true, true, true]);
+
+  p.answers['POST /api/test-accounts/import'] = { rows: [{ line: 2, host: 'app.example.com', login: `one${EVIL}`, role: 'victim', known: true }, { line: 3, host: '', login: 'two', note: EVIL }], left_out: [`seed${EVIL}`], needs_site: 1, added: 0, updated: 0 };
+  await choose(file('the text'));
+  assert.doesNotMatch(read.innerHTML, /<img/);
+  assert.match(read.innerHTML, /app\.example\.com.*saved already.*Victim.*None.*two.*Not imported from the columns: seed/s);
+  assert.deepEqual([ok.disabled, ok.textContent, site.hidden], [false, 'Import 2 accounts', false]);
+
+  p.answers['POST /api/test-accounts/import'] = new Error('This is not a site.');
+  await p.submit({ site: '/' });
+  assert.deepEqual([error.textContent, p.dialog() === box, ok.disabled], ['This is not a site.', true, false]);
+  p.answers['POST /api/test-accounts/import'] = SAVED;
+  await p.submit({ site: ' app.example.com ' });
+  const whole = { text: 'the text', file: 'accounts.csv', program: 'acme', platform: 'h1' };
+  assert.deepEqual(sent().slice(-3), [{ ...whole, check: true }, { ...whole, site: '/' }, { ...whole, site: 'app.example.com' }]);
+  assert.deepEqual([p.dialog(), p.toasts], [null, ['success | 3 accounts imported | 1 already saved, now with the password of the file. 1 line left out']]);
+  assert.equal(p.calls.at(-1), 'GET /api/test-accounts?limit=1000&offset=0&program=acme');
 });
 
 test('search looks at everything a row says', async () => {

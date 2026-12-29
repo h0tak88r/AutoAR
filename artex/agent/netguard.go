@@ -104,7 +104,7 @@ func networkGuardBlock() string {
 [Network: a scope guard is on. Operator setting, not a target fact.]
 Commands and tools reach the hosts in scope only. For any other host you get an HTTP 403 with the header X-Artex-Refused, a failed TLS handshake, a closed connection or a refused DNS answer, and the result of the command names the host. That is the guard's answer, not the target's.
 When such a host belongs to the target, or your check cannot go on without it, ask for it once with network_access, if you have that tool, and give your own reason. It works here without Docker. The operator opens the host for this hunt with one click. Do not wait for it: go on with other work. A host that the program excludes, a private address and a host the operator refused stay closed, by any program or address.
-A request that deletes something passes only for what this task created or what is known to belong to its test accounts: read it with its owner's session first.
+A request that deletes or changes something is refused when a recorded answer shows that it belongs to somebody else. Any other reaches the target and cannot be undone: delete only what this task created or what its test accounts own, and when you do not know whose something is, read it first.
 The guard answers every connection first, so a plain "connected" does not prove an open port: use nmap or curl, or wait for data.
 `)
 	if p := egress.CurrentProfile(); p.RPS > 0 {

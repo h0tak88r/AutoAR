@@ -55,7 +55,7 @@ func (p Provider) Quota(ctx context.Context) (*Quota, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second) // the Overview waits for it
 	defer cancel()
-	raw, err := p.askQuota(ctx, p.quotaURL, key)
+	raw, header, err := p.askQuota(ctx, p.quotaURL, key)
 	if err != nil {
 		return nil, scrubKey(err, key)
 	}
@@ -67,11 +67,13 @@ func (p Provider) Quota(ctx context.Context) (*Quota, error) {
 		err = q.readOpenCodeGo(raw)
 	case "commandcode":
 		err = q.readCommandCode(raw)
+	case "100millionseek":
+		err = q.readMillionSeek(header)
 	case "zai":
 		err = q.readZai(raw)
 	case "openrouter":
 		// The account's credit is only told to a management key; the key's own limits to any.
-		credits, _ := p.askQuota(ctx, strings.TrimSuffix(p.quotaURL, "/key")+"/credits", key)
+		credits, _, _ := p.askQuota(ctx, strings.TrimSuffix(p.quotaURL, "/key")+"/credits", key)
 		err = q.readOpenRouter(raw, credits)
 	}
 	if err == nil && len(q.Parts) == 0 {
@@ -83,10 +85,10 @@ func (p Provider) Quota(ctx context.Context) (*Quota, error) {
 	return q, nil
 }
 
-func (p Provider) askQuota(ctx context.Context, url, key string) ([]byte, error) {
+func (p Provider) askQuota(ctx context.Context, url, key string) ([]byte, http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for k, v := range p.headers {
 		req.Header.Set(k, v)
@@ -95,17 +97,17 @@ func (p Provider) askQuota(ctx context.Context, url, key string) ([]byte, error)
 	req.Header.Set("Accept", "application/json")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, statusError(resp.StatusCode, raw)
+		return nil, nil, statusError(resp.StatusCode, raw)
 	}
-	return raw, nil
+	return raw, resp.Header, nil
 }
 
 // amount is a number that some providers write as a string; ok is false for null, for a
@@ -255,6 +257,20 @@ func (q *Quota) readCommandCode(raw []byte) error {
 	if len(q.Parts) == 0 && (c.Monthly.ok || c.Purchased.ok) {
 		q.balance("Credits", 0)
 	}
+	return nil
+}
+
+// readMillionSeek reads the tokens of the day, which starts at 00:00 UTC
+// (https://100milionseek.top/docs).
+func (q *Quota) readMillionSeek(h http.Header) error {
+	var limit, left amount
+	_ = limit.UnmarshalJSON([]byte(h.Get("x-quota-limit")))
+	_ = left.UnmarshalJSON([]byte(h.Get("x-quota-remaining")))
+	if limit.v <= 0 || !left.ok {
+		return ErrNoQuotaAPI
+	}
+	midnight := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	q.limit("Day", (limit.v-left.v)/limit.v*100, fmt.Sprintf("%.0fM of %.0fM tokens left", max(left.v, 0)/1e6, limit.v/1e6), midnight.Unix())
 	return nil
 }
 

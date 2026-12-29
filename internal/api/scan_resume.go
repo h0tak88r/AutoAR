@@ -195,7 +195,7 @@ func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, restarted, faile
 		msg += fmt.Sprintf("\nLeft %d scan(s) paused (Resume goes on after the last finished batch):%s", len(paused), bulletList(paused, 8))
 	}
 	if len(failed) > 0 {
-		msg += fmt.Sprintf("\nCan't resume %d (marked failed — rescan by hand):%s", len(failed), bulletList(failed, 8))
+		msg += fmt.Sprintf("\nCan't resume %d (marked failed, start them again by hand):%s", len(failed), bulletList(failed, 8))
 	}
 	utils.SendDiscordText("system", msg)
 	// Last, when every scan goes on and the message is out: storing a big output
@@ -242,17 +242,6 @@ func interruptedScanResume(rec *db.ScanRecord) (func() error, string) {
 func checkpointedScanResume(rec *db.ScanRecord) (func() error, string) {
 	if fn := checkpointResumeFunc(rec.ScanType, rec.Target, rec.Command); fn != nil {
 		return fn, ""
-	}
-	// php2shell global sweeps checkpoint between host pages (see
-	// runPhp2ShellSweep); a single-root run is small and restarts fresh.
-	if strings.EqualFold(rec.ScanType, "php2shell") {
-		if rec.Target != "global-subdomains" {
-			return nil, "a single-root php2shell run isn't checkpointed"
-		}
-		scanID, target := rec.ScanID, rec.Target
-		phpOnly := commandFlag(rec.Command, "php_only")
-		workers := commandIntFlag(rec.Command, "workers")
-		return func() error { _, err := runPhp2ShellSweep(scanID, target, phpOnly, workers, false); return err }, ""
 	}
 	if !strings.EqualFold(rec.ScanType, "nuclei") {
 		return nil, "no resume support for " + rec.ScanType + " scans"

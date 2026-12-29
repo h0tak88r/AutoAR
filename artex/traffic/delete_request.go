@@ -152,7 +152,7 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 	if slices.ContainsFunc(params, func(p param) bool {
 		return moreKeyRe.MatchString(p.key) && isOn(p.value) || exceptKeyRe.MatchString(p.key)
 	}) {
-		bad = "it deletes more than what it names"
+		bad = moreThanNamed
 	}
 	for _, u := range urls {
 		segs, odd := segments(u)
@@ -467,6 +467,8 @@ func idKind(key string) (kind string, ok bool) {
 	return "", false
 }
 
+const moreThanNamed = "it deletes more than what it names"
+
 func idParams(ps []param) []param {
 	var out []param
 	for _, p := range ps {
@@ -606,7 +608,7 @@ func graphDeletes(u *url.URL, g *graphDoc) []deletion {
 		if slices.ContainsFunc(c.args, func(p param) bool {
 			return moreKeyRe.MatchString(p.key) && isOn(p.value) || exceptKeyRe.MatchString(p.key)
 		}) {
-			d.bad = "it deletes more than what it names"
+			d.bad = moreThanNamed
 		}
 		out = append(out, d)
 	}

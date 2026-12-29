@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
@@ -18,6 +19,12 @@ var (
 	issuedPassword = regexp.MustCompile(`(?i)\bpass(?:word|code)?\b["']?\s*[:=]\s*["']?([^\s"']+)`)
 )
 
+// issuedPlace reports whether the name of a set is an address. Others are words, such as
+// "Credentials for researchers".
+func issuedPlace(name string) bool {
+	return strings.Contains(name, ".") && !strings.ContainsFunc(name, unicode.IsSpace)
+}
+
 // issuedAccount is a set as a test account, without a password when its text names none, or
 // several.
 func issuedAccount(set db.ProgramCredential) *db.TargetTestAccount {
@@ -25,9 +32,9 @@ func issuedAccount(set db.ProgramCredential) *db.TargetTestAccount {
 	a := &db.TargetTestAccount{ID: -set.ID, Platform: set.Platform, Program: set.ProgramSlug, Role: "user",
 		Host: firstNonEmptyStr(set.ProgramTitle, set.ProgramSlug), Login: set.Login, Secret: set.Secret, Note: "The program hands it out"}
 	pool := strings.TrimSpace(set.PoolName)
-	if set.Platform == "h1" && pool != "" { // the asset of the scope it is for
+	if set.Platform == "h1" && issuedPlace(pool) { // the asset of the scope it is for
 		a.Host = pool
-	} else if pool != "" {
+	} else if pool != "" && pool != manualCredPool {
 		a.Note += ": " + pool
 	}
 	if a.Login == "" && strings.ContainsAny(strings.TrimSpace(set.Secret), " \t\r\n:=") {
@@ -93,5 +100,5 @@ func (p *huntProgram) account(id int64) (*db.TargetTestAccount, error) {
 // fits reports whether an account is for a host in the scope. A set of the program that names
 // no host is for the program.
 func (p *huntProgram) fits(a *db.TargetTestAccount) bool {
-	return p.verdict(a.Host) == "in" || a.ID < 0 && a.Platform != "h1"
+	return p.verdict(a.Host) == "in" || a.ID < 0 && (a.Platform != "h1" || !issuedPlace(a.Host) || strings.EqualFold(a.Host, p.Name))
 }

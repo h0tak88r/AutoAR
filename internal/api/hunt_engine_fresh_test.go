@@ -268,12 +268,14 @@ func TestHuntOnAPausedProgram(t *testing.T) {
 		}
 		f.Pause(code+"|acme", true)
 		for i := range 2 { // read now, and with Intigriti read just before
-			if code == "ywh" && i == 1 { // the other word for it
+			state := "paused"
+			if code == "ywh" && i == 1 { // it is over
+				state = "closed"
 				f.Break("ywh|acme", func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprint(w, `{"archived":true,"scopes":[{"scope":"app.acme.example","scope_type":"web-application"}]}`)
 				})
 			}
-			if status, raw := hunt(); status != 409 || !strings.Contains(raw, "cme is paused right now, so it cannot be hunted.") {
+			if status, raw := hunt(); status != 409 || !strings.Contains(raw, "cme is "+state+" right now, so it cannot be hunted.") {
 				t.Errorf("%s, a paused program: %d %s", code, status, raw)
 			}
 		}

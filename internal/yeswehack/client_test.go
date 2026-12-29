@@ -10,13 +10,13 @@ import (
 )
 
 func TestProgramsAndScopes(t *testing.T) {
-	broken, second := false, `{"items":[{"slug":"vdp"}],"pagination":{"nb_pages":2}}`
+	broken, second := false, `{"items":[{"slug":"vdp"},{"slug":"old","archived":true,"disabled":true}],"pagination":{"nb_pages":2}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Header.Get("Authorization") != "Bearer good":
 			w.WriteHeader(http.StatusUnauthorized)
 		case r.URL.Path == "/programs" && r.URL.Query().Get("page") == "1":
-			fmt.Fprint(w, `{"items":[{"slug":"acme","title":"Acme","bounty":true,"public":true},{"slug":"off","disabled":true}],"pagination":{"nb_pages":2}}`)
+			fmt.Fprint(w, `{"items":[{"slug":"acme","title":"Acme","bounty":true,"public":true,"status":"V"},{"slug":"off","disabled":true,"status":"V"}],"pagination":{"nb_pages":2}}`)
 		case r.URL.Path == "/programs" && broken:
 			w.WriteHeader(http.StatusBadGateway)
 		case r.URL.Path == "/programs":
@@ -36,15 +36,19 @@ func TestProgramsAndScopes(t *testing.T) {
 	defer func() { APIBase = old }()
 
 	list, err := Programs("good")
-	if err != nil || len(list) != 2 || list[0].Slug != "acme" || !list[0].Bounty || list[1].Slug != "vdp" {
+	var got []string
+	for _, p := range list {
+		got = append(got, p.Slug+" "+p.State())
+	}
+	if err != nil || !slices.Equal(got, []string{"acme active", "off paused", "vdp active", "old closed"}) || !list[0].Bounty {
 		t.Fatalf("Programs = %+v, %v", list, err)
 	}
 	second = `{"message":"hello"}`
-	if list, err = Programs("good"); err == nil || len(list) != 1 {
+	if list, err = Programs("good"); err == nil || len(list) != 2 {
 		t.Fatalf("a page without a list: %+v, %v; want the page before it and an error", list, err)
 	}
 	broken = true
-	if list, err = Programs("good"); err == nil || len(list) != 1 {
+	if list, err = Programs("good"); err == nil || len(list) != 2 {
 		t.Fatalf("a failed page: %+v, %v; want the page before it and the failure", list, err)
 	}
 	in, out, body, err := Scopes("good", "acme")

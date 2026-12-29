@@ -53,7 +53,7 @@
 
   // ── Cells ───────────────────────────────────────────────────────────────
   const NONE = '<span class="fx-muted">—</span>';
-  const SOURCES = { scan: 'Scan', js: 'JS scan', hunt: 'Hunt', traffic: 'Traffic' };
+  const SOURCES = { scan: 'Scan', js: 'JS scan', hunt: 'AutoAi', traffic: 'Traffic' };
   const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
   const td = (html, title, cls) => `<td${cls ? ` class="${cls}"` : ''}${title ? ` title="${esc(title)}"` : ''}>${html || NONE}</td>`;
@@ -404,7 +404,7 @@
       if (state.total && state.total <= COPY_MOST) entries.push(['copy', 'Copy all', copy]);
       if (state.total) entries.push(['download', 'Download', download]);
     }
-    entries.push(['hunts', 'Assets of the hunts', () => window.HuntEnginePage.open('/function/assets/')]);
+    entries.push(['hunts', 'AutoAi assets', () => window.HuntEnginePage.open('/function/assets/')]);
     for (const [act, , run] of entries) ACTIONS[act] = run;
     byId('as-menu').innerHTML = entries.map(([act, name]) => button(act, name, 'eg-menu-item')).join('');
   }

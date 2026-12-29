@@ -132,7 +132,7 @@
  <div class="change-dot ${window.esc(ctype)}"></div>
  <div class="change-body">
  <div class="change-title">${iconMap[ctype] || ''} ${window.esc(window.humanChangeType(ctype))}</div>
- <div class="change-detail">${window.esc(domain)}${preview ? ` — ${window.esc(preview)}` : ''}</div>
+ <div class="change-detail">${window.esc(domain)}${preview ? `: ${window.esc(preview)}` : ''}</div>
  </div>
  <div class="change-time">${window.timeAgo(at)}</div>
  </div>`;

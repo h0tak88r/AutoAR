@@ -116,7 +116,7 @@
  const pausing = !!s.pause_requested;
 
  let badge = '';
- if (statusRaw === 'queued') badge = '<span class="badge badge-starting" title="Waiting for a free scan slot — starts automatically">queued</span>';
+ if (statusRaw === 'queued') badge = '<span class="badge badge-starting" title="Starts by itself when a scan slot is free">queued</span>';
  else if (statusRaw === 'paused') badge = '<span class="badge badge-starting"> paused</span>';
  else if (pausing) badge = '<span class="badge badge-starting" title="It pauses when the batch it is running now is done">pausing…</span>';
  else if (statusRaw === 'cancelling') badge = '<span class="badge badge-starting">⋯ stopping</span>';
@@ -231,7 +231,7 @@
  phaseCol = `<span style="font-size:11px;color:var(--accent-emerald);font-weight:600;border-bottom:1px dashed var(--accent-emerald);cursor:help" title="${window.esc(tooltipText)}">Done · ${compPhases.length} stages${failPart}</span>`;
  }
  } else {
- phaseCol = `<span style="font-size:11px;color:var(--text-muted)">${pct}%${phaseName ? ` — ${window.esc(phaseName)}` : ''}</span>`;
+ phaseCol = `<span style="font-size:11px;color:var(--text-muted)">${pct}%${phaseName ? ` · ${window.esc(phaseName)}` : ''}</span>`;
  }
 
  const badge = window.statusBadge(status);

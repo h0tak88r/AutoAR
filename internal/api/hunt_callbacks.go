@@ -175,7 +175,7 @@ func notePublicOrigin(c *gin.Context) {
 // stands for, or why targets cannot reach AutoAR.
 func huntCallbackBase(ctx context.Context) (base string, addrs []string, why string) {
 	if base = publicOrigin(); base == "" {
-		return "", nil, "AutoAR does not know its public address; an admin sets it in Settings, Hunts."
+		return "", nil, "AutoAR does not know its public address; an admin sets it in Settings, AutoAi."
 	}
 	addrs, why = publicAddrs(ctx, base)
 	return base, addrs, why

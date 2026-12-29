@@ -64,7 +64,7 @@ func TestFindingSetStage(t *testing.T) {
 
 	// A reminder is an independent axis: setting a label must not clear it.
 	soon := time.Now().UTC().Add(48 * time.Hour).Unix()
-	if err := db.SetFindingReminder(f.ID, soon); err != nil {
+	if err := db.SetFindingReminder(f.ID, db.FindingReminder{At: soon}); err != nil {
 		t.Fatal(err)
 	}
 	set("reported")

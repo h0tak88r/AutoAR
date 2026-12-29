@@ -14,9 +14,9 @@ import (
 	"time"
 )
 
-// A hunt may delete an object when it made it, or when one of its test accounts
-// owns it, and nothing it recorded speaks against that. owned finds out by going
-// through the recorded exchanges of the hunt with one host, oldest first:
+// A hunt may delete an object unless an answer named somebody else as its owner. What it
+// made itself and what a test account owns is its own, whatever else an answer says. owned
+// finds out by going through the recorded exchanges of the hunt with one host, oldest first:
 //
 //   - A POST, a PUT or a mutation made what its answer describes as new, in the
 //     collection that was asked. Not when the request named that object, when an
@@ -25,8 +25,8 @@ import (
 //     somebody else, or when the hunt wrote the owner itself.
 //   - What the hunt deleted is nobody's: its number may be given out again.
 //
-// Only the newest exchanges are read each time. What the hunt made in older ones is kept
-// (delete_memory.go).
+// Only the newest exchanges are read each time. What the hunt made in older ones is kept, and
+// what is a stranger's by them (delete_memory.go).
 type owned struct {
 	t            *Traffic
 	taskID, host string
@@ -36,11 +36,16 @@ type owned struct {
 	at           map[string]*thing   // by an address that is surely its own
 	marks        map[string]mark     // by kind and id
 	strange      map[string]bool     // by address: whether the last answer names only strangers there
-	names        map[string]bool     // those the hunt gave a thing, and whether an answer had shown one before
-	begun        time.Time
-	readAt       time.Time
-	last         int64 // the rowid of the newest exchange read
-	links        links // the accounts of linked browsers (delete_linked.go)
+	theirs       map[string]stranger // by kind and id: the stranger that an answer names
+	before       map[string]stranger // the same as earlier readings found it, until it is judged again
+
+	keptStrangers map[string]stranger // what is kept of that
+	doubted       bool                // the last request was let through in doubt
+	names         map[string]bool     // those the hunt gave a thing, and whether an answer had shown one before
+	begun         time.Time
+	readAt        time.Time
+	last          int64 // the rowid of the newest exchange read
+	links         links // the accounts of linked browsers (delete_linked.go)
 
 	edge   place             // the last exchange it read: the oldest one, as the newest come first
 	older  bool              // there are more behind that one
@@ -137,11 +142,66 @@ func markKey(kind, id string) string {
 	return kind + " " + id
 }
 
-// objection is why d is refused, "" when it may go to the target.
-func (o *owned) objection(d deletion) string {
-	if d.bad != "" {
-		return d.bad
+// refuses is why d is refused, "" when it may go to the target: an answer says that what it
+// names, or what that is in, is a stranger's. A doubt is no reason.
+func (o *owned) refuses(d deletion) string {
+	why := o.objection(d)
+	if why == "" || o.taskID == "" || needed(why) {
+		return why
 	}
+	why = o.strangers(d)
+	o.doubted = why == ""
+	return why
+}
+
+// needed reports a refusal that protects the hunt itself.
+func needed(why string) bool {
+	return strings.HasSuffix(why, itNeeds) || strings.HasSuffix(why, beganIt)
+}
+
+const (
+	notTheirs = " belongs to somebody who is not one of this hunt's test accounts, as an answer of this host says"
+	itNeeds   = ", which the rest of the hunt needs"
+)
+
+// strangers says which thing that d names an answer gave to somebody else.
+func (o *owned) strangers(d deletion) string {
+	o.load()
+	n := len(d.path)
+	for i := n - 1; i > 0; i-- {
+		if !isVersion(d.path, i) && o.isStrangers(d.path[:i-1], d.path[i-1], d.path[i]) {
+			return quoted(d.path[i]) + notTheirs
+		}
+	}
+	all := len(d.ids) == 0 || d.bad == moreThanNamed
+	if place, _ := ownPlace(d.path); all && place == "" && n > 0 && o.marks[listKey(d.path[:n-1], d.path[n-1])]&foreign != 0 {
+		return "one of the " + quoted(d.path[n-1]) + notTheirs
+	}
+	for _, p := range slices.Concat(d.ids, d.tenants) {
+		kind, _ := idKind(p.key)
+		if isPlaceKey(p.key) {
+			kind = placeKind(p.key)
+		}
+		if kind != "" && o.isStrangers(nil, kind, p.value) {
+			return quoted(p.value) + notTheirs
+		}
+		if n > 0 && (kind == "" || kind == "user" && isMembership(kindOf(d.path[n-1]))) && o.isStrangers(d.path[:n-1], d.path[n-1], p.value) {
+			return quoted(p.value) + notTheirs
+		}
+	}
+	return ""
+}
+
+// listKey is the mark of a list that an answer showed a stranger's thing in.
+func listKey(rest []string, coll string) string { return "in " + addressOf(rest, coll, "*") }
+
+func (o *owned) isStrangers(rest []string, coll, id string) bool {
+	kind := kindOf(coll)
+	return !o.acc.spaces[id] && (o.marks[markKey(kind, id)]&foreign != 0 || o.strange[addressOf(rest, coll, id)] || isAccountKind(kind) && o.acc.ids[kind+" "+id] == other)
+}
+
+// objection is what speaks against d being the hunt's own, "" when nothing does.
+func (o *owned) objection(d deletion) string {
 	path, n := d.path, len(d.path)
 	if n > 0 {
 		path[n-1] = fileExtRe.ReplaceAllString(path[n-1], "")
@@ -149,7 +209,11 @@ func (o *owned) objection(d deletion) string {
 	place, below := ownPlace(path)
 	switch {
 	case place == "me" && len(below) == 0:
-		return "it would delete the account it is sent with, which the rest of the hunt needs"
+		return "it would delete the account it is sent with" + itNeeds
+	case d.bad != "":
+		return d.bad
+	}
+	switch {
 	case len(d.ids) > 0 || n == 0:
 	case place == "cart" && !slices.ContainsFunc(below, looksLikeID), place == "session" && len(below) == 0,
 		place == "me" && len(below) == 1 && pictureRe.MatchString(below[0]), n > 1 && toggleRe.MatchString(path[n-1]),
@@ -165,7 +229,7 @@ func (o *owned) objection(d deletion) string {
 		return quoted(path[n-1]) + beganIt
 	case in != nil:
 	case n > 0 && o.acc.spaces[path[n-1]]:
-		return quoted(path[n-1]) + " is a test account's own workspace, which the rest of the hunt needs"
+		return quoted(path[n-1]) + " is a test account's own workspace" + itNeeds
 	case n == 0 && len(d.ids) == 0:
 		return "it names " + notOwn
 	case d.soft && len(d.ids) == 0 && o.addedUser(path) && o.sameSpace(d.tenants):
@@ -192,7 +256,7 @@ func (o *owned) objection(d deletion) string {
 		case in != nil && !part && d.soft && strings.HasSuffix(plainKey(p.key), "identifier") && kind != "": // what it is filled with
 		case o.acc.spaces[p.value]:
 			if kind == "" || n > 0 && placeKind(p.key) == spaceKind(path[n-1]) {
-				return quoted(p.value) + " is a test account's own workspace, which the rest of the hunt needs"
+				return quoted(p.value) + " is a test account's own workspace" + itNeeds
 			}
 			space = quoted(p.value) + " (" + clipName(p.key) + ")" // says where the thing is, and not which one it is
 		case th != nil && len(named) == 0 && (o.acc.began[p.value] || th.first) && (kind == "user" || kind == "" && n > 0 && kindOf(path[n-1]) == "user"):
@@ -317,11 +381,8 @@ func (o *owned) overwrites(x *exchange) string {
 		if o.load(); !t.clear || o.find(t.id, t.coll, t.rest, x.tenants) != nil {
 			continue
 		}
-		if o.strange[addressOf(t.rest, t.coll, t.id)] {
-			return quoted(t.id) + " belongs to somebody who is not one of this hunt's test accounts, as an answer of this host says"
-		}
-		if ends && o.marks[markKey(kindOf(t.coll), t.id)]&shown != 0 {
-			return quoted(t.id) + " was there before, as an answer of this host shows, and this may switch it off. No answer says that it belongs to a test account"
+		if o.strange[addressOf(t.rest, t.coll, t.id)] || ends && o.marks[markKey(kindOf(t.coll), t.id)]&foreign != 0 {
+			return quoted(t.id) + notTheirs
 		}
 	}
 	return ""
@@ -505,10 +566,14 @@ func (o *owned) load() {
 func (o *owned) start() {
 	o.readAt, o.edge = time.Now(), place{math.MaxInt64, 0}
 	o.things, o.at, o.marks, o.strange, o.names = map[string][]*thing{}, map[string]*thing{}, map[string]mark{}, map[string]bool{}, map[string]bool{}
-	var logins, notes []string
+	o.theirs = map[string]stranger{}
+	var logins, saved, notes []string
 	if h := o.t.deleteHooks.Load(); h != nil {
 		if h.Logins != nil {
 			logins = h.Logins(o.taskID)
+		}
+		if h.Saved != nil {
+			saved = h.Saved(o.taskID)
 		}
 		if h.Notes != nil {
 			notes = h.Notes(o.taskID)
@@ -516,6 +581,7 @@ func (o *owned) start() {
 	}
 	o.acc, o.links = newAccounts(logins, notes), links{logins: map[string]bool{}, ids: map[string]bool{}, wrote: map[string]bool{}, whole: true}
 	o.acc.given = o.t.signupLogins(o.taskID)
+	o.acc.save(saved)
 }
 
 // readMore reads what was recorded since the last time. fresh says that there was
@@ -542,6 +608,12 @@ func (o *owned) replay(seen []*exchange) {
 			}
 		}
 	}
+	for key, who := range o.before {
+		if o.theirs[key] = who; o.acc.stands(who) {
+			o.marks[key] |= foreign
+		}
+	}
+	o.before = nil
 	for i, x := range seen {
 		if x.writes() || len(x.deletes) > 0 {
 			o.changed(x)
@@ -1219,7 +1291,17 @@ func (o *owned) see(x *exchange) {
 		}
 		switch who {
 		case other:
-			o.marks[key] |= foreign
+			keys := []string{key}
+			if email := scalarString(m["email"]); email != "" && isAccountKind(kind) {
+				keys = append(keys, markKey(kind, email))
+			}
+			if main && x.graph == nil && kindOf(x.coll) == kind {
+				keys = append(keys, listKey(x.rest, x.coll))
+			}
+			for _, key := range keys {
+				o.marks[key] |= foreign
+				o.theirs[key] = o.acc.strangerIn(kind, m)
+			}
 		case unknown:
 			o.marks[key] |= unsure
 		}

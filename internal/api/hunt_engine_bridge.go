@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
+	"github.com/h0tak88r/AutoAR/internal/huntllm"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -26,6 +27,10 @@ func registerHuntBridgeRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	g.POST("/tasks", apiHuntEngineCreateTask)
 	g.GET("/tasks/:id/test-accounts", apiHuntTaskAccounts)
 	g.POST("/tasks/:id/test-accounts", apiHuntTaskAddAccount)
+	g.GET("/agent-models", apiHuntAgentModels)
+	g.GET("/agent-models/:provider", apiHuntProviderModels)
+	g.PUT("/agent-models/:agent", apiHuntSetAgentModel)
+	registerHuntScheduleRoutes(g)
 }
 
 func apiHuntEnginePrograms(c *gin.Context) {
@@ -73,9 +78,14 @@ func (p *huntProgram) hunts(ctx context.Context) []gin.H {
 
 // huntEngineTasks are the hunts the engine has, none when it does not answer.
 func huntEngineTasks(ctx context.Context) []huntEngineTask {
+	list, _ := huntEngineTaskList(ctx)
+	return list
+}
+
+func huntEngineTaskList(ctx context.Context) ([]huntEngineTask, error) {
 	cl, err := huntengine.NewClient()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, huntStatusTimeout)
 	defer cancel()
@@ -83,9 +93,9 @@ func huntEngineTasks(ctx context.Context) []huntEngineTask {
 		Tasks []huntEngineTask `json:"tasks"`
 	}
 	if err := cl.JSON(ctx, http.MethodGet, "/api/tasks", nil, &list); err != nil {
-		return nil
+		return nil, err
 	}
-	return list.Tasks
+	return list.Tasks, nil
 }
 
 func apiHuntEngineCreateTask(c *gin.Context) {
@@ -252,6 +262,9 @@ func huntAskStatus(cl *huntengine.Client, st *huntStatus) {
 		for _, p := range profiles.Profiles {
 			if (a.ProfileID != nil && *a.ProfileID == int64(p.ID)) || (a.ProfileID == nil && p.IsDefault) {
 				row.Provider, row.Model = p.Name, p.Model
+				if pick, ok := huntllm.SplitPick(p.Model); ok {
+					row.Provider, row.Model = pick.Provider, pick.Model
+				}
 			}
 		}
 		st.Agents = append(st.Agents, row)
@@ -267,6 +280,10 @@ type huntEngineTask struct {
 	Created  int64  `json:"created_unix"`
 	Goals    int    `json:"goals_total"`
 	GoalsMet int    `json:"goals_met"`
+	Cost     *struct {
+		USD  float64 `json:"usd"`
+		Plan int     `json:"plan_calls"`
+	} `json:"cost"`
 	Findings struct {
 		Critical int `json:"critical"`
 		High     int `json:"high"`

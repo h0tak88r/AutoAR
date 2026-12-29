@@ -23,7 +23,7 @@
   function waitForRestart() {
     const ov = document.createElement('div');
     ov.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(10,12,18,.92);color:#e6e9ef;display:flex;align-items:center;justify-content:center;text-align:center;font-size:15px;line-height:1.6;padding:24px;';
-    ov.innerHTML = '<div><div style="font-size:18px;font-weight:600;margin-bottom:8px;">Restored — restarting AutoAR…</div>' +
+    ov.innerHTML = '<div><div style="font-size:18px;font-weight:600;margin-bottom:8px;">Restored. AutoAR restarts now…</div>' +
       '<div>This page reloads on its own. You will need to sign in with the accounts from the backup.</div></div>';
     document.body.appendChild(ov);
     let sawDown = false;
@@ -34,7 +34,7 @@
       try { ok = (await fetch('/health', { cache: 'no-store' })).ok; } catch (_) { ok = false; }
       if (!ok) sawDown = true;
       if ((ok && sawDown) || (ok && tries > 8)) { location.reload(); return; }
-      if (tries > 120) { ov.firstChild.firstChild.textContent = 'Restored — the server did not come back by itself. Restart the container.'; return; }
+      if (tries > 120) { ov.firstChild.firstChild.textContent = 'Restored, but the server did not come back by itself. Restart the container.'; return; }
       setTimeout(poll, 2500);
     };
     setTimeout(poll, 3000);
@@ -109,7 +109,7 @@
     el._status = st;
 
     const rows = list.map((m) => `<li><span>${e(fmtTime(m.created_at))}</span><span>${e(fmtBytes(m.size_bytes))}</span>` +
-      `<span>${m.kind === 'hunt-engine' ? 'Hunt database' : e(countsText(m.counts))} · v${e(m.autoar_version || '?')}</span>` +
+      `<span>${m.kind === 'hunt-engine' ? 'AutoAi database' : e(countsText(m.counts))} · v${e(m.autoar_version || '?')}</span>` +
       (m.kind === 'hunt-engine'
         ? `<code>autoar db restore --key ${e(m.key)} --yes --force</code></li>`
         : `<button type="button" class="btn btn-ghost btn-sm" data-restore-key="${e(m.key)}">Restore…</button></li>`)).join('');

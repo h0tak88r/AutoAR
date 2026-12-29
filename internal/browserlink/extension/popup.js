@@ -1,12 +1,17 @@
 import { press } from './press.js';
+import { here } from './tab.js';
 
 const $ = (id) => document.getElementById(id);
 const STATES = { planned: 'Not started', running: 'Running', paused: 'Paused', over: 'Over' };
-let tab; // the one the popup was opened on
+let tab; // the one the popup stands on
 let state;
 let listed; // the rows as they are, so that a poll does not take the focus from them
 
-const ask = async (type, more) => show(await chrome.runtime.sendMessage({ type, url: tab?.url, ...more }));
+// The page can still be loading when the popup opens, or go on while it is open.
+async function ask(type, more) {
+  tab = await here(chrome);
+  show(await chrome.runtime.sendMessage({ type, url: tab?.url, ...more }));
+}
 
 function ago(time) {
   const minutes = Math.floor((Date.now() - time) / 60_000);
@@ -112,7 +117,6 @@ $('keep').addEventListener('change', async (event) => {
 $('record').addEventListener('click', () => ask(state.recording.tabId === null ? 'record' : 'stop', { tabId: tab.id }));
 $('disconnect').addEventListener('click', () => ask('disconnect'));
 
-[tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 await ask('state');
 complete();
 if (!state.link) $('code').focus();

@@ -18,11 +18,26 @@ const tool = { key: "Bash", system: true, description: "", schema: {}, agents: [
 const skill = { name: "recon", files: ["SKILL.md"], calls: 0, tasks: 0, usage_agents: [] };
 const rule = { id: 1, enabled: true, pattern: "x", action: "ask", match_target: "tool_name", match_type: "string" };
 
+const models = {
+  agents: [
+    {
+      key: "scout",
+      name: "Scout",
+      provider: "vercel",
+      model: "vendor/a",
+      usual: { provider: "vercel", model: "vendor/b" },
+    },
+    { key: "dreamer", name: "Dreamer", provider: "", model: "", usual: { provider: "vercel", model: "vendor/b" } },
+  ],
+  providers: [{ id: "vercel", name: "Vercel", ready: true, lists: true }],
+};
+
 function render(role, Page, props) {
   const client = new QueryClient();
   client.setQueryData(queryKeys.me(), { username: "bob", role });
   client.setQueryData(queryKeys.agents(), [agent]);
   client.setQueryData(queryKeys.getAgent(agent.key), detail);
+  client.setQueryData(queryKeys.agentModels(), models);
   client.setQueryData(queryKeys.tools(), [tool]);
   client.setQueryData(queryKeys.skills(), [skill]);
   client.setQueryData(queryKeys.interceptRules(), [rule]);
@@ -42,13 +57,13 @@ function buttons(html) {
 }
 
 for (const { name, Page, props, reading, all } of [
-  { name: "Agent", Page: await page("agents"), reading: /^Scout/, all: ["Create agent", "Delete agent"] },
+  { name: "Agent", Page: await page("agents"), reading: /^(Scout|Dreamer)/, all: ["Create agent", "Delete agent"] },
   {
     name: "an agent",
     Page: AgentEditor,
     props: { agentKey: agent.key },
     reading: /^(Config &amp; Prompt|Wrap-up Prompt|Skill|Tools|Triggers)$/,
-    all: ["MCP", "combobox", "switch", "Render preview"],
+    all: ["MCP", "combobox", "vendor/a", "switch", "Render preview"],
   },
   { name: "Tools", Page: await page("tools"), reading: /^(System tools|Custom tools|Bash.*)$/, all: [] },
   {

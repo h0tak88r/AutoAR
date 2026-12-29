@@ -91,7 +91,7 @@ func apiUpsertBBPAccount(c *gin.Context) {
 	}
 	p := accounts.Canonical(b.Platform)
 	switch p {
-	case "h1", "bc", "it", "ywh", "bizone", "sa":
+	case "h1", "bc", "it", "ywh", "bizone", "sa", "cantina", "jb":
 		// ok
 	case "immunefi":
 		c.JSON(http.StatusBadRequest, gin.H{"error": "immunefi needs no account"})

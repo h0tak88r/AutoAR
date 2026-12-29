@@ -1,6 +1,6 @@
 package db
 
-// Scan schedules: scans that start by themselves at a set time, once or again
+// Scan schedules: scans and hunts that start by themselves at a set time, once or again
 // and again. A schedule keeps the request that starts the scan; when it is due
 // internal/api/scan_schedule.go sends it like the dashboard or an agent would.
 
@@ -15,7 +15,8 @@ import (
 
 // ScanSchedule is one scheduled scan. Kind and Scan name what runs, Body is its
 // request (JSON): "route" the dashboard's POST to the path Scan, "type" the
-// run_scan type Scan with its arguments, "cves" the templates of CVEs.
+// run_scan type Scan with its arguments, "cves" the templates of CVEs, "hunt" the New
+// hunt form; the LastScans of that one are hunts.
 type ScanSchedule struct {
 	ID          int64           `json:"id"`
 	Name        string          `json:"name"`
@@ -32,6 +33,7 @@ type ScanSchedule struct {
 	Private     bool            `json:"private"`
 	CreatedBy   string          `json:"created_by"`
 	RunAs       string          `json:"-"` // who saved it last: the scans start in this name
+	RunRole     string          `json:"-"` // and a hunt with this role
 	CreatedAt   int64           `json:"created_at"`
 	Runs        int             `json:"runs"`
 	LastRunAt   int64           `json:"last_run_at"`
@@ -72,6 +74,7 @@ var scanScheduleSchema = []string{
 		ran_at BIGINT NOT NULL,
 		PRIMARY KEY (schedule_id, cve_id)
 	)`,
+	`ALTER TABLE scan_schedules ADD COLUMN IF NOT EXISTS run_role TEXT NOT NULL DEFAULT ''`,
 }
 
 var scanScheduleReady lazyTables
@@ -81,7 +84,7 @@ func scanScheduleDB() (triageConn, error) {
 }
 
 const scanScheduleCols = `id, name, description, kind, scan, body, form, starts_at, timezone, repeat, next_run_at,
-	enabled, private, created_by, run_as, created_at, runs, last_run_at, last_scans, last_note, last_failed`
+	enabled, private, created_by, run_as, run_role, created_at, runs, last_run_at, last_scans, last_note, last_failed`
 
 func listScanSchedules(tail string, args ...any) ([]*ScanSchedule, error) {
 	c, err := scanScheduleDB()
@@ -93,7 +96,7 @@ func listScanSchedules(tail string, args ...any) ([]*ScanSchedule, error) {
 		var s ScanSchedule
 		var body, form, scans string
 		if err := r.Scan(&s.ID, &s.Name, &s.Description, &s.Kind, &s.Scan, &body, &form, &s.StartsAt, &s.Timezone, &s.Repeat, &s.NextRunAt,
-			&s.Enabled, &s.Private, &s.CreatedBy, &s.RunAs, &s.CreatedAt, &s.Runs, &s.LastRunAt, &scans, &s.LastNote, &s.LastFailed); err != nil {
+			&s.Enabled, &s.Private, &s.CreatedBy, &s.RunAs, &s.RunRole, &s.CreatedAt, &s.Runs, &s.LastRunAt, &scans, &s.LastNote, &s.LastFailed); err != nil {
 			return err
 		}
 		s.Body = json.RawMessage(body)
@@ -137,10 +140,10 @@ func CreateScanSchedule(s *ScanSchedule) error {
 		s.CreatedAt = time.Now().Unix()
 	}
 	return c.query(`INSERT INTO scan_schedules (name, description, kind, scan, body, form, starts_at, timezone, repeat, next_run_at,
-			enabled, private, created_by, run_as, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, func(r rowScanner) error { return r.Scan(&s.ID) },
+			enabled, private, created_by, run_as, run_role, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, func(r rowScanner) error { return r.Scan(&s.ID) },
 		s.Name, s.Description, s.Kind, s.Scan, string(s.Body), string(s.Form), s.StartsAt, s.Timezone, s.Repeat, s.NextRunAt,
-		s.Enabled, s.Private, s.CreatedBy, s.RunAs, s.CreatedAt)
+		s.Enabled, s.Private, s.CreatedBy, s.RunAs, s.RunRole, s.CreatedAt)
 }
 
 // UpdateScanSchedule saves what a person can change, not the record of its runs.
@@ -150,9 +153,9 @@ func UpdateScanSchedule(s *ScanSchedule) error {
 		return err
 	}
 	return c.exec(`UPDATE scan_schedules SET name = ?, description = ?, kind = ?, scan = ?, body = ?, form = ?, starts_at = ?,
-			timezone = ?, repeat = ?, next_run_at = ?, enabled = ?, private = ?, run_as = ? WHERE id = ?`,
+			timezone = ?, repeat = ?, next_run_at = ?, enabled = ?, private = ?, run_as = ?, run_role = ? WHERE id = ?`,
 		s.Name, s.Description, s.Kind, s.Scan, string(s.Body), string(s.Form), s.StartsAt,
-		s.Timezone, s.Repeat, s.NextRunAt, s.Enabled, s.Private, s.RunAs, s.ID)
+		s.Timezone, s.Repeat, s.NextRunAt, s.Enabled, s.Private, s.RunAs, s.RunRole, s.ID)
 }
 
 // ClaimScanSchedule moves a due schedule on to its next time, before its scan

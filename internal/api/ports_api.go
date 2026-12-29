@@ -67,7 +67,7 @@ func startPortSurface(scanID, target, actor string) {
 		stdLog(scanID, "[INFO] Streaming live hosts for %s…", target)
 		var hosts []string
 		if target == "port-surface" {
-			// Keyset stream over every live host (same pager the smarty corpus
+			// Keyset stream over every live host (same pager the nuclei
 			// sweep uses), hosts only — naabu wants bare hostnames.
 			var cursor int64
 			for {

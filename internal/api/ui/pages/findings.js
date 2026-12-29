@@ -13,7 +13,7 @@
   const SEVERITIES = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
   const PLATFORMS = {
     h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti', cantina: 'Cantina', bizone: 'BI.ZONE',
-    immunefi: 'Immunefi', sa: 'bugbounty.sa', other: 'Other',
+    immunefi: 'Immunefi', sa: 'bugbounty.sa', jb: 'JetBrains', other: 'Other',
   };
   // What a platform answered to a report, and the chip colour it has in Collabs.
   const ANSWERS = {
@@ -21,7 +21,8 @@
     duplicate: ['Duplicate', 'closed'], informative: ['Informative', 'closed'], na: ['N/A', 'closed'],
     resolved: ['Resolved', 'done'], paid: ['Paid', 'done'],
   };
-  const FINDERS = { hunts: 'Hunts', scans: 'Scans', reports: 'Reports', manual: 'Added by hand' };
+  const FINDERS = { hunts: 'AutoAi', scans: 'Scans', reports: 'Reports', manual: 'Added by hand' };
+  const REPEATS = { '': 'Does not repeat', daily: 'Every day', weekly: 'Every week', biweekly: 'Every 2 weeks', monthly: 'Every month', quarterly: 'Every 3 months', yearly: 'Every year' };
   const GROUPS = { hunt: 'Hunt', program: 'Program', host: 'Host', severity: 'Severity', status: 'Status', report: 'Report' };
   // The labels links used before there were two columns.
   const STAGES = {
@@ -83,6 +84,12 @@
     const day = new Date(unix * 1000);
     const year = day.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' };
     return day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...year });
+  }
+  // When its reminder comes: "Jan 10, 2027, 9:00 AM, every week".
+  function reminder(f) {
+    if (!f.remind_at) return '';
+    const often = f.remind_repeat && has(REPEATS, f.remind_repeat) ? `, ${REPEATS[f.remind_repeat].toLowerCase()}` : '';
+    return new Date(num(f.remind_at) * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) + often;
   }
   // The server wants proof before a finding is Confirmed, High or Critical.
   function plain(e) {
@@ -297,7 +304,7 @@
   function renderBars() {
     const n = (v) => (v === undefined ? '' : ` <span class="fx-n">${num(v).toLocaleString()}</span>`);
     const link = (key, name, count) => `<button type="button" class="fx-link" data-fx-tab="${key}" aria-pressed="${state.tab === key}">${name}${n(count)}</button>`;
-    paint(byId('fx-links'), `${state.tab ? link('', 'All findings') : ''}${link('submissions', 'Submissions', state.submissions)}${link('collabs', 'Collabs', state.collabs)}<a class="fx-link" href="/hunts/function/findings/" data-hunt-link>Hunt findings</a>`);
+    paint(byId('fx-links'), `${state.tab ? link('', 'All findings') : ''}${link('submissions', 'Submissions', state.submissions)}${link('collabs', 'Collabs', state.collabs)}<a class="fx-link" href="/hunts/function/findings/" data-hunt-link>AutoAi hunt results</a>`);
     const picked = isList() ? state.picked.size : 0;
     byId('fx-bar').hidden = byId('fx-filters').hidden = !isList() || picked > 0;
     byId('fx-picked').hidden = !picked;
@@ -426,7 +433,7 @@
   };
   function titleCell(f) {
     const proof = f.module === 'hunt' && { verified: '<span class="fx-proof ok">Verified</span>', not_verified: '<span class="fx-proof">Not verified</span>' }[f.hunt_check];
-    return `<th scope="row" class="fx-c-title"><span class="fx-line"><button type="button" class="fx-id" data-fx-copy="${num(f.id)}" title="Copy the ID">#${num(f.id)}</button><a class="fx-open eg-title" href="/findings/${num(f.id)}" data-fx-open="${num(f.id)}" title="${esc(f.title)}" dir="auto">${esc(f.title)}</a></span>
+    return `<th scope="row" class="fx-c-title"><span class="fx-line"><button type="button" class="fx-id" data-fx-copy="${num(f.id)}" title="Copy the ID">#${num(f.id)}</button><a class="fx-open eg-title" href="/findings/${num(f.id)}" data-fx-open="${num(f.id)}" title="${esc(f.title)}" dir="auto">${esc(f.title)}</a>${f.remind_at ? `<span class="fx-bell" role="img" aria-label="Reminder" title="Reminder: ${esc(reminder(f))}">${icon('bell', 13)}</span>` : ''}</span>
       ${proof || f.short ? `<span class="fx-line fx-short">${proof || ''}<span dir="auto">${esc(f.short)}</span></span>` : ''}</th>`;
   }
   // boxHTML is what a cell that can be typed in shows: the report's has its pill and link
@@ -627,6 +634,8 @@
     return people('Found by', reporter ? [mates(f).find((p) => p.name.toLowerCase() === reporter.toLowerCase()) || { name: reporter }] : []) + people('Shared with', sharedWith(f));
   }
 
+  const remindHTML = (f) => (f.remind_at ? `<div><span>Reminder</span><span class="fx-pair"><button type="button" class="fx-edit" data-fx="remind" title="Change the reminder">${esc(reminder(f))}</button><button type="button" class="tk-icon-btn" data-fx="unremind" title="Remove the reminder" aria-label="Remove the reminder">${icon('close', 13)}</button></span></div>` : '');
+
   function panelHTML(f) {
     const item = (act, name) => `<button type="button" class="eg-menu-item" data-fx="${act}">${name}</button>`;
     const field = (key, name, hint, attrs = '') => `<label><span>${name}</span><input class="eg-cellin" data-fx-field="${key}" value="${esc(fieldText(f, key))}" placeholder="${hint}" autocomplete="off" spellcheck="false" ${attrs}></label>`;
@@ -634,6 +643,7 @@
       <aside class="tk-drawer fx-panel" id="fx-panel" role="dialog" aria-modal="true" aria-label="Finding" tabindex="-1">
         <header class="fx-panel-head">
           <span class="tk-saved" id="fx-saved" role="status"></span>
+          <button type="button" class="btn btn-ghost btn-sm" data-fx="remind">Remind me</button>
           <button type="button" class="btn btn-ghost btn-sm" data-fx="discord">Send to Discord</button>
           <details class="eg-menu-wrap"><summary class="tk-icon-btn" aria-label="More">${icon('more', 16)}</summary>
             <div class="eg-menu">${item('copy-link', 'Copy link')}${item('copy-id', 'Copy ID')}${huntPath(f) ? item('hunt', 'Open in hunt') : f.scan_id ? item('scan', 'Open scan') : ''}${item('share', 'Share with a collaborator')}${item('delete', 'Delete')}</div></details>
@@ -647,6 +657,7 @@
           <div class="fx-ref">${field('program', 'Program', 'h1 acme', 'list="fx-programs"')}<span id="fx-program-open">${pageLink(f.program_url, 'Open the program')}</span></div>
           ${field('host', 'Host', 'app.example.com')}
           <div class="fx-ref">${field('report_ref', 'Report link', 'https://')}<span id="fx-ref-open">${refLink(f)}</span></div>
+          <div class="fx-with" id="fx-p-remind">${remindHTML(f)}</div>
           <div class="fx-with" id="fx-p-mates">${matesHTML(f)}</div>
         </div>
         <div id="fx-decoy">${decoyHTML(f)}</div>
@@ -739,7 +750,8 @@
       // An agent's other notes are proof too; a scan's are its template, tags and ids.
       else if (!o.scan_id && Object.keys(rest).length) proof = [proof, json(rest)].filter(Boolean).join('\n\n');
     } catch { /* plain text */ }
-    const notes = str(f.notes).replace(HUNT_LINK, '').replace(synced ? / · (?:Bounty|Reward): .*?(?= · |$)/ : '', '').trim();
+    // The server finds a hunt by the first line of these notes, so they keep the older name.
+    const notes = str(f.notes).replace(HUNT_LINK, '').replace(/^Found by AutoAR Hunt/, 'Found by AutoAi').replace(synced ? / · (?:Bounty|Reward): .*?(?= · |$)/ : '', '').trim();
     const at = notes.includes(str(f.matched_at)) ? '' : str(f.matched_at);
     return { text: [at, notes, proof === notes ? '' : proof].filter(Boolean).join('\n\n'), request, response };
   }
@@ -969,7 +981,7 @@
   // refusal is the server's own sentence, or ours when something before it answered.
   const REFUSALS = {
     0: 'It could not be read or sent. A folder has to be zipped first.',
-    401: 'Session expired — sign in again',
+    401: 'Session expired. Sign in again.',
     404: 'This finding or file does not exist any more.',
     409: 'A finding can have 50 files.',
     413: 'A file can have 100 MB at most.',
@@ -1326,6 +1338,35 @@
       load();
     });
   }
+  // A reminder goes to Discord and the bell at its time. One that repeats is changed from
+  // its first time on, in the time zone it was made in.
+  async function setReminder(id, body) {
+    const { remind_at, remind_repeat, remind_start, remind_zone } = await window.apiPost(`/api/findings/${id}/remind`, body);
+    const f = [state.open, ...rows()].find((x) => x && x.id === id);
+    if (f) keep({ ...f, remind_at, remind_repeat, remind_start, remind_zone });
+    if (isOpen(id)) paint(byId('fx-p-remind'), remindHTML(state.open));
+    renderList();
+  }
+  function remind(f) {
+    const here = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const two = (n) => String(n).padStart(2, '0');
+    const local = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T${two(d.getHours())}:${two(d.getMinutes())}`;
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    tomorrow.setHours(9, 0);
+    const kept = f.remind_at && f.remind_repeat && f.remind_start;
+    const zone = (kept && f.remind_zone) || here;
+    const [date, time] = (kept || local(f.remind_at ? new Date(f.remind_at * 1000) : tomorrow)).split('T');
+    dialog('Remind me', `${input('date', kept ? 'Starts' : 'Day', `type="date" required value="${esc(date)}"`)}${input('time', 'Time', `type="time" required value="${esc(time)}"`)}
+      <label class="ff-field ff-wide"><span>Repeat</span><select name="repeat">${options(REPEATS, f.remind_repeat || '')}</select></label>
+      <p class="fx-help">It goes to the findings channel on Discord and to the bell. ${esc(zone)} time.</p>`, 'Save', async (v) => {
+      await setReminder(f.id, { at: `${v('date')} ${v('time')}`, timezone: zone, repeat: v('repeat') });
+      toast('success', 'Reminder set', isOpen(f.id) ? reminder(state.open) : '');
+    });
+  }
+  async function forget({ id }) {
+    try { await setReminder(id, { days: 0 }); } catch (e) { toast('error', 'Reminder not removed', plain(e)); }
+  }
   async function syncReports(button) {
     button.disabled = true;
     try {
@@ -1382,6 +1423,7 @@
     hunt: () => window.HuntEnginePage.open(huntPath(state.open)),
     scan: () => window.openScanResultsPage(state.open.scan_id),
     share: () => share(state.open),
+    remind: () => remind(state.open), unremind: () => forget(state.open),
     delete: () => remove([state.open.id]),
     write: () => askReport('write'), check: () => askReport('check'), rewrite: rewriteReport, edit: editReport, save: saveReport, cancel: endEdit,
     copy: () => window.copyToClipboard(state.open.report_md).then(() => toast('success', 'Copied'), () => toast('error', 'Not copied')),

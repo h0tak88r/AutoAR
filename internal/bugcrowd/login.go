@@ -94,7 +94,7 @@ func CheckSession(token string) (status, detail string) {
 	case 403, 406:
 		return "blocked", "Bugcrowd WAF/IP block — try again later"
 	case 429:
-		return "blocked", "rate limited (429) — try again shortly"
+		return "blocked", "rate limited (429); try again in a moment"
 	default:
 		return "error", fmt.Sprintf("unexpected status %d", resp.StatusCode)
 	}

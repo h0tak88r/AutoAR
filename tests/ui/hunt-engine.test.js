@@ -156,7 +156,7 @@ test('without an engine the page says how to set Hunt up, and opens once it is',
     h.window.navigateTo('hunt-engine');
     await flush();
     const text = h.els['hunt-state'].innerHTML;
-    assert.match(text, /Hunt is not set up/);
+    assert.match(text, /AutoAi is not set up/);
     const names = Array.from(text.matchAll(/<code>([^<]+)<\/code>/g), (m) => m[1]);
     assert.equal(names.length, 5);
     names.forEach((n) => assert.ok(guide.includes(n), `the guide does not know ${n}`));
@@ -180,21 +180,22 @@ test('the page says when no AI model answers, until one does', async () => {
   assert.match(html, /<div class="hunt-models" id="hunt-models" role="status" hidden><\/div>/);
 });
 
-test('the Hunt menu has four entries, and every page of ARTEX has a place', () => {
+test('the AutoAi menu has four entries, and every page of ARTEX has a place', () => {
   const h = harness();
-  assert.deepEqual(h.menu.map((el) => `${el.dataset.label} ${el.dataset.huntPath}`), ['Hunts /function/tasks/', 'Approvals /system/intercept/', 'Evidence /function/traffic/', 'Agents /system/agents/']);
+  assert.deepEqual(h.menu.map((el) => `${el.dataset.label} ${el.dataset.huntPath}`), ['AutoAi runs /function/tasks/', 'Approvals /system/intercept/', 'Evidence /function/traffic/', 'Agents /system/agents/']);
   const artex = fs.readFileSync(path.join(root, 'artex/web/src/navigation/sidebar/sidebar-items.ts'), 'utf8');
   const theirs = Array.from(artex.slice(artex.indexOf('export const sidebarItems')).matchAll(/title: t\("([^"]+)"\), url: "([^"]+)"/g), ([, title, url]) => `${title} /hunts${url}/`);
   assert.equal(theirs.length, 23);
   // AutoAR has pages of these names, so that its search tells them apart.
-  const ours = [...h.page.pages()].map((p) => `${p.title.replace(/^Hunt (.)/, (_, c) => c.toUpperCase())} ${p.url}`);
+  const NAMES = { 'AutoAi runs': 'Hunts', 'AutoAi hunt results': 'Findings', 'AutoAi assets': 'Assets', 'AutoAi chat': 'Chat', 'AutoAi dashboard': 'Dashboard' };
+  const ours = [...h.page.pages()].map((p) => `${NAMES[p.title] || p.title} ${p.url}`);
   // The import from another scanner is in no list; its address still opens it.
   assert.deepEqual([...ours, 'Asset Sync /hunts/function/sync/'].sort(), theirs.sort());
 });
 
 test('an area has its pages as tabs, and lights its entry of the menu', async () => {
   const h = await opened();
-  assert.deepEqual([h.tabs(), h.lit()], [[], ['Hunts']], 'one page needs no tabs');
+  assert.deepEqual([h.tabs(), h.lit()], [[], ['AutoAi runs']], 'one page needs no tabs');
   const at = (path) => { h.route(path, 'x'); return [h.lit().join(), ...h.tabs()].join(' | '); };
   const approvals = (n) => ['Approvals', 'Approval Records', 'Interception Rules', 'Asset Interception'].map((name, i) => (i === n ? `*${name}` : name)).join(' | ');
   assert.equal(at('/system/intercept/'), approvals(1));
@@ -204,13 +205,13 @@ test('an area has its pages as tabs, and lights its entry of the menu', async ()
   assert.equal(at('/function/commands/'), 'Evidence | Traffic | Browser | *Tool Execution | LLM Recording | Workspace');
   assert.equal(at('/system/mcp/'), 'Agents | Agent | Skill | Tools | *MCP');
   // The pages that belong to one of AutoAR's own lead back to it.
-  assert.equal(at('/dashboard/'), 'nav-overview | ‹ Overview | *Hunt dashboard');
-  assert.equal(at('/chat/'), 'nav-ai-agent | ‹ AI Agent | *Hunt chat');
-  assert.equal(at('/function/findings/detail/?id=4'), 'nav-findings | ‹ Findings | *Hunt findings');
-  assert.equal(at('/function/assets/'), 'nav-assets | ‹ Assets | *Hunt assets');
-  assert.equal(at('/function/sync/'), 'nav-assets | ‹ Assets | Hunt assets | *Asset Sync');
+  assert.equal(at('/dashboard/'), 'nav-overview | ‹ Overview | *AutoAi dashboard');
+  assert.equal(at('/chat/'), 'nav-ai-agent | ‹ AI Agent | *AutoAi chat');
+  assert.equal(at('/function/findings/detail/?id=4'), 'nav-findings | ‹ Findings | *AutoAi hunt results');
+  assert.equal(at('/function/assets/'), 'nav-assets | ‹ Assets | *AutoAi assets');
+  assert.equal(at('/function/sync/'), 'nav-assets | ‹ Assets | AutoAi assets | *Asset Sync');
   assert.equal(at('/system/logs/'), 'nav-settings | ‹ Settings | LLM | Notifications | Chat bot | *Logs | System Settings');
-  assert.equal(at('/function/tasks/detail/?id=3'), 'Hunts');
+  assert.equal(at('/function/tasks/detail/?id=3'), 'AutoAi runs');
   h.page.leave();
   assert.deepEqual(h.lit(), []);
 });
@@ -278,7 +279,7 @@ test('the entry of a page that opens is scrolled into sight, once the group is o
   assert.deepEqual(h.inSight, ['nav-settings'], 'a person may scroll the menu away from it');
   h.route('/function/tasks/detail/?id=3', 'x');
   h.fire(300);
-  assert.deepEqual(h.inSight, ['nav-settings', 'Hunts']);
+  assert.deepEqual(h.inSight, ['nav-settings', 'AutoAi runs']);
 });
 
 test('the Overview counts the hunts, once there is an engine', async () => {
@@ -287,7 +288,7 @@ test('the Overview counts the hunts, once there is an engine', async () => {
   h.page.init();
   assert.equal(card()[0], 'none', 'not known yet');
   await flush();
-  assert.deepEqual(card(), ['', 2, 'Paused: 1 · [3 waiting for approval /hunts/system/intercept/] · [Hunt dashboard /hunts/dashboard/]']);
+  assert.deepEqual(card(), ['', 2, 'Paused: 1 · [3 waiting for approval /hunts/system/intercept/] · [AutoAi dashboard /hunts/dashboard/]']);
   h.status = { enabled: true, reachable: false };
   await h.page.loadStatus();
   assert.deepEqual(card(), ['', '—', 'Not running']);
@@ -301,7 +302,7 @@ test('a shared link opens that engine page', async () => {
   assert.deepEqual(h.loads, ['/hunt/function/tasks/detail/?id=3']);
   assert.equal(h.address(), '/hunts/function/tasks/detail/?id=3');
   assert.equal(h.els['hunt-state'].hidden, true);
-  assert.equal(h.item('Hunts').classList.contains('active'), true);
+  assert.equal(h.item('AutoAi runs').classList.contains('active'), true);
   assert.equal(h.pushes.length, 0);
   assert.equal(h.frame.attrs.allow.includes('clipboard-write'), true);
   assert.equal('sandbox' in h.frame.attrs, false, 'a sandbox would block the shared login and downloads');
@@ -309,7 +310,7 @@ test('a shared link opens that engine page', async () => {
 
 // As the engine writes them into notifications and the answers of its chat bot.
 test('links in messages open their page', async () => {
-  for (const [link, item] of [['/function/tasks/detail?id=3', 'Hunts'], ['/function/findings/detail?id=5', 'nav-findings'],
+  for (const [link, item] of [['/function/tasks/detail?id=3', 'AutoAi runs'], ['/function/findings/detail?id=5', 'nav-findings'],
     ['/system/intercept/approvals', 'Approvals']]) {
     const h = await opened({ url: `/hunts${link}` });
     assert.deepEqual(h.loads, [`/hunt${link}`]);
@@ -331,8 +332,8 @@ test('the address, title and menu follow the frame without new history entries',
   h.route('/function/findings/?q=1', 'Findings');
   assert.equal(h.address(), '/hunts/function/findings/?q=1');
   assert.equal(h.pushes.length, 0);
-  assert.equal(h.els['topbar-title'].textContent, 'Hunt findings');
-  assert.equal(h.document.title, 'Hunt findings - AutoAR');
+  assert.equal(h.els['topbar-title'].textContent, 'AutoAi hunt results');
+  assert.equal(h.document.title, 'AutoAi hunt results - AutoAR');
   assert.deepEqual(h.lit(), ['nav-findings']);
 });
 
@@ -458,8 +459,8 @@ test('a page that does not open is not titled after the one before it', async ()
   h.fire(4000);
   h.frame.contentDocument.querySelector = () => ({ getAttribute: () => 'The hunt engine is not answering.' });
   h.loaded();
-  assert.equal(h.document.title, 'Hunt chat - AutoAR');
-  assert.equal(h.els['topbar-title'].textContent, 'Hunt chat');
+  assert.equal(h.document.title, 'AutoAi chat - AutoAR');
+  assert.equal(h.els['topbar-title'].textContent, 'AutoAi chat');
 });
 
 test('an AutoAR error page inside the frame becomes the error state', async () => {

@@ -50,6 +50,7 @@ import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import { AutoOpenHostsSwitch } from "@/components/auto-open-hosts";
+import { HuntCostText } from "@/components/autoar-cost";
 import { ProgramPicker } from "@/components/program-picker";
 import { StatusBadge } from "@/components/status-badge";
 import { TablePagination } from "@/components/table-pagination";
@@ -154,6 +155,7 @@ import type {
   DeleteTaskOptions,
   DeleteTaskResult,
   HuntProgramRef,
+  HuntWhen,
   Task,
   TaskArchive,
   TaskArchiveState,
@@ -164,6 +166,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { useAccountFile } from "./_components/account-file";
 import {
   ProgramAccounts,
   ProgramInbox,
@@ -171,6 +174,7 @@ import {
   ProgramScope,
   SignInRow,
 } from "./_components/program-task-fields";
+import { StartLater, useScheduleToEdit } from "./_components/start-later";
 import { TaskArchiveOverview } from "./_components/task-archive-overview";
 import {
   type ArchiveOperation,
@@ -193,6 +197,7 @@ import {
   programTaskInput,
   programTaskReducer,
 } from "./_state/program-task.reducer";
+import { scheduleInForm } from "./_state/start-later";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
 import { NewHuntBrowsers } from "./detail/_components/linked-browsers";
@@ -286,9 +291,9 @@ function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
   return null;
 }
 
-type TaskSortField = "id" | "created" | "duration" | "status";
+type TaskSortField = "id" | "created" | "duration" | "cost" | "status";
 
-const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "created", "duration", "status"];
+const TASK_SORT_FIELDS: readonly TaskSortField[] = ["id", "created", "duration", "cost", "status"];
 const TASK_SORT_PREFERENCE_KEY = "artex_task_list_sort";
 const TASK_FILTER_PREFERENCE_KEY = "artex_task_list_filters";
 
@@ -323,6 +328,9 @@ function compareTasks(left: Task, right: Task, field: TaskSortField, direction: 
       break;
     case "duration":
       compared = taskDuration(left, nowSec) - taskDuration(right, nowSec);
+      break;
+    case "cost":
+      compared = (left.cost?.usd ?? 0) - (right.cost?.usd ?? 0);
       break;
     case "status":
       compared = (TASK_STATUS_RANK.get(left.status) ?? 0) - (TASK_STATUS_RANK.get(right.status) ?? 0);
@@ -1035,6 +1043,14 @@ export default function TasksPage() {
                       direction={sortDirection}
                       onSort={sortTasksBy}
                     />
+                    <SortableTaskHead
+                      field="cost"
+                      label={t("Cost")}
+                      activeField={sortField}
+                      direction={sortDirection}
+                      align="right"
+                      onSort={sortTasksBy}
+                    />
                     <TableHead className="text-center">{t("Goal progress")}</TableHead>
                     <TableHead className="text-center" title={t("Critical / High / Medium / Low")}>
                       {t("Findings")} <span className="font-normal text-muted-foreground">{t("C/H/M/L")}</span>
@@ -1349,6 +1365,9 @@ const TaskRow = React.memo(function TaskRow({
       <GoalCell task={task} />
       <TableCell>
         <StatusBadge domain="task" value={task.status} dot />
+      </TableCell>
+      <TableCell className="whitespace-nowrap text-end text-xs tabular-nums">
+        <HuntCostText cost={task.cost} />
       </TableCell>
       <TableCell className="text-center text-muted-foreground text-xs tabular-nums">
         {typeof task.goals_total === "number" && task.goals_total > 0 ? (
@@ -3524,6 +3543,7 @@ function CreateTaskSheet({
   // With a program chosen the task goes through AutoAR, which adds the scope and the hunting rules.
   const [programTask, dispatchProgram] = React.useReducer(programTaskReducer, initialProgramTaskState);
   const { program } = programTask;
+  const accountFile = useAccountFile(programTask, dispatchProgram);
   const { role } = useCurrentUser();
   const router = useRouter();
 
@@ -3537,10 +3557,28 @@ function CreateTaskSheet({
   }, []);
   const gateLocked = program !== null && !scopeGuard;
 
+  // A hunt on a program can start later; null = it starts now.
+  const [when, setWhen] = React.useState<HuntWhen | null>(null);
+  useScheduleToEdit((schedule) => {
+    const saved = scheduleInForm(schedule);
+    setWhen(saved.when);
+    dispatchProgram(saved.program);
+    dispatch({ type: "formFieldChanged", patch: saved.form });
+    dispatch({ type: "openChanged", open: true });
+  });
+
+  function clearForm() {
+    dispatch({ type: "taskCreated" });
+    dispatchProgram({ type: "taskCreated" });
+    draftIdRef.current = "";
+    setWhen(null);
+  }
+
   function chooseProgram(next: HuntProgramRef | null) {
     dispatchProgram({ type: "programChosen", program: next });
     // A person decides about the approvals of a program's hunt, unless they switch Turbo on.
     if (!next !== !program) dispatch({ type: "formFieldChanged", patch: { turbo: !next } });
+    if (!next && !when?.id) setWhen(null); // only a program's hunt can start later
   }
 
   // AutoAR's Programs page opens this page with a program: start the form with it.
@@ -3621,6 +3659,10 @@ function CreateTaskSheet({
       toast.error(program ? t("Please fill in the goal") : t("Please fill in the description and goal"));
       return;
     }
+    if (when && !(program && when.at)) {
+      toast.error(program ? t("Set the date and the time") : t("Choose a program first."));
+      return;
+    }
     if (sourceTaskIDs.length > MAX_SOURCE_TASKS) {
       toast.error(t("Link up to {count} source hunts", { count: MAX_SOURCE_TASKS }));
       return;
@@ -3661,11 +3703,10 @@ function CreateTaskSheet({
             .filter((c) => c.domain !== "" && c.username !== ""),
         },
         programInput,
+        when,
       );
-      toast.success(t("Hunt created"));
-      dispatch({ type: "taskCreated" });
-      dispatchProgram({ type: "taskCreated" });
-      draftIdRef.current = "";
+      toast.success(when ? t("Hunt scheduled. It is in the list on the Scans page.") : t("Hunt created"));
+      clearForm();
       onCreated();
       const path = appPath(created.path);
       if (path) router.push(path);
@@ -3677,7 +3718,14 @@ function CreateTaskSheet({
   }
 
   return (
-    <Sheet open={open} onOpenChange={(nextOpen) => dispatch({ type: "openChanged", open: nextOpen })}>
+    <Sheet
+      open={open}
+      onOpenChange={(nextOpen) => {
+        // What was not saved of a schedule is not the next hunt.
+        if (!nextOpen && when?.id) clearForm();
+        else dispatch({ type: "openChanged", open: nextOpen });
+      }}
+    >
       <SheetTrigger asChild>
         <Button size="sm">
           <PlusIcon /> {t("New hunt")}
@@ -3691,7 +3739,7 @@ function CreateTaskSheet({
         className="w-full! max-w-none! gap-0 p-0 sm:w-[45vw]! sm:max-w-[45vw]!"
       >
         <SheetHeader className="border-b p-6">
-          <SheetTitle>{t("New hunt")}</SheetTitle>
+          <SheetTitle>{when?.id ? t("Edit scheduled hunt") : t("New hunt")}</SheetTitle>
           <SheetDescription>
             {t("Fill in the test target and goal; advanced parameters can be expanded as needed.")}
           </SheetDescription>
@@ -3820,16 +3868,20 @@ function CreateTaskSheet({
                     "The agents sign in with them, so they are sent to the AI models. Without a password the agent registers the account itself.",
                   )}
                   action={
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => dispatch({ type: "credentialAdded" })}
-                    >
-                      <PlusIcon className="size-4" /> {t("Add")}
-                    </Button>
+                    <>
+                      {accountFile.button}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => dispatch({ type: "credentialAdded" })}
+                      >
+                        <PlusIcon className="size-4" /> {t("Add")}
+                      </Button>
+                    </>
                   }
                 >
+                  {accountFile.panel}
                   {program && admin && <ProgramAccounts state={programTask} dispatch={dispatchProgram} />}
                   {credentials.map((c, i) => (
                     <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
@@ -4177,13 +4229,14 @@ function CreateTaskSheet({
           </div>
         </div>
 
+        {program && <StartLater value={when} onChange={setWhen} />}
         <SheetFooter className="flex-row justify-end gap-2 border-t p-4">
           <SheetClose asChild>
             <Button variant="outline">{t("Cancel")}</Button>
           </SheetClose>
           <Button onClick={createTask} disabled={creating || uploading}>
             {creating && <Spinner data-icon="inline-start" />}
-            {creating ? t("Creating") : t("Create")}
+            {when ? (when.id ? t("Save") : t("Schedule")) : creating ? t("Creating") : t("Create")}
           </Button>
         </SheetFooter>
       </SheetContent>

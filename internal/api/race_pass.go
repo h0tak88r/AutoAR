@@ -279,7 +279,7 @@ func raceScopeTag(programs []db.CatalogDomainMatch) string {
 	p := programs[0]
 	if p.InScope {
 		if st := catalogProgramInactive(programPauseStates(), p); st != "" {
-			return fmt.Sprintf("[PAUSED] program %s — %s `%s` (in scope, not accepting submissions)", st, p.Source, discordSpanText(p.Handle, 80))
+			return fmt.Sprintf("[PAUSED] program %s: %s `%s` (in scope, not accepting submissions)", st, p.Source, discordSpanText(p.Handle, 80))
 		}
 		return fmt.Sprintf("[IN SCOPE] %s `%s`", p.Source, discordSpanText(p.Handle, 80))
 	}

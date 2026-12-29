@@ -32,19 +32,33 @@ var (
 	ErrToken = errors.New("the platform refused this account's token")
 	// ErrNoAccount means that AutoAR has no account on the platform.
 	ErrNoAccount = errors.New("AutoAR has no account on this platform")
-	// ErrPaused is a program that takes no reports now: Bugcrowd hides its scope, and
-	// YesWeHack says that it is switched off.
+	// ErrPaused is a program that takes no reports now and whose scope Bugcrowd hides.
 	ErrPaused = errors.New("the program is paused")
 )
 
 // Program is one program of a platform. A list leaves its scope empty.
 type Program struct {
 	id     string // the platform's own id, where it asks for that instead of the handle
-	Status string // "" = active
+	Status string // active, paused, closed; "" = the platform did not say
 	bbscope.ProgramData
 }
 
 func (p Program) handle() string { return handleFromURL(p.Url) }
+
+// programStatus is the catalog's word for the state a platform names: HackerOne's
+// "open" and "paused", Bugcrowd's "in_progress" and "in_progress_paused".
+func programStatus(said string) string {
+	said = strings.ToLower(said)
+	switch {
+	case said == "":
+		return ""
+	case strings.Contains(said, "paus"), strings.Contains(said, "suspend"):
+		return "paused"
+	case strings.Contains(said, "clos"), strings.Contains(said, "disabl"), strings.Contains(said, "archiv"):
+		return "closed"
+	}
+	return "active"
+}
 
 func programAt(url string) Program { return Program{ProgramData: bbscope.ProgramData{Url: url}} }
 
@@ -128,10 +142,12 @@ func h1Auth(a *accounts.Account) string {
 }
 
 func listH1(a *accounts.Account) ([]Program, error) {
-	handles, err := hackerone.Handles(h1Auth(a))
-	out := make([]Program, 0, len(handles))
-	for _, h := range handles {
-		out = append(out, programAt("https://hackerone.com/"+h))
+	list, err := hackerone.Programs(h1Auth(a))
+	out := make([]Program, 0, len(list))
+	for _, l := range list {
+		p := programAt("https://hackerone.com/" + l.Handle)
+		p.Status = programStatus(l.State)
+		out = append(out, p)
 	}
 	return out, refused(err, true)
 }
@@ -193,7 +209,9 @@ func listYWH(a *accounts.Account) ([]Program, error) {
 		list, err := yeswehack.Programs(token)
 		out = make([]Program, 0, len(list))
 		for _, l := range list {
-			out = append(out, programAt("https://yeswehack.com/programs/"+l.Slug))
+			p := programAt("https://yeswehack.com/programs/" + l.Slug)
+			p.Status = l.State()
+			out = append(out, p)
 		}
 		return err
 	})
@@ -203,8 +221,8 @@ func listYWH(a *accounts.Account) ([]Program, error) {
 func scopeYWH(a *accounts.Account, p *Program) error {
 	err := withYWH(a, func(token string) error {
 		in, out, body, err := yeswehack.Scopes(token, p.handle())
-		if gjson.GetBytes(body, "disabled").Bool() || gjson.GetBytes(body, "archived").Bool() {
-			return ErrPaused
+		if said := gjson.ParseBytes(body); said.Get("scopes").Exists() {
+			p.Status = yeswehack.Program{Status: said.Get("status").Str, Disabled: said.Get("disabled").Bool(), Archived: said.Get("archived").Bool()}.State()
 		}
 		p.InScope, p.OutOfScope = nil, nil
 		for _, s := range in {
@@ -239,7 +257,7 @@ func listBC(a *accounts.Account) ([]Program, error) {
 		for _, e := range list {
 			if !e.IsDemo {
 				p := programAt(e.BriefURL)
-				p.id = e.ID
+				p.id, p.Status = e.ID, programStatus(e.State)
 				out = append(out, p)
 			}
 		}
@@ -250,7 +268,9 @@ func listBC(a *accounts.Account) ([]Program, error) {
 		for _, e := range list {
 			// One outside /engagements/ cannot be read, but it is there.
 			if brief := e.Get("briefUrl").Str; strings.HasPrefix(brief, "/") {
-				out = append(out, programAt("https://bugcrowd.com"+brief))
+				p := programAt("https://bugcrowd.com" + brief)
+				p.Status = programStatus(e.Get("accessStatus").Str)
+				out = append(out, p)
 			}
 		}
 		if err != nil {
@@ -316,7 +336,7 @@ func findBC(a *accounts.Account, handle string) (Program, error) {
 	bcListsMu.Lock()
 	kept := bcLists[token]
 	bcListsMu.Unlock()
-	if p, err := inList(kept.programs, nil, handle); err == nil && time.Since(kept.at) < bcListKeep {
+	if p, err := inList(kept.programs, nil, handle); err == nil && (p.Status == "" || p.Status == "active") && time.Since(kept.at) < bcListKeep {
 		return p, nil
 	}
 	list, err := listBC(a)
@@ -329,7 +349,7 @@ func findBC(a *accounts.Account, handle string) (Program, error) {
 }
 
 // Bugcrowd's list is several requests, a second apart, and only its ids are needed:
-// it serves the hunts of half an hour.
+// it serves the hunts of half an hour. A program that was paused in it may be open again.
 const bcListKeep = 30 * time.Minute
 
 type bcList struct {

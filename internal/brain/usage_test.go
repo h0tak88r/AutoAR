@@ -2,6 +2,9 @@ package brain
 
 import (
 	"math"
+	"os"
+	"regexp"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -116,5 +119,29 @@ func TestEmitUsageFillsFeatureAndCost(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("sink never called")
+	}
+}
+
+// The hunt engine is a module of its own and works out the cost of a hunt from its own copy
+// of the prices.
+func TestHuntEngineHasTheSamePrices(t *testing.T) {
+	src, err := os.ReadFile("../../artex/db/autoar_cost.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := map[string]Price{}
+	for _, m := range regexp.MustCompile(`"([\w.-]+)":\s+\{([\d.]+), ([\d.]+), ([\d.]+)\}`).FindAllStringSubmatch(string(src), -1) {
+		n := func(s string) float64 { f, _ := strconv.ParseFloat(s, 64); return f }
+		engine[m[1]] = Price{CacheHit: n(m[2]), CacheMiss: n(m[3]), Output: n(m[4])}
+	}
+	for model, price := range deepseekPeak {
+		if engine[model] != price {
+			t.Errorf("%s costs %+v here and %+v in the engine", model, price, engine[model])
+		}
+	}
+	for _, model := range []string{"deepseek-v4.1-flash", "deepseek-v4.1-flash-1214"} {
+		if engine[model] != deepseekPeak["deepseek-flash"] {
+			t.Errorf("%s costs %+v in the engine", model, engine[model])
+		}
 	}
 }

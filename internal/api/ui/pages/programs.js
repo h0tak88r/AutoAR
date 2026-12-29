@@ -513,7 +513,7 @@
  // ── The tools of the tab ────────────────────────────────────────────────
  function scanCreds() {
  window.apiPost('/api/credentials/scan', {}).then(() => {
- window.showToast('info', 'Credentials', 'Scan started — refreshing shortly.');
+ window.showToast('info', 'Credentials', 'Scan started. The list refreshes shortly.');
  setTimeout(loadCredentials, 8000);
  }).catch((err) => { window.showToast('error', 'Scan failed', (err && err.message) || String(err)); });
  }
@@ -781,7 +781,7 @@
  // row's min-height is 0, so a long list (78 assets) shrank every row to nothing.
  const assetsHTML = assets.length
  ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${assets.map((a) => `<div style="flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(a)}">${esc(a)}</div>`).join('')}</div>`
- : `<p class="tri-why fx-muted">${p.platform === 'ext' ? 'The list of external programs names no scope for it.' : 'No stored scope assets yet — run a scope sync to populate them.'}</p>`;
+ : `<p class="tri-why fx-muted">${p.platform === 'ext' ? 'The list of external programs names no scope for it.' : 'No scope assets saved yet. Run a scope sync to load them.'}</p>`;
 
  const disc = d.discovered || {};
  const discTotal = Number(disc.total) || 0;
@@ -790,7 +790,7 @@
  const discoveredHTML = discTotal
  ? `<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;">${discTotal.toLocaleString()} subdomain${discTotal === 1 ? '' : 's'} in your corpus across ${discRoots.length} root${discRoots.length === 1 ? '' : 's'}:</div>
  <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;">${discRoots.map((r) => `<span style="font-size:11px;padding:2px 7px;border-radius:4px;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);" title="${esc(r.domain)}">${esc(r.domain)} · ${(Number(r.count) || 0).toLocaleString()}</span>`).join('')}</div>
- ${discSample.length ? `<div style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${discSample.map((s) => `<div style="flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(s)}">${esc(s)}</div>`).join('')}</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;">Sample of ${discSample.length}${discTotal > discSample.length ? ' of ' + discTotal.toLocaleString() : ''} — <a href="/assets?tab=subdomains&amp;live=0&amp;q=${encodeURIComponent(`program==${p.handle}`)}" style="color:var(--text-accent)">see them all</a></div>` : ''}`
+ ${discSample.length ? `<div style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${discSample.map((s) => `<div style="flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(s)}">${esc(s)}</div>`).join('')}</div><div style="font-size:10px;color:var(--text-muted);margin-top:4px;">Sample of ${discSample.length}${discTotal > discSample.length ? ' of ' + discTotal.toLocaleString() : ''} · <a href="/assets?tab=subdomains&amp;live=0&amp;q=${encodeURIComponent(`program==${p.handle}`)}" style="color:var(--text-accent)">see them all</a></div>` : ''}`
  : '<p class="tri-why fx-muted">No discovered subdomains in your corpus for this scope yet.</p>';
 
  const fd = d.findings || {};
@@ -838,17 +838,17 @@
  const manualForm = `<details style="margin-top:8px;">
  <summary style="cursor:pointer;font-size:11px;color:var(--text-muted);">Add a credential by hand</summary>
  <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
- <div style="font-size:10px;color:var(--text-muted);line-height:1.45;">For a set the program gave you directly — ${esc(PLATFORM_NAMES[p.platform] || p.platform || 'this platform')} ${p.platform === 'sa' ? 'has no credential API' : 'may still grant some by mail or in a comment'}. Stored like a claimed one; Reveal is audited.</div>
- <input data-mc="pool" placeholder="Which set is this? e.g. admin user — optional" style="${mcInp}">
+ <div style="font-size:10px;color:var(--text-muted);line-height:1.45;">For a set the program gave you directly: ${esc(PLATFORM_NAMES[p.platform] || p.platform || 'this platform')} ${p.platform === 'sa' ? 'has no credential API' : 'may still grant some by mail or in a comment'}. Stored like a claimed one; Reveal is audited.</div>
+ <input data-mc="pool" placeholder="Which set is this? e.g. admin user (optional)" style="${mcInp}">
  <input data-mc="login" placeholder="login / email" style="${mcInp}" autocomplete="off">
  <input data-mc="secret" type="password" placeholder="password / token" style="${mcInp}" autocomplete="new-password">
- <input data-mc="note" placeholder="note — how it was granted, optional" style="${mcInp}">
+ <input data-mc="note" placeholder="Note: how you got it (optional)" style="${mcInp}">
  <button type="button" class="btn btn-primary btn-sm" data-act="cred-manual" style="align-self:flex-start;font-size:11px;">Store credential</button>
  </div>
  </details>`;
  credsHTML = crows.length
  ? `<section class="tri-sec">${credHead}${list}<div id="pd-cred-reveal" style="margin-top:8px;"></div>${manualForm}</section>`
- : `<section class="tri-sec">${credHead}<p class="tri-why fx-muted">No credentials discovered for this program yet${acOn ? ' — opted into auto-claim; the daily sweep will claim when a set is available' : ''}.${p.platform === 'sa' ? ' bugbounty.sa publishes no credential API — add the set the program gave you below.' : ' Run Actions, Scan credentials on the Programs tab, or set a session in Settings.'}</p><div id="pd-cred-reveal" style="margin-top:8px;"></div>${manualForm}</section>`;
+ : `<section class="tri-sec">${credHead}<p class="tri-why fx-muted">No credentials discovered for this program yet${acOn ? '. Auto-claim is on: the daily sweep claims a set when there is one' : ''}.${p.platform === 'sa' ? ' bugbounty.sa has no credential API. Add the set the program gave you below.' : ' Run Actions, Scan credentials on the Programs tab, or set a session in Settings.'}</p><div id="pd-cred-reveal" style="margin-top:8px;"></div>${manualForm}</section>`;
  }
 
  overlay.querySelector('.tri-dbody').innerHTML = `
@@ -861,7 +861,7 @@
  ${p.fast_payments ? meta('Fast payments', 'yes') : ''}
  ${meta('Scope targets', String(Number(d.scope_targets) || assetTotal(p) || assets.length))}
  ${meta('Assets by type', typeTags(p).join('') || (Number(typeCountsOf(p).web || 0) ? 'web only' : '—'))}
- ${p.platform === 'h1' ? meta('Open scope', p.open_scope ? 'yes — any owned asset' : 'no') : ''}
+ ${p.platform === 'h1' ? meta('Open scope', p.open_scope ? 'yes, any asset the company owns' : 'no') : ''}
  ${p.started_at ? meta('Launched', esc(String(p.started_at).slice(0, 10)) + ' · ' + esc(relativeAge(p.started_at) || '')) : ''}
  ${p.platform === 'h1' && (p.triage_active || p.bounty_splitting) ? meta('H1 extras', [p.triage_active ? 'managed triage' : '', p.bounty_splitting ? 'bounty splitting' : ''].filter(Boolean).join(' · ')) : ''}
  ${meta('Latest scope change', esc(relativeAge(p.latest_target_updated_at) || '—'))}
@@ -916,7 +916,7 @@
  const prog = await window.apiFetch(`/api/hunt/engine/programs/${encodeURIComponent(p.platform || '')}/${encodeURIComponent(p.handle || '')}`);
  list = prog.hunts || [];
  } catch (_) { return; } // a program without a scope cannot be hunted
- sec.innerHTML = `<h3>Hunts${list.length ? ` (${list.length})` : ''}</h3>
+ sec.innerHTML = `<h3>AutoAi runs${list.length ? ` (${list.length})` : ''}</h3>
  ${list.map((h) => `<div style="font-size:12px;padding:3px 0;"><button type="button" class="tri-link" data-act="hunt" data-path="${esc(h.path)}">${esc(h.name || `Hunt ${h.id}`)}</button> <span class="fx-muted">${esc(HUNT_STATE[h.status] || h.status || '')}</span></div>`).join('')}
  <button type="button" class="btn btn-secondary" data-act="hunt" data-path="${esc('/function/tasks/?' + new URLSearchParams({ platform: p.platform || '', handle: p.handle || '' }))}" style="margin-top:8px;">New hunt</button>`;
  sec.hidden = false;
@@ -981,7 +981,7 @@
  platform: p.platform, program_slug: p.handle, program_title: p.name,
  pool_name: val('pool').trim(), login: val('login').trim(), secret: val('secret'), note: val('note').trim(),
  }).then(() => {
- if (window.showToast) window.showToast('success', 'Credential stored', `${p.handle} — reveal it from this list.`);
+ if (window.showToast) window.showToast('success', 'Credential stored', `${p.handle}: you can reveal it in this list.`);
  loadCredentials(); close(); openProgramDetail(p);
  }).catch((err) => { if (window.showToast) window.showToast('error', 'Store failed', (err && err.message) || String(err)); btn.disabled = false; btn.textContent = 'Store credential'; });
  return;
@@ -1008,7 +1008,7 @@
  const on = cb.checked;
  cb.disabled = true;
  window.apiPost('/api/credentials/watch', { platform: p.platform, program_slug: p.handle, auto_claim: on })
- .then(() => { if (window.showToast) window.showToast('success', on ? 'Auto-claim on' : 'Auto-claim off', on ? `${p.handle} — the daily sweep will claim for every account.` : `${p.handle} — removed from the sweep.`); cb.disabled = false; })
+ .then(() => { if (window.showToast) window.showToast('success', on ? 'Auto-claim on' : 'Auto-claim off', on ? `${p.handle}: the daily sweep claims for every account.` : `${p.handle}: left out of the daily sweep.`); cb.disabled = false; })
  .catch((err) => { if (window.showToast) window.showToast('error', 'Update failed', (err && err.message) || String(err)); cb.checked = !on; cb.disabled = false; });
  });
 
@@ -1034,12 +1034,12 @@
  const meta = [e.outcome, e.severity, e.bounty].filter(Boolean).map(esc).join(' · ');
  const link = e.url ? `<a href="${safeHref(e.url)}" target="_blank" rel="noopener" style="color:var(--accent-primary);text-decoration:none;">${esc(e.url)}</a>` : '';
  return `<div style="display:flex;gap:6px;align-items:center;margin-bottom:4px;">
- <span style="flex:1;min-width:0;font-size:11px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${link}${link && meta ? ' — ' : ''}${meta}</span>
+ <span style="flex:1;min-width:0;font-size:11px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${link}${link && meta ? ' · ' : ''}${meta}</span>
  <button type="button" data-intel="rmev" data-i="${i}" style="flex:0 0 auto;background:none;border:1px solid var(--border);border-radius:4px;color:var(--text-faint);cursor:pointer;font-size:10px;padding:1px 6px;">remove</button>
  </div>`;
  }).join('');
  const inStyle = 'background:var(--bg-raise);border:1px solid var(--border);border-radius:6px;padding:5px 9px;color:var(--text-primary);font-size:11px;';
- return `<h3>Hall of Fame — labels &amp; notes</h3>
+ return `<h3>Hall of Fame: labels &amp; notes</h3>
  <p class="tri-why"><strong>${window.uiIcon('zap', 12)} accepts-version-only</strong> drives the pipeline: version-only High/Critical CVE templates run a targeted pass against this program's scope hosts. The rest are intelligence for you.</p>
  <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">${curated}</div>
  ${custom ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">${custom}</div>` : ''}
@@ -1047,8 +1047,8 @@
  <input type="text" id="pd-intel-newlabel" placeholder="custom-label" style="flex:1;${inStyle}" />
  <button type="button" data-intel="addlabel" class="btn btn-ghost">Add label</button>
  </div>
- <textarea id="pd-intel-note" rows="3" placeholder="Why — e.g. 'Paid High for PHP 8.4.26 version + reachability on a same-day CVE.'" style="width:100%;box-sizing:border-box;${inStyle}resize:vertical;margin-bottom:10px;">${esc(intelState.note)}</textarea>
- <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">Evidence — back a label with a real outcome:</div>
+ <textarea id="pd-intel-note" rows="3" placeholder="Why? e.g. 'Paid High for PHP 8.4.26 version + reachability on a same-day CVE.'" style="width:100%;box-sizing:border-box;${inStyle}resize:vertical;margin-bottom:10px;">${esc(intelState.note)}</textarea>
+ <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px;">Evidence, a real outcome behind the label:</div>
  ${evRows}
  <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-bottom:10px;">
  <input type="text" id="pd-ev-url" placeholder="report URL" style="flex:2;min-width:130px;${inStyle}" />
@@ -1081,7 +1081,7 @@
  platform: p.platform, program: p.handle, program_name: p.name || p.handle,
  labels: intelState.labels, note: intelState.note, evidence: intelState.evidence,
  }).then(() => {
- if (window.showToast) window.showToast('success', 'Saved', `${p.name || p.handle} — labels & notes updated.`);
+ if (window.showToast) window.showToast('success', 'Saved', `${p.name || p.handle}: labels and notes updated.`);
  loadIntel();
  }).catch((err) => { if (window.showToast) window.showToast('error', 'Save failed', err?.message || String(err)); });
  return;

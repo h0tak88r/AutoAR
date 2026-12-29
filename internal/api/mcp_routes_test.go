@@ -149,7 +149,7 @@ var mcpDoesRoutes = map[string][]string{
 	"accounts action=disable": {"POST /api/accounts/:id/toggle"}, "accounts action=share": {"POST /api/accounts/:id/money-share"},
 	"credentials action=list": {"GET /api/credentials"}, "credentials action=set": {"POST /api/credentials/manual"}, "credentials action=reveal": {"GET /api/credentials/reveal"},
 	"credentials action=scan": {"POST /api/credentials/scan"}, "credentials action=claim": {"POST /api/credentials/claim"}, "credentials action=watch": {"POST /api/credentials/watch"},
-	"test_accounts action=add": {"POST /api/test-accounts"}, "test_accounts action=reveal": {"GET /api/test-accounts/:id/reveal"},
+	"test_accounts action=add": {"POST /api/test-accounts"}, "test_accounts action=import": {"POST /api/test-accounts/import"}, "test_accounts action=reveal": {"GET /api/test-accounts/:id/reveal"},
 	"test_accounts action=delete": {"DELETE /api/test-accounts/:id"}, "test_accounts action=forget_sign_in": {"DELETE /api/test-accounts/:id/sign-ins/:site"},
 	"admin action=activity_log": {"GET /api/audit"}, "admin action=health": {"GET /api/health/detailed"},
 	"admin action=backup_status": {"GET /api/backup/status"}, "admin action=backup_list": {"GET /api/backup/list"},

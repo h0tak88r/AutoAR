@@ -543,15 +543,17 @@ function TaskDetailInner() {
               <TooltipContent>{archiveDisabledReason}</TooltipContent>
             </Tooltip>
           )}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => void extendTaskTimeout(900)}
-            disabled={terminal}
-            title={t("Extend hunt timeout by 15 minutes")}
-          >
-            {t("+15m")}
-          </Button>
+          {!!task.timeout_seconds && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void extendTaskTimeout(900)}
+              disabled={terminal}
+              title={t("Extend hunt timeout by 15 minutes")}
+            >
+              {t("+15m")}
+            </Button>
+          )}
           <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
             {controlIcon}
             {controlLabel}

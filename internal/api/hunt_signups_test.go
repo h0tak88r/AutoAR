@@ -530,7 +530,7 @@ func TestHuntSignsUpWithTheResearcherAddress(t *testing.T) {
 	save := func(text string) (int, map[string]any) {
 		return x.do("s1", "POST", "/api/settings/gmail/aliases", map[string]string{"aliases": text})
 	}
-	for _, bad := range []string{"tester@example.com", "a+b@wearehackerone.com", "a@wearehackerone.com, b@wearehackerone.com", "wearehackerone.com", "@intigriti.me", "a b@intigriti.me", "a}@intigriti.me", "a@x.intigriti.me"} {
+	for _, bad := range []string{"tester@example.com", "a+b@wearehackerone.com", "wearehackerone.com", "@intigriti.me", "a b@intigriti.me", "a}@intigriti.me", "a@x.intigriti.me"} {
 		if code, out := save(bad); code != http.StatusBadRequest || out["error"] == nil {
 			t.Errorf("%q: %d %v", bad, code, out)
 		}
@@ -608,8 +608,55 @@ func TestHuntSignsUpWithTheResearcherAddress(t *testing.T) {
 	if got := fmt.Sprint(mcpSettingTool(mcpRoleAdmin, "set_setting", huntAliasesKey, "a@example.com")); !strings.Contains(got, "is not such an address") {
 		t.Errorf("over MCP: %s", got)
 	}
-	if got := fmt.Sprint(mcpSettingTool(mcpRoleAdmin, "set_setting", huntAliasesKey, "Hunter-7@bugcrowdninja.com"), mcpSettingTool(mcpRoleAdmin, "get_setting", huntAliasesKey, "")); !strings.Contains(got, "hunter-7@bugcrowdninja.com") || huntAliasFor("bc") != "hunter-7@bugcrowdninja.com" || huntAliasFor("h1") != "" {
+	if got := fmt.Sprint(mcpSettingTool(mcpRoleAdmin, "set_setting", huntAliasesKey, "Hunter-7@bugcrowdninja.com"), mcpSettingTool(mcpRoleAdmin, "get_setting", huntAliasesKey, "")); !strings.Contains(got, "hunter-7@bugcrowdninja.com") || huntAliasFor("bc", "") != "hunter-7@bugcrowdninja.com" || huntAliasFor("h1", "hunter-7@wearehackerone.com") != "" {
 		t.Errorf("over MCP: %s", got)
+	}
+}
+
+// A team has several addresses at one platform: a hunt uses the first, or the one chosen for it.
+func TestHuntSignsUpWithTheChosenAddress(t *testing.T) {
+	x := newSignupTest(t)
+	const first, second, crowd = "hunter-7@wearehackerone.com", "hunter-8@wearehackerone.com", "crowd-7@bugcrowdninja.com"
+	save := func(aliases string) {
+		t.Helper()
+		if code, out := x.do("s1", "POST", "/api/settings/gmail/aliases", map[string]string{"aliases": aliases}); code != http.StatusOK {
+			t.Fatalf("save: %d %v", code, out)
+		}
+	}
+	save(first + ", " + second + ", " + crowd + ", " + first)
+	if v, _ := db.GetSetting(huntAliasesKey); v != first+", "+second+", "+crowd {
+		t.Errorf("saved %q", v)
+	}
+	if code, out := x.do("s1", "GET", "/api/hunt/engine/signups?platform=h1", nil); code != http.StatusOK || out["address"] != first || fmt.Sprint(out["addresses"]) != "["+first+" "+second+"]" {
+		t.Errorf("the form is told %d %v", code, out)
+	}
+	if got := x.address(x.hunt(), "app.acme.example"); !gmail.IsAlias(got, first) {
+		t.Errorf("without a choice the hunt signs up with %s", got)
+	}
+
+	start := func(address string) (int, map[string]any) {
+		return x.start(roleMember, map[string]any{"signups": true, "signup_address": address})
+	}
+	code, out := start(" Hunter-8@WeAreHackerOne.com ")
+	if code != http.StatusCreated {
+		t.Fatalf("start: %d %v", code, out)
+	}
+	sent := x.e.created[len(x.e.created)-1]
+	if said := fmt.Sprint(sent["constraints"]); !strings.Contains(said, "made of "+second) || strings.Contains(said, first) {
+		t.Errorf("the agents are told %s", said)
+	}
+	hunt := shown{fmt.Sprint(out["id"]), fmt.Sprint(sent["signup_grant"])}
+	if got := x.address(hunt, "app.acme.example"); !gmail.IsAlias(got, second) {
+		t.Errorf("the hunt signs up with %s", got)
+	}
+	save(first) // the chosen one is taken off the list
+	if got := x.address(hunt, "app.acme.example"); !gmail.IsAlias(got, first) {
+		t.Errorf("the hunt goes on with %s", got)
+	}
+	for _, not := range []string{second, crowd, "hunter-9@wearehackerone.com"} {
+		if code, out := start(not); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "is not one of your researcher addresses") {
+			t.Errorf("%s: %d %v", not, code, out)
+		}
 	}
 }
 

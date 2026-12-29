@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -191,6 +192,34 @@ func TestListModels(t *testing.T) {
 	z, _ := ProviderByID("zai")
 	if _, err := z.ListModels(context.Background()); err == nil {
 		t.Fatal("zai has no model listing; want an explanatory error")
+	}
+}
+
+// Every list says in its own way what a model reads and whether it takes tools. The rows have
+// the fields of OpenRouter, Command Code, Vercel and OpenCode.
+func TestToolModels(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[
+			{"id":"vendor/talks","context_length":131072,"supported_parameters":["temperature"]},
+			{"id":"vendor/works","context_length":131072,"supported_parameters":["temperature","tools"]},
+			{"id":"vendor/draws","type":"image","context_window":4000},
+			{"id":"vendor/language","type":"language","context_window":1000000},
+			{"id":"zen-no-tools","capabilities":{"tools":{"supported":false}},"limit":{"context":200000}},
+			{"id":"zen","capabilities":{"tools":{"supported":true}},"limit":{"context":200000}},
+			{"id":"bare"}]}`)
+	}))
+	defer srv.Close()
+	withProvider(t, "deepseek", func(p *Provider) { p.modelsURL = srv.URL })
+	t.Setenv("DEEPSEEK_API_KEY", "k")
+	p, _ := ProviderByID("deepseek")
+	got, err := p.ToolModels(context.Background())
+	if want := []ToolModel{{ID: "bare"}, {ID: "vendor/language", Context: 1000000}, {ID: "vendor/works", Context: 131072}, {ID: "zen", Context: 200000}}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	for id, takes := range map[string]bool{"deepseek": true, "vercel": true, "zai": true, "openrouter": true, "gemini": false, ClaudeCodeID: false} {
+		if p, ok := ProviderByID(id); !ok || p.TakesChat() != takes {
+			t.Errorf("%s takes chat: %v", id, !takes)
+		}
 	}
 }
 

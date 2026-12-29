@@ -348,7 +348,7 @@ test('news does not take the row away while it is being clicked', async () => {
 });
 
 test('the tools of the page are in its menu, for members too', async () => {
-  const tools = ['Find a program', 'Sync catalog', 'Scan credentials', 'Scope watch', 'Scope autopilot', 'Hall of Fame', 'Copy all', 'Download', 'Assets of the hunts'];
+  const tools = ['Find a program', 'Sync catalog', 'Scan credentials', 'Scope watch', 'Scope autopilot', 'Hall of Fame', 'Copy all', 'Download', 'AutoAi assets'];
   const p = await open();
   assert.deepEqual(p.menu(), tools);
   await p.set('platform', 'h1');

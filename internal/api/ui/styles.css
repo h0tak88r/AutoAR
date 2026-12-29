@@ -4520,7 +4520,7 @@ textarea.eg-step-text { display: block; resize: none; overflow: hidden; field-si
    would sit inside the view and then jump to the edge of the window. */
 #view-findings { animation: none; }
 /* The dark themes leave checkboxes to the browser, which draws them white. */
-html:not([data-theme="light"]) :is(#view-findings, .fx-check, #view-assets) { color-scheme: dark; }
+html:not([data-theme="light"]) :is(#view-findings, .ff-dialog, #view-assets) { color-scheme: dark; }
 :is(#view-findings, #view-assets) [hidden] { display: none; }
 #fx-root { display: flex; flex-direction: column; gap: 14px; }
 #fx-root .view-header { margin-bottom: 0; }
@@ -4585,10 +4585,11 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check, #view-assets) { co
 .fx-tbl .fx-open:hover { text-decoration: underline; text-underline-offset: 2px; }
 .fx-line + .fx-line { margin-top: 3px; }
 .fx-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.fx-line > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fx-line > :is(:last-child, .fx-open) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .fx-id { flex: none; padding: 0 5px; border: 1px solid var(--border-bright); border-radius: 5px; font: 11px/16px 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; color: var(--text-muted); background: none; cursor: copy; }
 .fx-id:hover { color: var(--text-primary); background: var(--bg-raise); }
 .fx-short { font-size: 12px; color: var(--text-muted); }
+.fx-line > .fx-bell { flex: none; display: flex; color: var(--text-muted); }
 .fx-proof { flex: none; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 16px; color: var(--text-secondary); background: var(--bg-raise); border: 1px solid var(--border); }
 .fx-proof.ok { color: var(--accent-emerald); border-color: color-mix(in srgb, var(--accent-emerald) 35%, transparent); background: var(--accent-emerald-dim); }
 .fx-edit { display: flex; align-items: center; width: calc(100% + 12px); height: 32px; margin: 0 -6px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: none; font: inherit; color: inherit; text-align: left; cursor: text; }
@@ -4640,6 +4641,7 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check, #view-assets) { co
 .fx-fields > .fx-ref { flex-direction: row; align-items: flex-end; }
 .fx-fields > .fx-with { flex-flow: row wrap; gap: 10px 24px; grid-column: 1 / -1; }
 .fx-with > div { display: grid; gap: 4px; }
+.fx-with .fx-edit { font-size: 13px; color: var(--text-primary); cursor: pointer; }
 .fx-fields > .fx-with:empty { display: none; }
 .fx-names { display: flex; flex-wrap: wrap; gap: 4px; }
 .fx-ref label { flex: 1; }
@@ -4769,6 +4771,16 @@ button.fx-file-name:focus-visible { outline: 2px solid var(--accent-primary); ou
 .ta-dialog:not([open]) { display: none; }
 .ta-dialog::backdrop { background: rgba(2, 6, 23, 0.55); backdrop-filter: blur(3px); }
 .ta-dialog form { display: flex; flex-direction: column; min-height: 0; }
+.ta-hint, .ta-read p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--text-secondary); }
+.ta-hint code { font-family: 'JetBrains Mono', monospace; color: var(--text-primary); }
+.ta-read { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 12.5px; }
+.ta-read:empty { display: none; }
+.ta-read ul { margin: 0; padding-inline-start: 18px; max-height: 120px; overflow-y: auto; color: var(--text-secondary); }
+.ta-found { max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.ta-found table { width: 100%; border-collapse: collapse; }
+.ta-found :is(th, td) { padding: 6px 10px; text-align: start; vertical-align: top; overflow-wrap: break-word; border-bottom: 1px solid var(--border); }
+.ta-found th { position: sticky; top: 0; background: var(--bg-card); font-size: 11.5px; font-weight: 600; color: var(--text-muted); }
+.ta-found tr:last-child td { border-bottom: 0; }
 @media (max-width: 700px) {
   #ta-search { flex: 1 1 160px; }
   .ta-tbl :is(.ta-c-role, .ta-c-program, .ta-c-added) { display: none; }
@@ -4856,6 +4868,7 @@ button.fx-file-name:focus-visible { outline: 2px solid var(--accent-primary); ou
 .as-chips > a:not(:has(.as-name)) { flex: none; }
 .as-in { color: var(--scope-in); }
 .as-out { color: var(--scope-out); }
+.as-paused { color: var(--scope-paused); }
 .as-dialog { width: min(860px, 100%); }
 .as-dialog:focus { outline: none; }
 .as-dialog-body { padding: 18px 20px; overflow: auto; overscroll-behavior: contain; font-size: 13px; color: var(--text-secondary); }

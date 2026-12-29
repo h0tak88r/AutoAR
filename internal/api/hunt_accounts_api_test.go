@@ -183,7 +183,7 @@ func TestHuntAccountsMadeBy(t *testing.T) {
 	e.tasks = []map[string]any{{"id": "7", "created_unix": now - 900}, {"id": "8", "created_unix": now - 100}}
 	copied := func(login, session string, ago int64) {
 		t.Helper()
-		if _, _, _, err := db.CopyTargetTestAccount(db.TargetTestAccount{Host: "shop.example.com", Login: login, Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: session}, (now-ago)*1_000_000, false); err != nil {
+		if _, _, _, err := db.CopyTargetTestAccount(db.TargetTestAccount{Host: "shop.example.com", Login: login, Source: huntCoverageSource, Agent: "AutoAi", Session: session}, (now-ago)*1_000_000, false); err != nil {
 			t.Fatal(err)
 		}
 	}

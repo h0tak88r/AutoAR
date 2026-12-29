@@ -17,6 +17,8 @@ import (
 // A hunt can send more requests to a host than the guard reads each time. What it made with
 // them is kept here, with what became of it, so that it may still delete it later. A reading
 // decides anew on everything it reads; what is kept only stands for the requests before that.
+// So is what was a stranger's, with who that is. The row without a key says that a reading
+// looked for those from the first request on.
 const madeSchema = `CREATE TABLE IF NOT EXISTS autoar_made (
   task_id     TEXT NOT NULL,
   site        TEXT NOT NULL,
@@ -31,6 +33,14 @@ CREATE TABLE IF NOT EXISTS autoar_made_read (
   site    TEXT NOT NULL,
   row     INTEGER NOT NULL,
   PRIMARY KEY (task_id, site)
+);
+CREATE TABLE IF NOT EXISTS autoar_strangers (
+  task_id TEXT NOT NULL,
+  site    TEXT NOT NULL,
+  key     TEXT NOT NULL,
+  kind    TEXT NOT NULL,
+  name    TEXT NOT NULL,
+  PRIMARY KEY (task_id, site, key)
 );
 CREATE TABLE IF NOT EXISTS autoar_signup_logins (
   task_id TEXT NOT NULL,
@@ -88,9 +98,12 @@ func (o *owned) site() string {
 
 // recall adds what is kept, apart from what comes from the requests that are read again.
 func (o *owned) recall(again func(place) bool) error {
-	o.kept = map[madeKey]*kept{}
+	o.kept, o.before, o.keptStrangers = map[madeKey]*kept{}, map[string]stranger{}, map[string]stranger{}
 	if o.taskID == "" {
 		return nil
+	}
+	if err := o.recallStrangers(); err != nil {
+		return err
 	}
 	rows, err := o.t.db.Query(`SELECT m.exchange_id, m.ts, m.nr, m.thing, COALESCE(e.rowid,0) FROM autoar_made m
 LEFT JOIN exchanges e ON e.id=m.exchange_id AND e.ts=m.ts AND e.task_id=m.task_id
@@ -115,6 +128,23 @@ WHERE m.task_id=? AND m.site=? ORDER BY m.ts, 5, m.nr`, o.taskID, o.site())
 			return err
 		}
 		o.restore(key, s)
+	}
+	return rows.Err()
+}
+
+func (o *owned) recallStrangers() error {
+	rows, err := o.t.db.Query(`SELECT key, kind, name FROM autoar_strangers WHERE task_id=? AND site=? AND key<>''`, o.taskID, o.site())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var who stranger
+		if err := rows.Scan(&key, &who.kind, &who.name); err != nil {
+			return err
+		}
+		o.before[key], o.keptStrangers[key] = who, who
 	}
 	return rows.Err()
 }
@@ -195,6 +225,16 @@ func (o *owned) keep() error {
 			return err
 		}
 	}
+	o.theirs[""] = stranger{}
+	for key, who := range o.theirs {
+		if was, ok := o.keptStrangers[key]; ok && was == who {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO autoar_strangers(task_id,site,key,kind,name) VALUES(?,?,?,?,?)`,
+			o.taskID, o.site(), key, who.kind, who.name); err != nil {
+			return err
+		}
+	}
 	if o.last > 0 {
 		if _, err := tx.Exec(`INSERT INTO autoar_made_read(task_id,site,row) VALUES(?,?,?)
 ON CONFLICT(task_id,site) DO UPDATE SET row=excluded.row WHERE row<>excluded.row`, o.taskID, o.site(), o.last); err != nil {
@@ -236,6 +276,12 @@ func (o *owned) readTo() (row int64, err error) {
 	return row, err
 }
 
+// lookedForStrangers reports that no request is left that was read before strangers were kept.
+func (o *owned) lookedForStrangers() (is bool, err error) {
+	err = o.t.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM autoar_strangers WHERE task_id=? AND site=? AND key='')`, o.taskID, o.site()).Scan(&is)
+	return is, err
+}
+
 // missed reports requests that no reading has seen: they are older than this one, and
 // newer than what is kept.
 func (o *owned) missed() (is bool, err error) {
@@ -245,6 +291,12 @@ func (o *owned) missed() (is bool, err error) {
 	to, err := o.readTo()
 	if err != nil {
 		return false, err
+	}
+	if is, err = o.lookedForStrangers(); err != nil {
+		return false, err
+	}
+	if !is {
+		to = 0
 	}
 	err = o.t.db.QueryRow(`SELECT EXISTS (SELECT 1 `+ownerRows+`e.rowid>? AND (e.ts<? OR e.ts=? AND e.rowid<?))`,
 		strings.ToLower(o.host), o.taskID, to, o.edge.ts, o.edge.ts, o.edge.row).Scan(&is)
@@ -259,8 +311,12 @@ func (t *Traffic) readMissed(taskID string, u *url.URL) error {
 	if err != nil {
 		return err
 	}
+	all, err := o.lookedForStrangers()
+	if err != nil {
+		return err
+	}
 	var from place
-	if to > 0 { // and those in front of them, which tell what was there already
+	if to > 0 && all { // and those in front of them, which tell what was there already
 		err := t.db.QueryRow(`SELECT e.ts, e.rowid `+ownerRows+`e.rowid<=? ORDER BY e.ts DESC, e.rowid DESC LIMIT 1 OFFSET ?`,
 			strings.ToLower(o.host), taskID, to, maxOwnerExchanges).Scan(&from.ts, &from.row)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -270,7 +326,7 @@ func (t *Traffic) readMissed(taskID string, u *url.URL) error {
 	if err := o.recall(func(at place) bool { return from.before(at) }); err != nil {
 		return err
 	}
-	if from != (place{}) {
+	if from != (place{}) || !all {
 		o.judged = to
 	}
 	for {
@@ -316,7 +372,10 @@ func (g *deleteGuard) catchUp(key, taskID string, u *url.URL) {
 	}()
 }
 
-const stillReading = ". The engine is still reading what this hunt did on this host earlier, so it may not know the object yet: send this again in a minute"
+const (
+	stillReading = ". The engine is still reading what this hunt did on this host earlier, so it may not know the object yet: send this again in a minute"
+	notReadYet   = "the engine is still reading what this hunt did on this host earlier, and cannot say yet whose this is. Send this again in a minute"
+)
 
 // AddSignupLogin notes an address that the hunt was given to sign up with: whoever has it
 // is an account of the hunt.

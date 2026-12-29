@@ -1,4 +1,4 @@
-import { appPath, routePath } from "./autoar.ts";
+import { appPath, gateNoticeMark, routePath, stillClosed } from "./autoar.ts";
 import { serviceAddress, taskAssetSourceLabel } from "./task-assets.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -74,4 +74,18 @@ test("the pages call a task of the engine a hunt", () => {
       !text.startsWith("Commands: /tasks"),
   );
   assert.deepEqual(wrong, []);
+});
+
+test("a closed notice about approvals stays closed until there are more such hunts", () => {
+  const closed = gateNoticeMark({ ungated: 1, turbo: 2 });
+  assert.equal(stillClosed(closed, { ungated: 1, turbo: 2 }), closed);
+  assert.equal(stillClosed(closed, { ungated: 2, turbo: 2 }), null);
+  assert.equal(stillClosed(closed, { ungated: 0, turbo: 3 }), null);
+
+  const fewer = stillClosed(closed, { ungated: 0, turbo: 1 });
+  assert.equal(fewer, "0,1");
+  assert.equal(stillClosed(fewer, { ungated: 0, turbo: 2 }), null, "a new hunt after one that ended");
+
+  for (const mark of [null, "", "x", "1", "1,", "1,2,3", "-1,2"])
+    assert.equal(stillClosed(mark, { ungated: 0, turbo: 0 }), null, String(mark));
 });

@@ -67,8 +67,6 @@ var mcpMemberTools = map[string]bool{
 	"programs": true, "cves": true, "corpus": true, "engagements": true, "coverage": true,
 	"monitor_targets": true, "notifications": true, "security_lab": true, "tasks": true,
 	"knowledge_pack": true,
-	// static binary recon: reads the result files of scans (mcpMemberFile)
-	"binary_recon": true,
 	// hunts, open to members as the Hunt pages are: the engine asks who calls (mcp_hunt_actions.go)
 	"hunt_runs": true, "hunt_approvals": true, "hunt_traffic": true, "hunt_setup": true,
 	// asset map
@@ -319,6 +317,7 @@ func apiMCPMemberTokenRevoke(c *gin.Context) {
 		return
 	}
 	mcpMemberLastSeen.Delete(id)
+	pauseSchedulesOf("mcp-member:" + removed.Label) // the hunts it has scheduled
 	auditActor(currentUsername(c), "mcp.member_token.revoke", id, removed.Label)
 	c.JSON(http.StatusOK, gin.H{"revoked": id})
 }

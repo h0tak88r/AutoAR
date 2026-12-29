@@ -39,7 +39,7 @@ var internalRules = []internalRule{
 	{"the recorded severity", regexp.MustCompile(`\bRecorded severity\b`), "Severity"},
 	{"the recorded severity", regexp.MustCompile(`(?i)\brecorded (severity|state)\b`), "$1"},
 	{"words of the hunt", regexp.MustCompile(`(?i)[^.!?\n|]*\b(?:other |existing )?findings? (?:in|of|for) this (?:task|hunt|run|engagement)\b[^.!?\n]*[.!?]?`), ""},
-	{"words of the hunt", regexp.MustCompile(`(?i)\bAutoAR(?: Hunt)?\b`), "the test"},
+	{"words of the hunt", regexp.MustCompile(`(?i)\bAutoA(?:i|R(?: Hunt)?)\b`), "the test"},
 }
 
 var (

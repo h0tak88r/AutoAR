@@ -146,18 +146,6 @@ func commandFlag(command, key string) bool {
 	return false
 }
 
-// commandIntFlag reads an int "key=N" from a stored command (0 if absent).
-func commandIntFlag(command, key string) int {
-	for _, f := range strings.Fields(command) {
-		if v, ok := strings.CutPrefix(f, key+"="); ok {
-			if n, err := strconv.Atoi(v); err == nil {
-				return n
-			}
-		}
-	}
-	return 0
-}
-
 // extractRootDomain strips subdomains to return the root domain.
 // Returns empty string if the input is itself a root domain.
 func extractRootDomain(host string) string {
@@ -778,27 +766,6 @@ func ffufTargetURL(target string) string {
 	return strings.TrimRight(t, "/") + "/FUZZ"
 }
 
-// zerodaysScopedHosts returns the live hosts on record for domain, or the domain
-// itself when none are: a scoped verifier run never widens to the corpus.
-func zerodaysScopedHosts(domain string) []string {
-	var hosts []string
-	subs, err := db.ListSubdomainsWithStatus(domain)
-	if err != nil {
-		log.Printf("[ZERODAYS] live hosts of %s unavailable (%v); verifying the domain itself", domain, err)
-	}
-	for _, s := range subs {
-		if s.IsLive {
-			if u := s.BestURL(); u != "" {
-				hosts = append(hosts, u)
-			}
-		}
-	}
-	if len(hosts) == 0 {
-		hosts = []string{"https://" + strings.TrimSpace(domain)}
-	}
-	return hosts
-}
-
 // ── Backup ────────────────────────────────────────────────────────────────────
 
 func scanBackup(c *gin.Context) {
@@ -861,14 +828,8 @@ func scanMisconfig(c *gin.Context) {
 
 // ── Zerodays ──────────────────────────────────────────────────────────────────
 
-// CVE verifiers folded into the zerodays scan (run under the same scan_id when
-// selected via req.CVEs). See runSmartyScan / runZammadScan / runPhp2ShellSweep.
-const (
-	cveSmarty     = "CVE-2026-82531"  // smarty cache-poisoning verifier
-	cveZammad     = "CVE-2026-102489" // zammad WS session disclosure
-	cvePhp2Shell1 = "CVE-2026-109618" // php2shell (OOM-corruption arm)
-	cvePhp2Shell2 = "CVE-2026-109619" // php2shell (stale-global-state arm)
-)
+// zerodaysCVEs are the bugs the zerodays scan checks.
+var zerodaysCVEs = []string{"CVE-2025-55182", "CVE-2025-14847", zerodaysmod.WP2ShellCVE}
 
 // cvesHasAny reports whether cves contains any of want (case-insensitive).
 func cvesHasAny(cves []string, want ...string) bool {
@@ -891,40 +852,19 @@ func scanZerodays(c *gin.Context) {
 	if req.CVEs != nil {
 		cves = *req.CVEs
 	}
-	wantSmarty := cvesHasAny(cves, cveSmarty)
-	wantZammad := cvesHasAny(cves, cveZammad)
-	wantPhp2 := cvesHasAny(cves, cvePhp2Shell1, cvePhp2Shell2)
-	anyVerifier := wantSmarty || wantZammad || wantPhp2
-	// The core checks (React2Shell / MongoDB / wp2shell) run on the defaults or
-	// when a core CVE is picked; they need a target. A verifier-only selection
-	// may run corpus-wide with no target.
-	hasCore := len(cves) == 0 || cvesHasAny(cves, "CVE-2025-55182", "CVE-2025-14847", zerodaysmod.WP2ShellCVE)
-
-	noDomain := req.Domain == nil || *req.Domain == ""
-	if noDomain && !(anyVerifier && !hasCore) {
+	if req.Domain == nil || *req.Domain == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "domain is required"})
 		return
 	}
-
-	opts := zerodaysmod.Options{}
-	target := "global-subdomains"
-	var scopedHosts []string
-	// corpusVerifiers: the folded verifiers may sweep every live host. Only a
-	// verifier-only run with no target asks for that. A domain run keeps them on
-	// its own hosts, and runs them on none rather than on the whole corpus when
-	// it has none (a domain with no live rows used to fall through to a
-	// corpus-wide sweep, including smarty's cache write).
-	corpusVerifiers := noDomain
-	if !noDomain {
-		target = *req.Domain
-		opts.Domain = target
-		if badTarget(c, target) {
-			return
-		}
-		if anyVerifier {
-			scopedHosts = zerodaysScopedHosts(target)
-		}
+	if len(cves) > 0 && !cvesHasAny(cves, zerodaysCVEs...) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "this scan only checks " + strings.Join(zerodaysCVEs, ", ")})
+		return
 	}
+	target := *req.Domain
+	if badTarget(c, target) {
+		return
+	}
+	opts := zerodaysmod.Options{Domain: target}
 
 	if req.Threads != nil && *req.Threads > 0 {
 		opts.Threads = *req.Threads
@@ -953,43 +893,8 @@ func scanZerodays(c *gin.Context) {
 
 	scanID := generateScanID(c)
 	go RunScanInProcess(scanID, "zerodays", target, func() error {
-		total := 0
-		if hasCore {
-			if res, err := zerodaysmod.Run(opts); err != nil {
-				utils.RecordScanWarning(scanID, "[ZERODAYS] core checks failed: %v", err)
-			} else if res != nil {
-				total += res.TotalVulnerable
-			}
-		}
-		// Folded verifiers run as checks under this same scan_id. aggregated=true
-		// so each skips its own scan-stat update; a failure logs and continues.
-		if anyVerifier && !corpusVerifiers && len(scopedHosts) == 0 {
-			utils.RecordScanWarning(scanID, "[ZERODAYS] no hosts in scope for the CVE verifiers (%s has no live hosts on record) — verifiers skipped, never run on the whole corpus for a scoped scan", target)
-			wantSmarty, wantZammad = false, false
-		}
-		if wantSmarty {
-			if n, err := runSmartyScan(scanID, smartyRunReq{Hosts: scopedHosts}, true); err != nil {
-				utils.RecordScanWarning(scanID, "[ZERODAYS] smarty verifier failed: %v", err)
-			} else {
-				total += n
-			}
-		}
-		if wantZammad {
-			if n, err := runZammadScan(scanID, zammadRunReq{Hosts: scopedHosts}, true); err != nil {
-				utils.RecordScanWarning(scanID, "[ZERODAYS] zammad verifier failed: %v", err)
-			} else {
-				total += n
-			}
-		}
-		if wantPhp2 {
-			if n, err := runPhp2ShellSweep(scanID, target, false, 0, true); err != nil {
-				utils.RecordScanWarning(scanID, "[ZERODAYS] php2shell verifier failed: %v", err)
-			} else {
-				total += n
-			}
-		}
-		if anyVerifier {
-			_ = db.UpdateScanStats(scanID, total, 0)
+		if _, err := zerodaysmod.Run(opts); err != nil {
+			utils.RecordScanWarning(scanID, "[ZERODAYS] the checks failed: %v", err)
 		}
 		return nil
 	})
@@ -1286,7 +1191,7 @@ func apiResumeScanFromCheckpoint(c *gin.Context) {
 	// Replays the options the scan was started with (stored in its command).
 	fn := checkpointResumeFunc(scanType, target, rec.Command)
 	if fn == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "resume is only supported for domain_run and subdomain_run (recon/pipeline restart from scratch — use Rescan)"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "resume is only supported for domain_run and subdomain_run (recon/pipeline start over: use Rescan)"})
 		return
 	}
 	command := strings.TrimSpace(rec.Command)
@@ -1294,7 +1199,7 @@ func apiResumeScanFromCheckpoint(c *gin.Context) {
 		command = inprocessCommand(scanType, target)
 	}
 	if err := startResumeScan(id, scanType, target, command+" (resumed)", currentUsername(c), fn); err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "this scan already has a run queued or still stopping — wait for it to finish, then resume"})
+		c.JSON(http.StatusConflict, gin.H{"error": "this scan already has a run queued or still stopping; wait for it to finish, then resume"})
 		return
 	}
 	okStarted(c, id, fmt.Sprintf("Resuming %s for %s from the last completed phase", scanType, target))
@@ -1431,10 +1336,10 @@ func rescanRefusalReason(rec *db.ScanRecord) string {
 	switch strings.ToLower(strings.TrimSpace(rec.ScanType)) {
 	case "nuclei":
 		if isRacePassTarget(rec.Target) {
-			return "this scan ran against a list of hosts that isn't stored — a rescan would sweep every live host instead; run the template from the Scans page if that is what you want"
+			return "this scan ran against a list of hosts that was not saved. A rescan would hit every live host, so run the template from the Scans page if that is what you want"
 		}
 		if strings.Contains(rec.Command, "targeted=true") {
-			return "fingerprint-targeted runs matched hosts at launch time (not stored) — re-run the template with targeted on from the Scans page instead of rescanning"
+			return "fingerprint-targeted runs matched hosts at launch time, and AutoAR did not save them. Run the template again with targeted on from the Scans page instead of rescanning"
 		}
 		if path, err := scanTemplatePath(scanTemplateRef(rec.Command)); err == nil {
 			if err := checkTemplateLoads(path); err != nil {
@@ -1445,7 +1350,7 @@ func rescanRefusalReason(rec *db.ScanRecord) string {
 		// storedCommand redacts the API key (last argv) as "***" — replaying it
 		// would "validate" the literal placeholder.
 		if f := strings.Fields(rec.Command); len(f) > 0 && f[len(f)-1] == "***" {
-			return "this keyhack validation's API key was redacted when it was stored — start a new validation instead"
+			return "this keyhack validation's API key was not saved. Start a new validation instead"
 		}
 	}
 	return ""

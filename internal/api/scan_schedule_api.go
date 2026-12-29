@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntengine"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -75,7 +76,7 @@ type scheduleEdit struct {
 	Description *string         `json:"description"`
 	Private     *bool           `json:"private"`
 	Enabled     *bool           `json:"enabled"`
-	Endpoint    string          `json:"endpoint"` // a launch request's path, or "cves"
+	Endpoint    string          `json:"endpoint"` // a launch request's path, "cves" or "hunt"
 	Payload     json.RawMessage `json:"payload"`
 	Form        json.RawMessage `json:"form"`
 	At          *string         `json:"at"`
@@ -104,6 +105,8 @@ func saveSchedule(s *db.ScanSchedule, e scheduleEdit, actor string, admin bool) 
 		switch {
 		case e.Endpoint == scheduleKindCVEs || e.scanType == scheduleKindCVEs:
 			s.Kind = scheduleKindCVEs
+		case e.Endpoint == scheduleKindHunt:
+			s.Kind = scheduleKindHunt
 		case e.scanType != "":
 			s.Kind, s.Scan = scheduleKindType, e.scanType
 		}
@@ -113,6 +116,9 @@ func saveSchedule(s *db.ScanSchedule, e scheduleEdit, actor string, admin bool) 
 		if err := checkScheduleScan(s); err != nil {
 			return err
 		}
+	}
+	if s.Kind == scheduleKindHunt && s.Private {
+		return errors.New("a scheduled hunt cannot be private: members see every hunt")
 	}
 	at, zone, repeat := s.StartsAt, s.Timezone, s.Repeat
 	for _, f := range []struct {
@@ -142,7 +148,10 @@ func saveSchedule(s *db.ScanSchedule, e scheduleEdit, actor string, admin bool) 
 			s.NextRunAt = next
 		}
 	}
-	s.RunAs = actor
+	s.RunAs, s.RunRole = actor, huntengine.RoleMember
+	if admin {
+		s.RunRole = huntengine.RoleAdmin
+	}
 	if s.ID != 0 {
 		return db.UpdateScanSchedule(s)
 	}
@@ -167,8 +176,8 @@ func runScheduleNow(s *db.ScanSchedule) (string, error) {
 	done := make(chan outcome, 1)
 	utils.SafeGo("scan-schedule:now", func() {
 		scans, note, err := runSchedule(s)
-		if err == nil && note == "" {
-			note = "Started " + strings.Join(scans, ", ")
+		if err == nil {
+			note = scheduleStarted(s, scans, note)
 		}
 		done <- outcome{note, err}
 	})
@@ -176,6 +185,9 @@ func runScheduleNow(s *db.ScanSchedule) (string, error) {
 	case o := <-done:
 		return o.msg, o.err
 	case <-time.After(8 * time.Second):
+		if s.Kind == scheduleKindHunt {
+			return "Starting: the hunt shows up under AutoAi runs in a moment", nil
+		}
 		return "Starting: the scans show up on the Scans page in a moment", nil
 	}
 }
@@ -188,12 +200,18 @@ func apiListScanSchedules(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+	if kind := c.GetString(scheduleKindKey); kind != "" {
+		list = slices.DeleteFunc(list, func(v scheduleView) bool { return v.Kind != kind })
+	}
 	c.JSON(http.StatusOK, gin.H{"schedules": list})
 }
 
 func scheduleOfRequest(c *gin.Context) *db.ScanSchedule {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 	s, err := visibleSchedule(id, requestIsAdmin(c))
+	if kind := c.GetString(scheduleKindKey); err == nil && kind != "" && s.Kind != kind {
+		err = errNoSchedule
+	}
 	if err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, errNoSchedule) {
@@ -220,9 +238,15 @@ func writeSchedule(c *gin.Context, s *db.ScanSchedule) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
 		return
 	}
+	if kind := c.GetString(scheduleKindKey); kind != "" && (s.ID == 0 || len(e.Payload) > 0) {
+		e.Endpoint = kind
+	}
 	if err := saveSchedule(s, e, currentUsername(c), requestIsAdmin(c)); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(scheduleErrorStatus(err), gin.H{"error": err.Error()})
 		return
+	}
+	if s.Kind == scheduleKindHunt {
+		audit(c, "hunt.schedule.save", scheduleTitle(s), scheduleWhen(s))
 	}
 	c.JSON(http.StatusOK, viewSchedule(s))
 }
@@ -232,9 +256,12 @@ func apiRunScanScheduleNow(c *gin.Context) {
 	if s == nil {
 		return
 	}
+	if s.Kind == scheduleKindHunt { // by the person who asks for it, with their rights
+		s.RunAs, s.RunRole = currentUsername(c), huntRoleOf(c)
+	}
 	msg, err := runScheduleNow(s)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(scheduleErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": msg})
@@ -274,7 +301,8 @@ func scheduleTool() mcpTool {
 			"type=cves scans CVEs a few at a time, each one once, with its official nuclei template on every live host: cves=[...] (or none = the newest on the CVE Radar), " +
 			"min_age_days (wait until a CVE has been public that long, e.g. 30) and per_run. Example, 5 CVEs a day once they are 30 days old: " +
 			"{action:add, type:cves, min_age_days:30, per_run:5, at:\"03:00\", repeat:daily, timezone:\"Africa/Cairo\"}. " +
-			"The scans queue like any other; a run is left out while the last one is still going. scope_check the target first.",
+			"The scans queue like any other; a run is left out while the last one is still going. scope_check the target first. " +
+			"Scheduled hunts are in the list too (type hunt): pause and delete work here, everything else is hunt_runs action=schedule, schedule_edit and schedule_run.",
 		InputSchema: map[string]any{"type": "object", "required": []string{"action"}, "properties": map[string]any{
 			"action":       map[string]any{"type": "string", "enum": []string{"list", "add", "update", "pause", "resume", "run", "delete"}},
 			"id":           num("schedule id (update, pause, resume, run, delete)"),
@@ -314,6 +342,9 @@ func scheduleTool() mcpTool {
 	}
 }
 
+// errScheduleOfHunt: a hunt starts in the name of its caller, whom only hunt_runs knows.
+var errScheduleOfHunt = errors.New("hunts are scheduled with hunt_runs: action=schedule, schedule_edit (enabled=true resumes it) or schedule_run")
+
 func mcpSchedules(role string, args map[string]any) map[string]any {
 	admin := role == mcpRoleAdmin
 	str := func(k string) *string {
@@ -332,6 +363,9 @@ func mcpSchedules(role string, args map[string]any) map[string]any {
 		return mcpText(msg)
 	}
 	edit := func(s *db.ScanSchedule) error {
+		if s.Kind == scheduleKindHunt || argStr(args, "type") == scheduleKindHunt {
+			return errScheduleOfHunt
+		}
 		e := scheduleEdit{Name: str("name"), Description: str("description"), At: str("at"), Timezone: str("timezone"), Repeat: str("repeat")}
 		if p, ok := args["private"].(bool); ok {
 			e.Private = &p
@@ -425,11 +459,17 @@ func mcpSchedules(role string, args map[string]any) map[string]any {
 		return say(s, "Updated")
 	case "pause", "resume":
 		on := action == "resume"
-		if err := saveSchedule(s, scheduleEdit{Enabled: &on}, s.RunAs, admin); err != nil {
+		if on && s.Kind == scheduleKindHunt {
+			return mcpErr(errScheduleOfHunt)
+		}
+		if err := saveSchedule(s, scheduleEdit{Enabled: &on}, s.RunAs, s.RunRole == huntengine.RoleAdmin); err != nil {
 			return mcpErr(err)
 		}
 		return say(s, map[bool]string{true: "Resumed", false: "Paused"}[on])
 	case "run":
+		if s.Kind == scheduleKindHunt {
+			return mcpErr(errScheduleOfHunt)
+		}
 		msg, err := runScheduleNow(s)
 		if err != nil {
 			return mcpErr(err)
@@ -442,7 +482,7 @@ func mcpSchedules(role string, args map[string]any) map[string]any {
 		if err := db.DeleteScanSchedule(s.ID); err != nil {
 			return mcpErr(err)
 		}
-		return mcpText(fmt.Sprintf("Deleted schedule %d. The scans it started stay", s.ID))
+		return mcpText(fmt.Sprintf("Deleted schedule %d. The %ss it started stay", s.ID, scheduleWord(s)))
 	}
 	return mcpErr(fmt.Errorf("unknown action %q", action))
 }

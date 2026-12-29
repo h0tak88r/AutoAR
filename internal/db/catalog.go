@@ -1,6 +1,7 @@
 package db
 
 import (
+	"cmp"
 	"maps"
 	"sort"
 	"strings"
@@ -280,19 +281,19 @@ func CatalogProgramsBySource(source string) (map[string]CatalogProgram, error) {
 }
 
 // SaveCatalogProgram stores one program of a synced source with its complete
-// host-level scope. It writes nothing when the catalog already says the same.
+// host-level scope. It writes nothing when the catalog already says the same. Without a
+// status the program keeps the one it has; a new one is active.
 func SaveCatalogProgram(p CatalogProgram, domains []CatalogDomain) error {
-	if p.Status == "" {
-		p.Status = "active"
-	}
 	prev, err := catalogProgramAt(p.Source, p.Handle)
 	if err != nil {
 		return err
 	}
 	if prev != nil {
 		p.ID, p.Handle, p.UpdatedAt = prev.ID, prev.Handle, prev.UpdatedAt // the stored spelling: the key is case-sensitive
+		p.Status = cmp.Or(p.Status, prev.Status)
 	}
-	if prev == nil || *prev != p {
+	p.Status = cmp.Or(p.Status, "active")
+	if prev == nil || *prev != p || prev.UpdatedAt.Unix() <= 0 { // no date: it was only noted (NoteCatalogProgram)
 		if p.ID, err = UpsertCatalogProgram(p); err != nil {
 			return err
 		}

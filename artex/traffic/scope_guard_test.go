@@ -70,7 +70,7 @@ func TestRulesAndHooksStayWithinTheGuards(t *testing.T) {
 				Actions: []rewrite.Action{{Type: rewrite.ActionSetPathQuery, Value: "/open?a=1"}}}))
 		}, "GET /open?a=1"},
 		{"a hook to an excluded address", "/hook", func() { setHook(t, tr, hook+"req.Path = \"/excluded/x\"\n\treturn nil\n}") }, ""},
-		{"a hook that deletes", "/api/items/9", func() { setHook(t, tr, hook+"req.Method = \"DELETE\"\n\treturn nil\n}") }, ""},
+		{"a hook that deletes the own account", "/api/users/me", func() { setHook(t, tr, hook+"req.Method = \"DELETE\"\n\treturn nil\n}") }, ""},
 		{"a hook that signs", "/hook", func() { setHook(t, tr, hook+"req.SetHeader(\"X-Signed\", \"1\")\n\treturn nil\n}") }, "GET /hook"},
 	} {
 		tr.SetRewriteRules(nil)

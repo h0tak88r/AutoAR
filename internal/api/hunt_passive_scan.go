@@ -195,7 +195,7 @@ func (b *huntRecordBook) startScan(name string, kind huntScanKind, domain string
 	case err != nil:
 		return nil, nil, err
 	case n >= huntScanMax:
-		return nil, huntRefuse(http.StatusTooManyRequests, "This hunt has asked for %d searches already, more it does not get.", huntScanMax), nil
+		return nil, huntRefuse(http.StatusTooManyRequests, "This hunt has used all of its %d searches.", huntScanMax), nil
 	}
 	id := uuid.NewString()
 	recordScanInitiator(id, b.task.StartedBy)

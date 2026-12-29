@@ -280,8 +280,8 @@ func pocdayResolveStep(run *db.PocdayRun, rec *db.CVERecord, job pocdayJob, quie
 	if tpl == nil {
 		save(pocdayNoTemplate, note)
 		if run.Attempts == 1 && !quiet {
-			pocdayNotify(fmt.Sprintf("[WAIT] **PoC-day** — `%s` (CVSS %.1f): no usable template yet — %s. Retrying for %s.",
-				rec.CVEID, rec.CVSSScore, utils.DiscordEscapeTrunc(note, 300), pocdayRetryTTL))
+			pocdayNotify(fmt.Sprintf("[WAIT] **PoC-day** — `%s` (CVSS %.1f): no usable template yet: %s. AutoAR tries again for %d days.",
+				rec.CVEID, rec.CVSSScore, utils.DiscordEscapeTrunc(note, 300), int(pocdayRetryTTL.Hours()/24)))
 		}
 		return nil
 	}
@@ -331,7 +331,7 @@ func pocdayGate(rec *db.CVERecord, force bool) string {
 	}
 	switch strings.ToLower(rec.AttackVector) {
 	case "local", "physical", "adjacent":
-		return "attack vector " + rec.AttackVector + " — not reachable over the internet"
+		return "attack vector " + rec.AttackVector + ", not reachable over the internet"
 	}
 	if force {
 		return ""

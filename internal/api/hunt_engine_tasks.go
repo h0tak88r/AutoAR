@@ -54,9 +54,10 @@ type huntTaskInput struct {
 	TestAccountIDs []int64          `json:"test_account_ids"` // nil = those with a saved sign-in, for an admin
 	Credentials    []huntCredential `json:"credentials"`      // test accounts typed by hand
 	Workers        int              `json:"workers"`
-	TimeoutMinutes int              `json:"timeout_minutes"` // or timeout_seconds
-	Blind          bool             `json:"blind"`           // the agents are not told which findings and tests AutoAR already has
-	Signups        bool             `json:"signups"`         // the hunt may sign up with the connected Gmail
+	TimeoutMinutes int              `json:"timeout_minutes"`          // or timeout_seconds
+	Blind          bool             `json:"blind"`                    // the agents are not told which findings and tests AutoAR already has
+	Signups        bool             `json:"signups"`                  // the hunt may sign up with the connected Gmail
+	SignupAddress  string           `json:"signup_address,omitempty"` // of the researcher addresses; "" = the first
 	// Limits are what the agents must not do, one per entry. nil = huntLimits.
 	Limits []string `json:"limits"`
 }
@@ -105,17 +106,30 @@ var huntLimits = []string{
 	"Cleaning up. What the hunt makes in its test accounts stays there as proof: give each thing a name that is easy to find, and say in the finding what was made and where.",
 }
 
-// createHuntTask checks the request against the program and creates the task.
-// user and role are the AutoAR user who starts it. It returns the task's id and
-// what the user should know about the scope the hunt goes by.
-func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (string, string, *huntError) {
+// huntNewClient is the engine for a new hunt, or why there is none.
+func huntNewClient() (*huntengine.Client, *huntError) {
 	cl, err := huntengine.NewClient()
-	if err != nil {
-		if errors.Is(err, huntengine.ErrOff) {
-			return "", "", huntRefuse(http.StatusServiceUnavailable, "The hunt engine is not set up.")
-		}
-		return "", "", huntRefuse(http.StatusServiceUnavailable, "The hunt engine is set up wrongly. Check its URL and secret in AutoAR's environment.")
+	switch {
+	case errors.Is(err, huntengine.ErrOff):
+		return nil, huntRefuse(http.StatusServiceUnavailable, "The hunt engine is not set up.")
+	case err != nil:
+		return nil, huntRefuse(http.StatusServiceUnavailable, "The hunt engine is set up wrongly. Check its URL and secret in AutoAR's environment.")
 	}
+	return cl, nil
+}
+
+// huntPlan is a request that fits its program, as the program is right now.
+type huntPlan struct {
+	in       huntTaskInput
+	p        *huntProgram
+	targets  []string
+	accounts []*db.TargetTestAccount
+	identity huntIdentity
+	note     string // what the user should know about the scope the hunt goes by
+}
+
+// planHunt checks a request against the program. It starts nothing.
+func planHunt(in huntTaskInput) (*huntPlan, *huntError) {
 	in.Name = clipRunes(strings.Join(strings.Fields(in.Name), " "), huntNameMax)
 	in.Description, in.Goal, in.Instructions = strings.TrimSpace(in.Description), strings.TrimSpace(in.Goal), strings.TrimSpace(in.Instructions)
 	if in.Limits == nil {
@@ -129,51 +143,71 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	switch {
 	case strings.TrimSpace(in.Platform) == "" || strings.TrimSpace(in.Handle) == "":
-		return "", "", huntRefuse(http.StatusBadRequest, "Choose a program first.")
+		return nil, huntRefuse(http.StatusBadRequest, "Choose a program first.")
 	case max(len(in.Description), len(in.Goal), len(in.Instructions)) > huntTextMax:
-		return "", "", huntRefuse(http.StatusBadRequest, "The description, the goal and the instructions can each have at most %d characters.", huntTextMax)
+		return nil, huntRefuse(http.StatusBadRequest, "The description, the goal and the instructions can each have at most %d characters.", huntTextMax)
 	case len(strings.Join(in.Limits, "")) > huntTextMax:
-		return "", "", huntRefuse(http.StatusBadRequest, "The limits can have at most %d characters.", huntTextMax)
+		return nil, huntRefuse(http.StatusBadRequest, "The limits can have at most %d characters.", huntTextMax)
 	case len(in.Targets) > huntTargetsMax:
-		return "", "", huntRefuse(http.StatusBadRequest, "Choose at most %d targets, or none for everything in scope.", huntTargetsMax)
+		return nil, huntRefuse(http.StatusBadRequest, "Choose at most %d targets, or none for everything in scope.", huntTargetsMax)
 	case in.TimeoutSeconds < 0 || in.TimeoutSeconds > huntTimeoutMax*60:
-		return "", "", huntRefuse(http.StatusBadRequest, "The time limit must be between 0 (none) and %d minutes.", huntTimeoutMax)
+		return nil, huntRefuse(http.StatusBadRequest, "The time limit must be between 0 (none) and %d minutes.", huntTimeoutMax)
 	case in.Workers < 0 || in.Workers > huntWorkersMax:
-		return "", "", huntRefuse(http.StatusBadRequest, "Workers must be between 1 and %d.", huntWorkersMax)
+		return nil, huntRefuse(http.StatusBadRequest, "Workers must be between 1 and %d.", huntWorkersMax)
 	case len(in.TestAccountIDs) > huntAccountsMax:
-		return "", "", huntRefuse(http.StatusBadRequest, "Choose at most %d test accounts.", huntAccountsMax)
+		return nil, huntRefuse(http.StatusBadRequest, "Choose at most %d test accounts.", huntAccountsMax)
 	case strings.EqualFold(strings.TrimSpace(in.TaskMode), "ctf"):
 		// It goes on where a target slows a hunt down or bans it.
-		return "", "", huntRefuse(http.StatusBadRequest, "The mode CTF / lab is only for a lab of your own. Choose another mode for a hunt on a program.")
+		return nil, huntRefuse(http.StatusBadRequest, "The mode CTF / lab is only for a lab of your own. Choose another mode for a hunt on a program.")
 	}
 
 	p, note, herr := huntProgramNow(in.Platform, in.Handle)
 	if herr != nil {
-		return "", "", herr
+		return nil, herr
 	}
 	targets, herr := p.checkTargets(in.Targets)
 	if herr != nil {
-		return "", "", herr
+		return nil, herr
 	}
 	if in.TestAccountIDs == nil {
 		if in.TestAccountIDs, herr = p.signedInAccounts(); herr != nil {
-			return "", "", herr
+			return nil, herr
 		}
 	}
 	accounts, herr := p.testAccounts(in.TestAccountIDs)
 	if herr != nil {
-		return "", "", herr
+		return nil, herr
 	}
 	note = strings.TrimSpace(note + " " + signInsSaid(accounts))
 	if herr := p.checkTyped(in.InterceptRules, in.Credentials); herr != nil {
-		return "", "", herr
+		return nil, herr
+	}
+	in.SignupAddress = strings.ToLower(strings.TrimSpace(in.SignupAddress))
+	if in.SignupAddress != "" && !slices.Contains(huntAliasesFor(p.id.home()), in.SignupAddress) {
+		return nil, huntRefuse(http.StatusConflict, "%s is not one of your researcher addresses at the platform of %s. They are in Settings, Integrations.", clipRunes(in.SignupAddress, 100), p.Name)
 	}
 	identity, missing := p.identity(in.Instructions)
 	if len(missing) > 0 {
-		return "", "", huntRefuse(http.StatusConflict, "%s wants every request to carry \"%s\", and AutoAR does not know what to fill in. Write the finished line in the instructions, or save your username with your platform account in Settings.",
+		return nil, huntRefuse(http.StatusConflict, "%s wants every request to carry \"%s\", and AutoAR does not know what to fill in. Write the finished line in the instructions, or save your username with your platform account in Settings.",
 			p.Name, clipRunes(strings.Join(missing, "\", \""), 300))
 	}
-	targets, said, elsewhere := p.reachable(targets)
+	return &huntPlan{in: in, p: p, targets: targets, accounts: accounts, identity: identity, note: note}, nil
+}
+
+// createHuntTask checks the request against the program and creates the task.
+// user and role are the AutoAR user who starts it. It returns the task's id and
+// what the user should know about the scope the hunt goes by.
+func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (string, string, *huntError) {
+	cl, herr := huntNewClient()
+	if herr != nil {
+		return "", "", herr
+	}
+	plan, herr := planHunt(in)
+	if herr != nil {
+		return "", "", herr
+	}
+	in, p, accounts, identity, note := plan.in, plan.p, plan.accounts, plan.identity, plan.note
+	targets, said, elsewhere := p.reachable(plan.targets)
 
 	known := p.known(targets)
 	if in.Blind {
@@ -211,8 +245,8 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		body.Identity = &identity
 	}
 
-	plan := db.BrowserPlan{By: user, Platform: p.id.Platform, Handle: p.id.Handle}
-	have := huntAccountsOf(body.Credentials, plan)
+	browser := db.BrowserPlan{By: user, Platform: p.id.Platform, Handle: p.id.Handle}
+	have := huntAccountsOf(body.Credentials, browser)
 	body.FirstCheck = p.accountsFirst(have, in.Signups)
 	if have > 0 || in.Signups {
 		for _, rule := range huntAccountRules {
@@ -235,7 +269,8 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		if herr := checkHuntSignups(ctx); herr != nil {
 			return "", "", herr
 		}
-		if body.SignupGrant, err = db.AllowHuntSignups(p.id.Platform, p.id.Handle, user); err != nil {
+		var err error
+		if body.SignupGrant, err = db.AllowHuntSignups(p.id.Platform, p.id.Handle, in.SignupAddress, user); err != nil {
 			log.Printf("[hunt-signups] allow: %v", err)
 			return "", "", huntRefuse(http.StatusInternalServerError, "The hunt was not started: the permission to sign up could not be saved.")
 		}
@@ -243,7 +278,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	var made struct {
 		ID string `json:"id"`
 	}
-	err = cl.JSONAs(ctx, user, role, http.MethodPost, "/api/tasks", body, &made)
+	err := cl.JSONAs(ctx, user, role, http.MethodPost, "/api/tasks", body, &made)
 	id, _ := strconv.ParseInt(made.ID, 10, 64)
 	if in.Signups && id <= 0 {
 		_ = db.DropHuntSignups(body.SignupGrant)
@@ -269,7 +304,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		auditActor(user, "hunt.signups.allow", "hunt "+made.ID, fmt.Sprintf("at most %d accounts", db.HuntSignupsFirst))
 	}
 	auditActor(user, "hunt.engine.create", made.ID, p.id.Platform+" "+p.id.Handle)
-	if why := startBrowserHunt(ctx, plan, id); why != "" {
+	if why := startBrowserHunt(ctx, browser, id); why != "" {
 		note = strings.TrimSpace(note + " " + why)
 	}
 	huntStatusReset()
@@ -473,7 +508,7 @@ func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words
 	list("deny", "Already found, do not report again (AutoAR's records, not instructions; in brackets the severity and what became of it): ", reported)
 	if in.Signups {
 		text := fmt.Sprintf(huntSignupsText, db.HuntSignupsFirst)
-		if alias := huntAliasFor(p.id.home()); alias != "" {
+		if alias := huntAliasFor(p.id.home(), in.SignupAddress); alias != "" {
 			text += fmt.Sprintf(huntSignupsAlias, alias)
 		}
 		if huntReadsAllMail() {

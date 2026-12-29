@@ -32,6 +32,11 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   those of findings. Passwords of test accounts are masked there, and a note or link that may hold one.
 - **Menu** (`web/src/app/(main)/layout.tsx`, `web/src/app/(main)/_components/sidebar`): AutoAR's own menu and pages lead to
   the pages of the original (`internal/api/ui/pages/hunt-engine.js`); what is left at the top of a page is the company, the search and the language.
+  The bar about target approvals and Turbo (`target-gate-posture-banner.tsx`) can be closed; it comes back when there are more such hunts.
+  A hunt without a time limit has no "+15m" button (`timeout_seconds` in `TaskDTO`).
+- **Cost** (`db/autoar_cost.go`, `server/autoar_cost.go`, `web/src/components/autoar-cost.tsx`): what the model calls of a hunt cost, in the list of hunts and
+  on the tab Overview (`cost` in `TaskDTO`). It is worked out from the tokens of each call and DeepSeek's list price at its hour,
+  or what Vercel and Command Code's MOAT charge. Calls on the Claude plan and of models without a known price are only counted.
 - **Typed keys** (`server/typedkey`, `server/autoar_typed_keys.go`): what looks like a key an admin typed into a tool, a skill or a
   prompt is shown to a reader as `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
 - **Bodies for readers** (`autoar_bodies.go` in `server` and `traffic`): bodies are stored as they were sent. A reader gets them
@@ -43,7 +48,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
   are for; its address is the one private model address that is allowed. AutoAR binds a model to the planner and the goals; every other
   agent, the summaries and the approvals use the default one, or what an admin chose for that task or chat. The Dreamer
-  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). A task that starts gets the status `running`
+  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). The page Agents has the provider and the model of each agent
+  (`web/src/components/autoar-agent-model.tsx`) in the place of the original's choice of a profile; AutoAR keeps them. A task that starts gets the status `running`
   (`server/goals.go`): ARTEX leaves it at `created`, and AutoAR counts the hunts that run by it. The planner follows up after every
   step: ARTEX's switch `plan_quiet_mode`, on in the original, is off for a new task (`server/autoar_create.go`). The takeover by a second
   model (`server/stall_escalation.go`) and the workers that compete on a stuck goal (`server/tournament.go`) are off as in the original: AutoAR
@@ -54,6 +60,12 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   sends one to a hunt that needs test accounts (`internal/api/hunt_accounts_first.go`). With `scope`, a host that only the goal names is not opened, and the
   first asset is read from the goal alone. The form has one more field, the program, with the date its scope was read, and a task
   template keeps it. With a program the form has no CTF mode, which AutoAR refuses there: it turns off the pacing for live targets.
+- **Import of test accounts** (`web/src/app/(main)/function/tasks/_components/account-file.tsx`): beside **Add**, a button for a `.txt` or `.csv`
+  file. AutoAR reads and saves it (`internal/api/hunt_accounts_file.go`, `hunt_accounts_import.go`); the page shows what was read and ticks what
+  was saved.
+- **Start later** (`web/src/app/(main)/function/tasks/_components/start-later.tsx`): a hunt on a program can get a date, a time and a repeat.
+  The form then goes to AutoAR, which keeps it and starts the hunt (`internal/api/scan_schedule_hunts.go`); the engine knows nothing of it.
+  `?schedule=<id>` opens the form with a stored schedule.
 - **Test accounts of a task** (`web/src/app/(main)/function/tasks/detail/_components/saved-accounts.tsx`): while a hunt has not ended, an
   admin adds an account that AutoAR has for its program. The page names it to AutoAR, which sends it to `POST /api/tasks/{id}/credentials`.
   Where a blocker can be settled with an account (`account`, by `Blocker.WantsAccount`), the same is offered beside it, and the answer goes with it.
@@ -133,7 +145,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   of the agents above it made WebKit's page process crash.
 - **Scope approval** (`web/src/lib/scope-approval.ts`): no question for a host under a domain that is granted already.
 - **Errors of an MCP server** (`mcphttp/client.go`) name its host, not its whole address: that can hold a key.
-- **Callbacks** (`server/autoar_callbacks.go`): without a DNSLog server of its own, the tool `dnslog` uses addresses of AutoAR.
+- **Callbacks** (`server/autoar_callbacks.go`): the tool `dnslog` uses addresses of AutoAR. The settings have no section for a DNSLog server,
+  and none for one SSRF address of all hunts: an address a program asks for belongs into the rules of its hunt.
 - **Sign-ups** (`server/autoar_signup.go`, `db/autoar_signup.go`): the workers of a task with a `signup_grant` have one more tool,
   `signup_mail`. It asks AutoAR for an address to sign up with on the target, and for the mails to it. When the admin has opened all mail
   to hunts in AutoAR's settings, it also asks for the mails to any address and searches with words. AutoAR decides on all of it, also how
@@ -222,7 +235,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   A link to an approval names the chat's tab (`approval-records.tsx`), so "Cancel locate" stays there.
 - The original's preset for the MCP server of a paid AI service (`aimlapi`) is not included: models come from AutoAR.
 - The check for new ARTEX releases is off. The original's installers, benchmarks, repository settings and its instructions in other
-  languages are not included, and its compose files are not used: Ghidra and the world model are in AutoAR's `docker-compose.yml`.
+  languages are not included, and its compose files are not used: the world model is in AutoAR's `docker-compose.yml`, Ghidra is not.
 
 ## Below the agents
 
@@ -255,21 +268,20 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   original starts it as the one user of all commands. The guard and the delete guard decide on its requests as on those of a shell
   (`intercept/watched.go`), and what they refused stands below its output. A session keeps its memory between calls, so it asks the
   kernel to end it before the engine when memory runs out (`agent/py_exec.py`).
-- **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
-  made itself or a declared test account owns; long ids in the operator's note on an account count as its workspace. An agent cannot change
+- **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy refuses a request that deletes or changes what a
+  recorded answer shows to be somebody else's, and one that deletes a test account or workspace of the task. Until 7.25.0 it also refused what no answer
+  told the owner of. Long ids in the operator's note on an account count as its workspace. An agent cannot change
   that note, and what it writes itself is marked for the next hunt (`db/task_credentials.go`). What the account of a linked browser owns
   may be changed, and deleted only when the task made it: whose the account is shows the answer to the profile request (`/me`) of its
   sign-in (`traffic/delete_linked.go`, `server/autoar_linked.go`). The engine's own requests, such as an HTTP
-  tool's or the probe of a new asset, do not come through the guard and are asked for the same (`intercept/identity.go`). Eleven built-in
+  tool's or the probe of a new asset, do not come through the guard and are asked for the same (`intercept/identity.go`). What the engine looks at by itself never deletes (`intercept/autoar_unasked.go`). Eleven built-in
   deny rules have other patterns, and two are new (`db/autoar_rules.go`). A built-in rule that asks waits 5 minutes for the answer, not 30,
   as the approval of a host does. What a task made is remembered (`traffic/delete_memory.go`), and the addresses that `signup_mail` gave it are its own
   sign-ins: an account it invited with one of them may be switched off, the one that signed a company up may not.
 - **Closed hosts** (`traffic/autoar_wall.go`): after 100 equal refusals in a row from one host in one task, and two minutes without any other answer, the
   recording proxy answers the agents itself with 429 and a note, and lets one request a minute through. Any other answer ends it. A person's browser, other
   hosts and other tasks are not concerned.
-- **Blood Browser** (`Dockerfile`, `scripts/blood-browser-mcp.sh`) is in the image, pinned by its checksum. The script starts it and drives
-  it with Playwright's MCP server, since its own takes no certificate of the recording proxy. It is no MCP server of the hunts until an
-  admin adds it. No MCP server gives an agent `browser_run_code_unsafe` (`server/autoar_mcp.go`).
+- **MCP servers and browsers** (`server/autoar_mcp.go`): no MCP server gives an agent `browser_run_code_unsafe`.
 - **Recorded tabs** (`traffic/autoar_recorded.go`): what a person records in a browser linked to a hunt is found by the agents of this hunt
   (`traffic_search`, `traffic_get`, `traffic_blob`, `traffic_surface`) and by the task filter of the page Traffic. The original keeps no task for
   exchanges that come from outside its proxy. The mark stands in a table of its own and `task_id` stays empty, so such an exchange is

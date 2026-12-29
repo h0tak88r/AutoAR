@@ -241,7 +241,7 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 		}
 		listed = true
 		if r.Source == own {
-			p.source, read = own, true
+			p.source, read = own, read || r.Changed > 0
 			if st := pauseNormalize(r.Status); p.Inactive == "" && (st == "paused" || st == "closed") {
 				p.Inactive = st
 			}

@@ -43,7 +43,7 @@ var DiscordCategories = []DiscordCategory{
 	{ID: "monitoring", Name: "Monitors", About: "Changes of subdomains, URLs, JavaScript, ports and watched hunters.", env: "MONITORING", color: 0x3B82F6, page: "/monitor"},
 	{ID: "new_scopes", Name: "Programs and scope", About: "New programs, changes of their scope, announcements.", env: "NEW_SCOPES", color: 0x22C55E, page: "/assets?tab=programs"},
 	{ID: "reports", Name: "Reports", About: "News of your reports on the platforms, and the digests.", env: "REPORTS", parent: "monitoring", color: 0x6366F1, page: "/findings?view=submissions"},
-	{ID: "hunts", Name: "Hunts and agent", About: "Hunts that start, end or pause themselves, what waits for your approval or answer, their findings and leaked secrets; callbacks that were hit, and what the AI agent posts.", env: "HUNTS", parent: "monitoring", color: 0xEC4899, page: "/hunts"},
+	{ID: "hunts", Name: "AutoAi and agent", About: "Hunts that start, end or pause themselves, what waits for your approval or answer, their findings and leaked secrets; callbacks that were hit, and what the AI agent posts.", env: "HUNTS", parent: "monitoring", color: 0xEC4899, page: "/hunts"},
 	{ID: "credentials", Name: "Test credentials", About: "Program credentials claimed or revoked, HackerOne sessions that ended.", env: "CREDENTIALS", color: 0xEAB308, page: "/credentials"},
 	{ID: "money", Name: "Money", About: "Budget, statements that are due, and an exchange that stopped syncing.", env: "MONEY", parent: "monitoring", color: 0x10B981, page: "/money"},
 	{ID: "system", Name: "System", About: "Health of the server, dead proxies, scans that go on after a restart.", env: "SYSTEM", parent: "monitoring", color: 0x64748B, page: "/settings"},

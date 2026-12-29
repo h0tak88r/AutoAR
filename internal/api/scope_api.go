@@ -152,7 +152,7 @@ func apiFetchScope(c *gin.Context) {
 		case scopeFetchSlots <- struct{}{}:
 			defer func() { <-scopeFetchSlots }()
 		default:
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": "a scope fetch is already running — try again when it finishes"})
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": "a scope fetch is already running; try again when it finishes"})
 			return
 		}
 		if !bbsa.Configured() {
@@ -178,7 +178,7 @@ func apiFetchScope(c *gin.Context) {
 		case scopeFetchSlots <- struct{}{}:
 			defer func() { <-scopeFetchSlots }()
 		default:
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": "a scope fetch is already running — try again when it finishes"})
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": "a scope fetch is already running; try again when it finishes"})
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), scopeFetchTimeout)
@@ -253,7 +253,7 @@ func apiFetchScope(c *gin.Context) {
 	case scopeFetchSlots <- struct{}{}:
 		defer func() { <-scopeFetchSlots }()
 	default:
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": "a scope fetch is already running — try again when it finishes"})
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "a scope fetch is already running; try again when it finishes"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), scopeFetchTimeout)

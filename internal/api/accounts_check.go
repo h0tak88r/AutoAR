@@ -118,7 +118,7 @@ func checkAccountCredential(a db.BBPAccount, force bool) (status, detail string)
 		if a.Token == "" {
 			return "invalid", "no token, and no email/password to re-auth"
 		}
-		return "invalid", "JWT expired — add email/password (+2FA) to auto-refresh"
+		return "invalid", "the token expired; add e-mail and password (and the 2FA secret) so that AutoAR renews it itself"
 
 	case "bc":
 		// A Hacker API token is checked against the API; a session cookie
@@ -150,7 +150,17 @@ func checkAccountCredential(a db.BBPAccount, force bool) (status, detail string)
 		if a.Email == "" || a.Password == "" {
 			return "invalid", "missing bugbounty.sa email or password"
 		}
-		return "unsupported", "bugbounty.sa publishes no API — this login is stored, not verified; programs come from the Notion database"
+		return "unsupported", "bugbounty.sa has no API, so AutoAR saves this login without checking it; programs come from the Notion database"
+
+	case "jb":
+		if a.Token == "" {
+			return "invalid", "missing YouTrack token"
+		}
+		login, err := jbLogin(a.Token)
+		if err != nil {
+			return jbTrouble(err)
+		}
+		return "valid", "signed in as " + login
 
 	default:
 		return "unsupported", "no validity check for this platform"
@@ -169,7 +179,7 @@ func interpretAPI(resp *http.Response, err error) (string, string) {
 	case resp.StatusCode == 401 || resp.StatusCode == 403:
 		return "invalid", fmt.Sprintf("credential rejected (%d)", resp.StatusCode)
 	case resp.StatusCode == 429:
-		return "blocked", "rate limited (429) — try again shortly"
+		return "blocked", "rate limited (429); try again in a moment"
 	default:
 		return "error", fmt.Sprintf("unexpected status %d", resp.StatusCode)
 	}

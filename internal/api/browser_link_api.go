@@ -528,7 +528,7 @@ func browserLinkBody(c *gin.Context, limit int64, wait time.Duration) ([]byte, b
 	if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "The request is too large."})
 	} else {
-		c.JSON(http.StatusRequestTimeout, gin.H{"error": "The request did not arrive."})
+		c.JSON(http.StatusRequestTimeout, gin.H{"error": "The request did not arrive in time."})
 	}
 	return nil, false
 }

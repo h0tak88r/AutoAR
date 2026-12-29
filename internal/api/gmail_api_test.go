@@ -272,7 +272,7 @@ func TestGmailSignInFails(t *testing.T) {
 		"other secret":  {func(*url.URL) { x.g.App.Secret = "a new one" }, "Google does not know this client"},
 		"other code":    {func(back *url.URL) { back.RawQuery = "code=x&state=" + back.Query().Get("state") }, "did not accept the sign-in"},
 		"Google down":   {func(*url.URL) { x.g.Down = true }, "HTTP 503"},
-		"too late":      {func(*url.URL) { gmailNow.signIn.until = time.Now() }, "too long ago"},
+		"too late":      {func(*url.URL) { gmailNow.signIn.until = time.Now() }, "it took too long"},
 	} {
 		x.g.Scope, x.g.NoAPI, x.g.Down, x.g.Address, x.g.App.Secret = gmail.Scope, false, false, "tester@example.com", "app-secret-value"
 		back := x.begin()
