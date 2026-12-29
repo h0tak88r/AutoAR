@@ -548,11 +548,12 @@ func (e *Engine) doHTTP(ctx context.Context, rawURL string) {
 	if host == "" {
 		return
 	}
-	req, err := http.NewRequestWithContext(intercept.Unasked(ctx), "GET", rawURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
 	if err != nil {
 		return
 	}
 	intercept.ApplyAssessmentUserAgent(req)
+	req = req.WithContext(intercept.Unasked(req.Context()))
 	if err := intercept.IdentifyRequest(req); err != nil {
 		slog.Warn("[enrich] HTTP probe not sent", "url", rawURL, "err", err)
 		return
