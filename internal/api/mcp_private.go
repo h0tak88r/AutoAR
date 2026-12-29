@@ -29,9 +29,6 @@ var mcpFindingIDTools = map[string]bool{
 	"programs": true, // accounts and add
 }
 
-// mcpFileTools read the file on AutoAR's own server that "path" names.
-var mcpFileTools = map[string]bool{"apk_recon": true, "binary_recon": true}
-
 // mcpMemberFile reports whether a member's tool may read path: a result file of a
 // scan the member sees (member_files.go). The environment and the database next
 // to those files hold every stored key.
@@ -69,7 +66,7 @@ func mcpMemberPrivateGuard(name string, args map[string]any) map[string]any {
 	if s, _ := args["scan_id"].(string); s != "" && db.IsScanPrivate(strings.TrimSpace(s)) {
 		return mcpErr(fmt.Errorf("scan not found"))
 	}
-	if p, _ := args["path"].(string); mcpFileTools[name] && strings.TrimSpace(p) != "" && !mcpMemberFile(strings.TrimSpace(p)) {
+	if p, _ := args["path"].(string); name == "apk_recon" && strings.TrimSpace(p) != "" && !mcpMemberFile(strings.TrimSpace(p)) {
 		return mcpErr(fmt.Errorf("path must be a result file of a scan; other files on the server are the admin's"))
 	}
 	if !mcpFindingIDTools[name] {

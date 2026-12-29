@@ -44,6 +44,8 @@ func Canonical(platform string) string {
 		return "sa"
 	case "cantina", "ct", "can":
 		return "cantina"
+	case "jb", "jetbrains", "youtrack":
+		return "jb"
 	case "immunefi":
 		return "immunefi"
 	default:
@@ -60,7 +62,7 @@ func hasCreds(a Account) bool {
 		return true // no auth
 	case "ywh", "bc": // a JWT / session, or email+password to sign in (see BugcrowdSession)
 		return a.Token != "" || (a.Email != "" && a.Password != "")
-	case "cantina": // a Client-API Bearer key
+	case "cantina", "jb": // a Client-API Bearer key, a YouTrack permanent token
 		return a.Token != ""
 	case "sa":
 		// bugbounty.sa publishes no API: the account is the operator's portal

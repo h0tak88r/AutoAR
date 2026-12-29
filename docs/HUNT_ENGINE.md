@@ -707,11 +707,6 @@ Tick **Ask an admin before every call** for phone numbers, mailboxes, account cr
 `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in AutoAR's environment, and every call waits for an admin's approval, also in Turbo mode. Without the
 setting AutoAR switches it off again within ten minutes.
 
-**Blood Browser** ([context-dot-dev/blood-browser](https://github.com/context-dot-dev/blood-browser), MIT) is in the image, a small
-second browser for reading pages that need JavaScript. Add it as a stdio server with the command `blood-browser-mcp`. It has the tools of
-`browser`, but not its view, **Take over**, saved sign-ins or files of a page from hosts out of scope, it names itself to the site, and its makers
-say that nobody has audited it: keep `browser` for signing in. It needs a processor with AVX2.
-
 Up to v7.11 there was a second list, Settings ▸ Hunt Connectors. The servers that were on there are on the MCP page.
 
 AutoAR's own MCP server is not one for the hunts: with it their agents could start, answer and approve hunts. It cannot be added over

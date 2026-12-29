@@ -1,7 +1,7 @@
 /**
  * submissions.js: the Submissions view of the Findings tab.
  *
- * Every report the operator sent to HackerOne, Bugcrowd, YesWeHack and Cantina, as the
+ * Every report the operator sent to HackerOne, Bugcrowd, YesWeHack, Cantina and JetBrains, as the
  * platform last described it. The server re-reads the platforms every 15
  * minutes (POST /api/submissions/sync runs it now). A Notion-style database:
  * views (Table, Board, By program, By platform), search and filters, sortable
@@ -14,8 +14,8 @@
   const icon = (n, s) => (typeof window.uiIcon === 'function' ? window.uiIcon(n, s) : '');
   const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
-  const PLATFORM = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', cantina: 'Cantina' };
-  const PLATFORM_SHORT = { h1: 'H1', bc: 'BC', ywh: 'YWH', cantina: 'Cantina' };
+  const PLATFORM = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', cantina: 'Cantina', jb: 'JetBrains' };
+  const PLATFORM_SHORT = { h1: 'H1', bc: 'BC', ywh: 'YWH', cantina: 'Cantina', jb: 'JB' };
   // Normalised status (db.PlatformStatuses) → label and the chip tone the
   // the status chips of Tasks use.
   const STATUS = {
@@ -226,7 +226,7 @@
   function emptyHTML(d) {
     const none = (d.platforms || []).every((p) => !p.accounts);
     const msg = none && (d.platforms || []).length
-      ? 'Add a HackerOne token, a Bugcrowd API token or a YesWeHack login in <b>Settings → Platforms</b>, then press <b>Sync now</b>.'
+      ? 'Add a HackerOne token, a Bugcrowd API token, a YesWeHack login or a JetBrains token in <b>Settings → Platforms</b>, then press <b>Sync now</b>.'
       : d.last_sync ? 'No submissions match these filters.' : 'The first sync runs a few minutes after AutoAR starts. Press <b>Sync now</b> to run it now.';
     return `<div class="empty-state"><div class="empty-title">No submissions</div><div class="empty-sub">${msg}</div></div>`;
   }

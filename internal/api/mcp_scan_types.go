@@ -60,7 +60,7 @@ var mcpScanTypes = map[string]mcpScanType{
 	"reflection":      {handler: scanReflection, field: "domain", help: "reflected parameters"},
 	"backup":          {handler: scanBackup, field: "domain", help: "backup file discovery"},
 	"misconfig":       {handler: scanMisconfig, field: "domain", help: "cloud/SaaS misconfig"},
-	"zerodays":        {handler: scanZerodays, field: "domain", opts: []string{"cves"}, help: "zero-day checks; cves may add folded verifiers CVE-2026-82531 (smarty), CVE-2026-102489 (zammad), CVE-2026-109618/109619 (php2shell) — blank domain allowed when only verifiers are selected (corpus-wide)"},
+	"zerodays":        {handler: scanZerodays, field: "domain", opts: []string{"cves"}, help: "zero-day checks: React2Shell (CVE-2025-55182), MongoDB (CVE-2025-14847) and WordPress (CVE-2026-63030); cves picks some of them"},
 	"asr":             {handler: scanASR, field: "domain", opts: []string{"mode"}, help: "attack-surface recon, mode 1-5"},
 	"dns_takeover":    {handler: scanDNSTakeover, field: "domain", help: "subdomain takeover"},
 	"dns_dangling_ip": {handler: scanDNS, field: "domain", fixed: map[string]any{"dns_type": "dangling-ip"}, help: "dangling A records"},
@@ -262,24 +262,6 @@ func mcpScanBody(t mcpScanType, target string, args map[string]any) (map[string]
 // mcpLaunchTargeted is a seam over launchTargetedNuclei for tests.
 var mcpLaunchTargeted = launchTargetedNuclei
 
-// mcpCVEsVerifierOnly reports whether run_scan's cves arg is non-empty and names
-// only folded zerodays verifiers (no core React2Shell/MongoDB/wp2shell CVE) —
-// the one case where a zerodays run may omit a target and sweep the corpus.
-func mcpCVEsVerifierOnly(args map[string]any) bool {
-	list, ok := args["cves"].([]any)
-	if !ok || len(list) == 0 {
-		return false
-	}
-	verifier := map[string]bool{cveSmarty: true, cveZammad: true, cvePhp2Shell1: true, cvePhp2Shell2: true}
-	for _, x := range list {
-		s, _ := x.(string)
-		if !verifier[strings.ToUpper(strings.TrimSpace(s))] {
-			return false
-		}
-	}
-	return true
-}
-
 // mcpLaunchScan starts a whitelisted run_scan type for an MCP token of the
 // given role and returns its scan id.
 func mcpLaunchScan(role, typ, target, template, name string, args map[string]any) (string, string, error) {
@@ -335,12 +317,11 @@ func planScanByType(typ, target, template string, args map[string]any) (scanLaun
 		return nil, fmt.Errorf("unknown scan type %q — use one of: %s", typ, strings.Join(mcpScanTypeNames(), ", "))
 	}
 	if target == "" {
-		// zerodays may run its folded verifiers (smarty/zammad/php2shell)
-		// corpus-wide with no target, and csp_gadget sweeps every live host
-		// with an explicit corpus=true; swagger can have its addresses in urls;
-		// every other handler type needs one.
+		// csp_gadget sweeps every live host with an explicit corpus=true;
+		// swagger can have its addresses in urls; every other handler type
+		// needs a target.
 		corpus, _ := args["corpus"].(bool)
-		if !(typ == "zerodays" && mcpCVEsVerifierOnly(args)) && !(typ == "csp_gadget" && corpus) && !(typ == swaggerScan && args["urls"] != nil) {
+		if !(typ == "csp_gadget" && corpus) && !(typ == swaggerScan && args["urls"] != nil) {
 			return nil, fmt.Errorf("%s needs a target (%s)", typ, t.target())
 		}
 	}

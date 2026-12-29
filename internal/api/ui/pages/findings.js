@@ -13,7 +13,7 @@
   const SEVERITIES = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', info: 'Info' };
   const PLATFORMS = {
     h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti', cantina: 'Cantina', bizone: 'BI.ZONE',
-    immunefi: 'Immunefi', sa: 'bugbounty.sa', other: 'Other',
+    immunefi: 'Immunefi', sa: 'bugbounty.sa', jb: 'JetBrains', other: 'Other',
   };
   // What a platform answered to a report, and the chip colour it has in Collabs.
   const ANSWERS = {

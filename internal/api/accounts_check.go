@@ -152,6 +152,16 @@ func checkAccountCredential(a db.BBPAccount, force bool) (status, detail string)
 		}
 		return "unsupported", "bugbounty.sa has no API, so AutoAR saves this login without checking it; programs come from the Notion database"
 
+	case "jb":
+		if a.Token == "" {
+			return "invalid", "missing YouTrack token"
+		}
+		login, err := jbLogin(a.Token)
+		if err != nil {
+			return jbTrouble(err)
+		}
+		return "valid", "signed in as " + login
+
 	default:
 		return "unsupported", "no validity check for this platform"
 	}

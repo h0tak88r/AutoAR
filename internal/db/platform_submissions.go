@@ -10,10 +10,10 @@ import (
 )
 
 // PlatformSubmission is one report the operator sent to a bug bounty platform
-// (HackerOne, Bugcrowd, YesWeHack), as the platform last described it. The
+// (HackerOne, Bugcrowd, YesWeHack, JetBrains), as the platform last described it. The
 // submissions sync owns these rows; nobody edits them by hand.
 type PlatformSubmission struct {
-	Platform        string  `json:"platform"`  // h1, bc, ywh
+	Platform        string  `json:"platform"`  // h1, bc, ywh, cantina, jb
 	ReportID        string  `json:"report_id"` // the platform's id
 	Account         string  `json:"account,omitempty"`
 	Title           string  `json:"title"`
@@ -35,6 +35,8 @@ type PlatformSubmission struct {
 	// AwardedAt says that there is a bounty, without the amount. A sync hands over the
 	// platform's date; stored is when AutoAR learned of it, or that date for an old one.
 	AwardedAt int64 `json:"awarded_at,omitempty"`
+	// CommentedAt is when somebody else last wrote in the report. Only JetBrains tells it.
+	CommentedAt int64 `json:"commented_at,omitempty"`
 	// People are the usernames of everybody else on the report. Lists do not have them:
 	// SetSubmissionPeople keeps them, PeopleReadAt is when.
 	People       []string `json:"people,omitempty"`
@@ -80,7 +82,7 @@ func ReportSeverity(s string) string {
 }
 
 // SubmissionChange is what a platform did with a report since the last sync: another state,
-// another severity, a bounty, or more than one of them.
+// another severity, a bounty, a comment, or more than one of them.
 type SubmissionChange struct {
 	Submission   PlatformSubmission
 	Moved        bool
@@ -88,6 +90,7 @@ type SubmissionChange struct {
 	Rated        bool
 	FromSeverity string // the severity before, "" if there was none
 	Awarded      bool
+	Commented    bool
 }
 
 var platformSubmissionsSchema = []string{
@@ -120,6 +123,7 @@ var platformSubmissionsSchema = []string{
 	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS reporter TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS me TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS finding_at BIGINT NOT NULL DEFAULT 0`,
+	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS commented_at BIGINT NOT NULL DEFAULT 0`,
 }
 
 var (
@@ -145,7 +149,7 @@ func platformSubmissionsDB() (triageConn, error) {
 	return c, nil
 }
 
-const platformSubmissionCols = `platform, report_id, account, title, program, program_handle, state, status, severity, weakness, bounty, currency, url, needs_action, submitted_at, last_activity_at, status_changed_at, prev_state, synced_at, awarded_at, people, people_read_at, reporter, me, finding_at`
+const platformSubmissionCols = `platform, report_id, account, title, program, program_handle, state, status, severity, weakness, bounty, currency, url, needs_action, submitted_at, last_activity_at, status_changed_at, prev_state, synced_at, awarded_at, people, people_read_at, reporter, me, finding_at, commented_at`
 
 func scanPlatformSubmission(r rowScanner) (PlatformSubmission, error) {
 	var s PlatformSubmission
@@ -153,7 +157,7 @@ func scanPlatformSubmission(r rowScanner) (PlatformSubmission, error) {
 	var people string
 	err := r.Scan(&s.Platform, &s.ReportID, &s.Account, &s.Title, &s.Program, &s.ProgramHandle, &s.State, &s.Status,
 		&s.Severity, &s.Weakness, &s.Bounty, &s.Currency, &s.URL, &needs, &s.SubmittedAt, &s.LastActivityAt,
-		&s.StatusChangedAt, &s.PrevState, &s.SyncedAt, &s.AwardedAt, &people, &s.PeopleReadAt, &s.Reporter, &s.Me, &s.FindingAt)
+		&s.StatusChangedAt, &s.PrevState, &s.SyncedAt, &s.AwardedAt, &people, &s.PeopleReadAt, &s.Reporter, &s.Me, &s.FindingAt, &s.CommentedAt)
 	s.NeedsAction = needs != 0
 	s.People = splitNames(people)
 	return s, err
@@ -218,6 +222,7 @@ func SetSubmissionPeople(platform, reportID string, people []string) (bool, erro
 const (
 	submissionNewFor = 2 * 24 * 3600
 	awardNewFor      = 24 * 3600
+	commentNewFor    = 24 * 3600
 )
 
 // UpsertPlatformSubmissions stores what a platform says now and returns what is different
@@ -298,7 +303,9 @@ func UpsertPlatformSubmissions(rows []PlatformSubmission) ([]SubmissionChange, e
 				s.AwardedAt = cmp.Or(awarded, s.StatusChangedAt, 1)
 			}
 		}
-		if change.Submission = s; change.Moved || change.Rated || change.Awarded {
+		change.Commented = s.CommentedAt > cur.CommentedAt && (found || s.CommentedAt > now-commentNewFor)
+		s.CommentedAt = max(s.CommentedAt, cur.CommentedAt)
+		if change.Submission = s; change.Moved || change.Rated || change.Awarded || change.Commented {
 			changes = append(changes, change)
 		}
 		needs := 0
@@ -306,16 +313,16 @@ func UpsertPlatformSubmissions(rows []PlatformSubmission) ([]SubmissionChange, e
 			needs = 1
 		}
 		args := []any{s.Account, s.Title, s.Program, s.ProgramHandle, s.State, s.Status, s.Severity, s.Weakness,
-			s.Bounty, s.Currency, s.URL, needs, s.SubmittedAt, s.LastActivityAt, s.StatusChangedAt, s.PrevState, s.SyncedAt, s.AwardedAt, joinNames(s.People), s.Reporter, s.Me}
+			s.Bounty, s.Currency, s.URL, needs, s.SubmittedAt, s.LastActivityAt, s.StatusChangedAt, s.PrevState, s.SyncedAt, s.AwardedAt, joinNames(s.People), s.Reporter, s.Me, s.CommentedAt}
 		if found {
 			err = c.exec(`UPDATE platform_submissions SET account = ?, title = ?, program = ?, program_handle = ?, state = ?, status = ?,
 				severity = ?, weakness = ?, bounty = ?, currency = ?, url = ?, needs_action = ?, submitted_at = ?, last_activity_at = ?,
-				status_changed_at = ?, prev_state = ?, synced_at = ?, awarded_at = ?, people = ?, reporter = ?, me = ? WHERE platform = ? AND report_id = ?`,
+				status_changed_at = ?, prev_state = ?, synced_at = ?, awarded_at = ?, people = ?, reporter = ?, me = ?, commented_at = ? WHERE platform = ? AND report_id = ?`,
 				append(args, s.Platform, s.ReportID)...)
 		} else {
 			err = c.exec(`INSERT INTO platform_submissions (platform, report_id, account, title, program, program_handle, state, status, severity, weakness, bounty, currency, url,
-				needs_action, submitted_at, last_activity_at, status_changed_at, prev_state, synced_at, awarded_at, people, reporter, me)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				needs_action, submitted_at, last_activity_at, status_changed_at, prev_state, synced_at, awarded_at, people, reporter, me, commented_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				append([]any{s.Platform, s.ReportID}, args...)...)
 		}
 		if err != nil {
@@ -323,4 +330,33 @@ func UpsertPlatformSubmissions(rows []PlatformSubmission) ([]SubmissionChange, e
 		}
 	}
 	return changes, nil
+}
+
+// MoveReport gives a report the id it has now, with the link of every finding that names it:
+// JetBrains renumbers a report when it moves it to another product. Nothing happens when the
+// new id is known already.
+func MoveReport(platform, from, to, link string) error {
+	c, err := platformSubmissionsDB()
+	if err != nil {
+		return err
+	}
+	findings, err := LinkedReports(platform)
+	if err != nil {
+		return err
+	}
+	platformSubmissionsMu.Lock()
+	defer platformSubmissionsMu.Unlock()
+	taken := false
+	if err := c.query(`SELECT 1 FROM platform_submissions WHERE platform = ? AND report_id = ?`,
+		func(r rowScanner) error { taken = true; return r.Scan(new(int64)) }, platform, to); err != nil || taken {
+		return err
+	}
+	key := platform + ":report:"
+	for _, id := range findings[strings.ToLower(from)] {
+		if err := c.exec(`UPDATE findings SET report_ref = ?, fkey = CASE WHEN fkey = ? THEN ? ELSE fkey END WHERE id = ?`,
+			link, key+strings.ToLower(from), key+strings.ToLower(to), id); err != nil {
+			return err
+		}
+	}
+	return c.exec(`UPDATE platform_submissions SET report_id = ?, url = ? WHERE platform = ? AND report_id = ?`, to, link, platform, from)
 }

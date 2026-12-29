@@ -54,7 +54,7 @@
  { id: 'nuclei-domain', cat: 'Vulnerabilities', title: 'Nuclei (domain)', accent: '#9333ea', badge: 'per-domain',
  blurb: 'Full nuclei suite over one domain. The mode picks the template set.' },
  { id: 'zerodays', cat: 'Vulnerabilities', title: 'Zerodays', accent: '#ef4444', badge: 'per-domain',
- blurb: 'React2Shell / MongoDB / WP zeroday checks for a domain, plus opt-in CVE verifiers (smarty, zammad, php2shell). Without a domain, the verifiers run on all hosts.' },
+ blurb: 'React2Shell / MongoDB / WP zeroday checks for a domain.' },
  { id: 'misconfig', cat: 'Vulnerabilities', title: 'Cloud Misconfig', accent: '#f59e0b', badge: 'per-domain',
  blurb: 'Cloud misconfiguration scan across a domain assets.' },
  { id: 'asr', cat: 'Vulnerabilities', title: 'ASR', accent: '#fb7185', badge: 'per-domain',
@@ -132,11 +132,7 @@
  check('wiz-csp-all', 'Sweep every live host of every program (out-of-scope and paused programs are skipped)'),
  misconfig: domainForm,
  firebase: domainForm,
- zerodays: () => input('wiz-domain', 'Domain (blank = corpus, only with a verifier below)') +
- `<div style="font-size:10.5px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--text-muted);margin:4px 0 8px">Extra CVE verifiers (corpus-capable)</div>` +
- check('wiz-z-smarty', 'Smarty cache-poisoning (CVE-2026-82531)') +
- check('wiz-z-zammad', 'Zammad WS session disclosure (CVE-2026-102489)') +
- check('wiz-z-php2shell', 'php2shell session-fixation (CVE-2026-109618/19)'),
+ zerodays: domainForm,
  // scanASR takes modes 1-5 and defaults to 5; "mode 0" used to run 5.
  asr: () => domainForm() + select('wiz-mode', [['5', 'mode 5 (deepest, default)'], ['4', 'mode 4'], ['3', 'mode 3'], ['2', 'mode 2'], ['1', 'mode 1 (fastest)']], 'width:220px'),
  'nuclei-domain': () => domainForm() + select('wiz-mode', NUCLEI_MODES, 'width:260px'),
@@ -331,22 +327,6 @@
  endpoint = '/api/ports/run';
  payload = { root: val('wiz-root') || undefined, name };
  break;
- case 'zerodays': {
- const ver = [];
- if (chk('wiz-z-smarty')) ver.push('CVE-2026-82531');
- if (chk('wiz-z-zammad')) ver.push('CVE-2026-102489');
- if (chk('wiz-z-php2shell')) ver.push('CVE-2026-109618', 'CVE-2026-109619');
- endpoint = '/scan/zerodays';
- if (!domain) {
- if (!ver.length) throw new Error('Domain is required (or pick a corpus verifier below)');
- payload = { cves: ver }; // verifier-only corpus run
- } else if (ver.length) {
- payload = { domain, cves: ['CVE-2025-55182', 'CVE-2025-14847', 'CVE-2026-63030', ...ver] };
- } else {
- payload = { domain }; // core defaults, unchanged
- }
- break;
- }
  case 'nuclei-domain':
  if (!domain) throw new Error('Domain is required');
  endpoint = '/scan/nuclei';

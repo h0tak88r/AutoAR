@@ -408,7 +408,6 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + captured_traffic (recording proxy)
 	// + retest_finding (the retester)
 	// + knowledge_pack reference tool
-	// + binary_recon (static binary recon MVP)
 	// + fix_pr (remediation fix-PR drafter)
 	// + captcha_bypass_test (CAPTCHA enforcement tester)
 	// + bulk_scan (per-platform docker sweep)
