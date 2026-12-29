@@ -1,6 +1,7 @@
 (() => {
   // Scheduled scans: the "when" part of the New scan window and the list on the
   // Scans page. The server stores the launch request and sends it at its time.
+  // The list has the scheduled hunts too; the New hunt form makes and edits them.
   const esc = (v) =>
     window.esc ? window.esc(v) : String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const icon = (name, size) => (typeof window.uiIcon === 'function' ? window.uiIcon(name, size || 14) : '⋯');
@@ -89,12 +90,14 @@
   }
 
   const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
-  const typeLabel = (t) => (t === 'cves' ? 'CVEs' : String(window.scanTypeLabel ? window.scanTypeLabel(t) : t).trim());
+  const isHunt = (s) => s.kind === 'hunt';
+  const huntPath = (id) => `/function/tasks/detail/?id=${encodeURIComponent(id)}`;
+  const typeLabel = (t) => (t === 'cves' ? 'CVEs' : t === 'hunt' ? 'Hunt' : String(window.scanTypeLabel ? window.scanTypeLabel(t) : t).trim());
 
   function rowHTML(s) {
     const label = typeLabel(s.scan_type);
-    const scans = (s.last_scans || []).map((id, i, all) =>
-      `<a href="/scans/${encodeURIComponent(id)}" data-ss-open="${esc(id)}">${all.length > 1 ? i + 1 : 'open'}</a>`).join(' ');
+    const scans = (isHunt(s) && s.last_failed ? [] : s.last_scans || []).map((id, i, all) =>
+      `<a href="${isHunt(s) ? `/hunts${huntPath(id)}` : `/scans/${encodeURIComponent(id)}`}" data-ss-${isHunt(s) ? 'hunt' : 'open'}="${esc(id)}">${all.length > 1 ? i + 1 : 'open'}</a>`).join(' ');
     const last = s.last_run_at ? `${esc(capital(shortDate(s.last_run_at)))}${scans ? ` · ${scans}` : ''}` : '';
     const note = s.last_note ? `<div class="ss-note${s.last_failed ? ' is-bad' : ''}" title="${esc(s.last_note)}">${esc(s.last_note)}</div>` : '';
     const zone = s.repeat !== 'once' && s.timezone !== zoneHere() ? ` <span class="ss-dim">${esc(s.timezone)}</span>` : '';
@@ -120,7 +123,7 @@
     const rows = showEnded ? list : live;
     box.innerHTML = `<div class="card ss-card"><div class="card-header"><div class="card-title">Scheduled</div>
         ${ended ? `<button type="button" class="btn btn-ghost btn-sm" data-ss-ended>${showEnded ? 'Hide ended' : `Show ended (${ended})`}</button>` : ''}</div>
-      ${rows.length ? `<div class="table-wrap"><table class="data-table ss-table"><thead><tr><th>Scan</th><th>When</th><th>Next run</th><th>Last run</th><th></th></tr></thead>
+      ${rows.length ? `<div class="table-wrap"><table class="data-table ss-table"><thead><tr><th>Name</th><th>When</th><th>Next run</th><th>Last run</th><th></th></tr></thead>
         <tbody>${rows.map(rowHTML).join('')}</tbody></table></div>` : ''}</div>`;
   }
 
@@ -150,7 +153,7 @@
     menu.innerHTML = item('run', 'Run now', s.state === 'on' ? 'The next run stays as planned' : '')
       + item('edit', 'Edit', '')
       + (s.state === 'on' ? item('pause', 'Pause', '') : s.state === 'paused' ? item('resume', 'Resume', '') : '')
-      + item('delete', 'Delete', 'Its scans stay', 'no');
+      + item('delete', 'Delete', isHunt(s) ? 'Its hunts stay' : 'Its scans stay', 'no');
     document.body.appendChild(menu);
     const rc = btn.getBoundingClientRect();
     const below = rc.bottom + 4 + menu.offsetHeight <= document.documentElement.clientHeight;
@@ -168,13 +171,17 @@
   async function act(what, s) {
     const url = `/api/scan-schedules/${s.id}`;
     try {
-      if (what === 'edit') { window.openLaunchWizard(null, { schedule: s }); return; }
+      if (what === 'edit') {
+        if (isHunt(s)) window.HuntEnginePage.open(`/function/tasks/?schedule=${encodeURIComponent(s.id)}`);
+        else window.openLaunchWizard(null, { schedule: s });
+        return;
+      }
       if (what === 'run') {
         const r = await window.apiPost(`${url}/run`, {});
         window.showToast('success', 'Run now', r.message);
         if (window.loadScans) window.loadScans();
       } else if (what === 'delete') {
-        if (!await window.uiConfirm(`Delete the schedule "${s.name || typeLabel(s.scan_type)}"?\n\nThe scans it started stay.`)) return;
+        if (!await window.uiConfirm(`Delete the schedule "${s.name || typeLabel(s.scan_type)}"?\n\nThe ${isHunt(s) ? 'hunts' : 'scans'} it started stay.`)) return;
         await window.apiDelete(url);
       } else {
         await window.apiPatch(url, { enabled: what === 'resume' });
@@ -199,9 +206,14 @@
       e.preventDefault();
       window.goToScanResultsPage(open.dataset.ssOpen);
     }
+    const hunt = e.target.closest('[data-ss-hunt]');
+    if (hunt && !e.metaKey && !e.ctrlKey && window.HuntEnginePage) {
+      e.preventDefault();
+      window.HuntEnginePage.open(huntPath(hunt.dataset.ssHunt));
+    }
   }
   document.addEventListener('click', onClick);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
 
-  window.ScanSchedules = { whenFields, wireWhen, isLater, readWhen, save, load, render, rowHTML, shortDate, set: (l) => { list = l; } };
+  window.ScanSchedules = { whenFields, wireWhen, isLater, readWhen, save, load, render, rowHTML, shortDate, act, set: (l) => { list = l; } };
 })();

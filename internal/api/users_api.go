@@ -101,11 +101,11 @@ func apiCreateUser(c *gin.Context) {
 	// DASHBOARD_USER, locking the env admin out.
 	if !usersExistLatch.Load() && localAuthEnabled() {
 		if _, err := seedEnvAdminIfEmptyLocked(); err != nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user database unavailable — try again shortly"})
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user database unavailable; try again in a moment"})
 			return
 		}
 		if !usersExistLatch.Load() {
-			c.JSON(http.StatusConflict, gin.H{"error": "the DASHBOARD_USER admin could not be migrated into the users table (see the server log — e.g. a DASHBOARD_PASSWORD longer than 72 bytes); fix that before adding users"})
+			c.JSON(http.StatusConflict, gin.H{"error": "the DASHBOARD_USER admin could not be migrated into the users table (see the server log, for example a DASHBOARD_PASSWORD longer than 72 bytes); fix that before adding users"})
 			return
 		}
 	}
@@ -204,7 +204,7 @@ func apiUpdateUser(c *gin.Context) {
 			return
 		}
 		if n <= 1 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "cannot remove the last admin — create or promote another admin first"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "cannot remove the last admin; make another user admin first"})
 			return
 		}
 	}

@@ -37,13 +37,14 @@ type rig struct {
 }
 
 var chainKeys = map[string]string{"openrouter": "OPENROUTER_API_KEY", "commandcode": "COMMANDCODE_API_KEY",
-	"opencode": "OPENCODE_API_KEY", "deepseek": "DEEPSEEK_API_KEY", "opencode-go": "OPENCODE_GO_API_KEY"}
+	"opencode": "OPENCODE_API_KEY", "deepseek": "DEEPSEEK_API_KEY", "opencode-go": "OPENCODE_GO_API_KEY",
+	"vercel": "AI_GATEWAY_API_KEY", "100millionseek": "MILLIONSEEK_API_KEY"}
 
 // newRig configures the providers in handlers; the others have no key.
 func newRig(t *testing.T, handlers map[string]http.HandlerFunc) *rig {
 	t.Helper()
 	r := &rig{Gateway: New(), upstream: handlers, bodies: map[string]string{}, usage: make(chan brain.Usage, 100)}
-	for _, k := range []string{PlannerModelEnv, BrainstormModelEnv, WorkerModelEnv, OpenCodeGoEnv, CommandCodeEnv, brain.ClaudeCodeTokenEnv} {
+	for _, k := range []string{PlannerModelEnv, BrainstormModelEnv, WorkerModelEnv, OpenCodeGoEnv, CommandCodeEnv, VercelEnv, MillionSeekEnv, AgentModelsEnv, brain.MOATEnv, brain.ClaudeCodeTokenEnv} {
 		t.Setenv(k, "")
 	}
 	t.Setenv(brain.ClaudeCodeBinEnv, filepath.Join(t.TempDir(), "missing"))
@@ -347,13 +348,69 @@ func TestOpenCodeGoOnlyWhenSwitchedOn(t *testing.T) {
 	}
 }
 
+// The plans that are on are asked in turn, before the others. 100millionseek trains on what it
+// gets, so its key alone does not bring a hunt there.
+func TestPlansAreAskedInTurn(t *testing.T) {
+	out := map[string]http.HandlerFunc{
+		"100millionseek": status(429, `{"error":{"type":"rate_limit_error","code":"rate_limited","message":"Too many requests","retry_after_s":42}}`),
+		"vercel":         status(403, `{"error":{"type":"no_providers_available","message":"Your Vercel Token Pass credits are used up until your next billing cycle."}}`),
+		"commandcode":    status(429, `{}`), "openrouter": status(200, okReply), "opencode-go": status(429, `{}`),
+	}
+	for _, c := range []struct {
+		on    []string
+		calls string
+	}{
+		{nil, "commandcode,vercel,openrouter"},
+		{[]string{CommandCodeEnv}, "commandcode,vercel,openrouter"},
+		{[]string{VercelEnv}, "vercel,commandcode,openrouter"},
+		{[]string{MillionSeekEnv}, "100millionseek,commandcode,vercel,openrouter"},
+		{[]string{VercelEnv, CommandCodeEnv, MillionSeekEnv, OpenCodeGoEnv}, "opencode-go,100millionseek,vercel,commandcode,openrouter"},
+	} {
+		r := newRig(t, out)
+		for _, env := range c.on {
+			t.Setenv(env, "on")
+		}
+		if OnPlan() != (len(c.on) > 0) {
+			t.Errorf("%v: OnPlan = %v", c.on, OnPlan())
+		}
+		if a := r.post(t, "member", workerReq); a.status != 200 || r.calls() != c.calls {
+			t.Errorf("%v: %d after asking %s, want %s", c.on, a.status, r.calls(), c.calls)
+		}
+		if o := r.Outages()["vercel"]; o.Kind != NoCredit || o.Until.Sub(r.now()).Round(time.Second) != pauseAccount {
+			t.Errorf("%v: Vercel's allowance is used up: %+v", c.on, o)
+		}
+		if o, asked := r.Outages()["100millionseek"]; asked && (o.Kind != Limited || o.Until.Sub(r.now()).Round(time.Second) != 42*time.Second) {
+			t.Errorf("%v: 100millionseek said when to come back: %+v", c.on, o)
+		}
+	}
+}
+
+// The engine works out the cost of a hunt from the model's name (artex/db/autoar_cost.go).
+func TestTheEngineLearnsWhoBilledACall(t *testing.T) {
+	for _, c := range []struct{ id, moat, asked, told string }{
+		{"vercel", "", "deepseek/deepseek-v4.1-flash", "vercel/deepseek/deepseek-v4.1-flash"},
+		{"commandcode", "", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash"},
+		{"commandcode", "on", "deepseek/deepseek-v4.1-flash", "moat/deepseek/deepseek-v4.1-flash"},
+		{"deepseek", "on", "deepseek-flash", "deepseek-flash"},
+	} {
+		for body, h := range map[string]http.HandlerFunc{workerReq: status(200, okReply), workerStreamReq: okStream} {
+			r := newRig(t, map[string]http.HandlerFunc{c.id: h})
+			t.Setenv(brain.MOATEnv, c.moat)
+			a := r.post(t, "member", body)
+			if a.status != 200 || a.model != c.told || !strings.Contains(r.bodies[c.id], `"model":"`+c.asked+`"`) {
+				t.Errorf("%+v: the engine reads %q, the provider %s", c, a.model, r.bodies[c.id])
+			}
+		}
+	}
+}
+
 // With hunts on Command Code or OpenCode Go every agent runs DeepSeek there. The Claude
 // plan is not touched, not even for an agent that has a Claude model of its own on the
 // engine's pages.
 func TestSwitchedPlanRunsEveryAgent(t *testing.T) {
 	admin := http.Header{}
 	admin.Set(HeaderRole, "admin")
-	if models, _ := planModels(admin, "claude-opus-5-6"); len(models) == 0 {
+	if models, _ := planModels(admin, &request{model: "claude-opus-5-6"}); len(models) == 0 {
 		t.Fatal("without the mode an admin's planner runs on the plan")
 	}
 	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply), "opencode-go": status(200, okReply), "deepseek": status(200, okReply)})
@@ -367,7 +424,7 @@ func TestSwitchedPlanRunsEveryAgent(t *testing.T) {
 		if p, b, w := Models(); p != DefaultWorkerModel || b != p || w != p {
 			t.Fatalf("%+v: models %s, %s, %s", c, p, b, w)
 		}
-		if models, limit := planModels(admin, "claude-opus-5-6"); len(models) != 0 || limit != 0 {
+		if models, limit := planModels(admin, &request{model: "claude-opus-5-6"}); len(models) != 0 || limit != 0 {
 			t.Fatalf("%+v: models %v, limit %d", c, models, limit)
 		}
 		for _, model := range []string{"claude-opus-5-6", "claude-mythos-5-2", "deepseek-v4.1-flash"} {

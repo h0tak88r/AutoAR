@@ -8,7 +8,7 @@
     overlay.id = 'global-search-overlay';
     overlay.innerHTML = `
       <div class="gs-box">
-        <input class="gs-input" type="text" placeholder="Search findings, programs, domains, CVEs, Hunt pages…" autocomplete="off" />
+        <input class="gs-input" type="text" placeholder="Search findings, programs, domains, CVEs, AutoAi pages…" autocomplete="off" />
         <div class="gs-results"></div>
         <div class="gs-hint">↑↓ navigate · Enter open · Esc close · Ctrl+K to toggle</div>
       </div>`;
@@ -37,7 +37,7 @@
 
   function isOpen() { return overlay && overlay.classList.contains('gs-open'); }
 
-  // The pages of Hunt whose name or area has q in it, and the test accounts.
+  // The pages of AutoAi whose name or area has q in it, and the test accounts.
   function huntPages(q) {
     return [...window.HuntEnginePage.pages(), { url: '/ui/test-accounts', title: 'Test accounts', group: 'Logins on targets' }]
       .filter((p) => `hunt ${p.group} ${p.title}`.toLowerCase().includes(q.toLowerCase()))

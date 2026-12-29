@@ -247,7 +247,7 @@
  if (ui.collapsed[id]) return '';
  if (!(t.runs > 0)) {
  return `<div class="pm-empty">${t.scanning
- ? 'First scan in progress — it records what is open now as the baseline.'
+ ? 'The first scan is running. It records what is open now, and later scans report what changed.'
  : 'No completed scan yet. The first one records the baseline; alerts start from the second.'}</div>`;
  }
  const data = ui.hosts[id];
@@ -963,7 +963,7 @@
  <div class="change-dot ${esc(ctype)}"></div>
  <div class="change-body">
  <div class="change-title">${iconMap[ctype] || ''} ${esc(humanChangeType(ctype))}</div>
- <div class="change-detail">${esc(domain)}${detailPreview ? ` — ${esc(detailPreview).slice(0, 200)}` : ''}</div>
+ <div class="change-detail">${esc(domain)}${detailPreview ? `: ${esc(detailPreview).slice(0, 200)}` : ''}</div>
  </div>
  <div class="change-time">${timeAgo(at)}</div>
  </div>`;

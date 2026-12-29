@@ -69,13 +69,20 @@ func (g *Gateway) Outages() map[string]Outage {
 			add(p.ID, p.ID, p.Key())
 		}
 	}
-	if DeepSeekOnly() {
+	planner, brainstorm, worker := Models()
+	models := []string{brainstorm, planner, worker}
+	for _, p := range Picks() {
+		if p.Provider == brain.ClaudeCodeID {
+			models = append(models, p.Model)
+		}
+	}
+	if !slices.ContainsFunc(models, isClaude) {
 		return out // no hunt asks the plan
 	}
-	planner, brainstorm, worker := Models()
-	for _, id := range []string{brain.ClaudeCodeID + "/" + brainstorm, brain.ClaudeCodeID + "/" + planner, brain.ClaudeCodeID + "/" + worker, brain.ClaudeCodeID} {
-		add(brain.ClaudeCodeID, id, g.claudeKey())
+	for _, m := range models {
+		add(brain.ClaudeCodeID, brain.ClaudeCodeID+"/"+m, g.claudeKey())
 	}
+	add(brain.ClaudeCodeID, brain.ClaudeCodeID, g.claudeKey())
 	return out
 }
 
@@ -86,13 +93,17 @@ func (g *Gateway) Trouble(admin bool) string {
 	out := g.allOut
 	g.mu.Unlock()
 	planner, _, worker := Models()
-	if admin && isClaude(worker) && g.claudeBlocked(worker) == "" {
+	planner, worker = planModel("planner", planner), planModel("worker", worker)
+	if admin && worker != "" && g.claudeBlocked(worker) == "" {
 		out = false // the plan does the workers' job in an admin's hunts
+	}
+	if p, ok := Picks()["worker"]; ok && p.Provider != brain.ClaudeCodeID && g.PickTrouble(p) == "" {
+		out = false // the workers have a model of their own
 	}
 	switch {
 	case out:
 		return "No AI model answers, so the hunts wait. Settings, AI Providers says why."
-	case admin && isClaude(planner):
+	case admin && planner != "":
 		if id, off := g.claudePaused(planner); id != "" {
 			return "The worker model plans the hunts: " + off.reason + "."
 		}
@@ -124,14 +135,11 @@ func (g *Gateway) Test(ctx context.Context, id string) (model string, err error)
 
 // Retry asks the provider again with the next call: a person has seen it work.
 func (g *Gateway) Retry(id string) {
-	worker := slices.ContainsFunc(workerChain(), func(s step) bool { return s.provider == id })
-	if !worker && id != brain.ClaudeCodeID {
-		return
-	}
 	g.Unpause(id)
-	if worker {
+	switch {
+	case slices.ContainsFunc(workerChain(), func(s step) bool { return s.provider == id }):
 		g.answered("", id, Workers)
-	} else {
+	case id == brain.ClaudeCodeID:
 		g.answered("", id)
 	}
 }
@@ -193,7 +201,8 @@ func (g *Gateway) tell(id, what, title, body string) {
 // repaired reports whether a person changed the key or tested the provider since a call
 // met its outage: the call can have taken minutes.
 func (g *Gateway) repaired(s stopped) bool {
-	p, _ := g.provider(s.id)
+	provider, _, _ := strings.Cut(s.id, "/")
+	p, _ := g.provider(provider)
 	_, still := g.pausedNow(s.id, p.Key())
 	return s.needsPerson() && !still
 }
@@ -202,7 +211,24 @@ func (g *Gateway) repaired(s stopped) bool {
 // when none does.
 func (g *Gateway) tellLost(lost []stopped, next string) {
 	for _, s := range lost {
-		if !s.needsPerson() || g.repaired(s) {
+		alone := strings.Contains(s.id, "/") // one model that somebody chose for an agent
+		if !s.needsPerson() && !(alone && s.kind == Down && s.until.Sub(g.now()) > pauseRefused/2) || g.repaired(s) {
+			continue
+		}
+		if alone {
+			body := s.String() + ". "
+			if next != "" {
+				body += "The automatic model answers in its place. "
+			}
+			switch s.kind {
+			case NoCredit:
+				body += "Add credit there, or choose another model on the page Agents."
+			case BadKey:
+				body += "Save a working key in Settings, AI Providers."
+			default:
+				body += "Check its name on the page Agents, or choose another one there."
+			}
+			g.tell(s.id, s.kind, "A model you chose for an AutoAi agent does not answer", body)
 			continue
 		}
 		body := s.String() + ". "

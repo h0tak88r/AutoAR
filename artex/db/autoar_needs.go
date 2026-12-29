@@ -12,7 +12,8 @@ import (
 // same. A question, a failed check and a request for a host say so by what they are. A
 // blocked fact is free text of an agent, so its rules are careful: it stays a note only when
 // it says that the target does not offer something and names nothing a person could give, or
-// when it needs nothing but the reservation of a host (OnlyLease). What is unclear is shown.
+// when it needs nothing but the reservation of a host (OnlyLease) or what the hunt gets by
+// itself (ownWay). What is unclear is shown.
 
 var (
 	// What the target does not offer, or only the target or its program can change.
@@ -112,6 +113,9 @@ func needsPerson(all []Blocker, hosts []HostAsk) []Blocker {
 		if b.Kind == BlockerFact {
 			// A question about it is shown: its check stands still until somebody answers.
 			if OnlyLease(b.need()) {
+				continue
+			}
+			if ownWay(b.Text, b.Needs) {
 				continue
 			}
 			b.Needs = WithoutLease(b.Needs)
@@ -432,8 +436,13 @@ var (
 	// to be open. What the check has already asks for nothing.
 	stepWith = regexp.MustCompile(`(?i)\bopen(?:s|ed)?\b|\b(?:with|using|as|needs?) (?:[\w-]+ ){0,3}?` +
 		`(?:accounts?|credentials?|passwords?|log[- ]?ins?|sessions?|cookies?|tokens?|keys?|cards?|plans?|subscriptions?|licen[cs]es?|invit\w+|roles?|admins?|tenants?|members?|devices?|apk|ipa|files?|documents?|certificates?)\b`)
-	goesOn  = regexp.MustCompile(`(?i)^(?:go(?:es)? on|continue|proceed|resume) with\b`)
-	stepHas = regexp.MustCompile(`(?i)\b(?:same|existing|current|own|my|its|saved|stored|recorded)\b`)
+	// The same said as something that is done then: "and mut.py executed", "and the DELETE test run".
+	ownStepDone = regexp.MustCompile(`(?i)(?:\b(?:scripts?|probes?|tests?|matrix|sequence|battery|replays?)|[\w-]\.(?:py|sh|js)) (?:(?:is|are|was|were|has|have|been|be|to|can|then) ){0,3}` +
+		`(?:(?:re-?)?(?:executed|run|sent|performed|played|tried|tested)|completed|finished|done)(?: (?:again|once|there))?[\s,;.]*$`)
+	// "a session must be created by an intent holding the lease": another check signs in.
+	checkSignsIn = regexp.MustCompile(`(?i)\b(?:sessions?|log[- ]?ins?|sign[- ]?ins?|cookies?)\b.*\bby (?:an?|another|any) (?:intent|check|worker) (?:that |which )?(?:holding|holds|has|with) the (?:\S+ ){0,3}?(?:leases?|reservations?)\b`)
+	goesOn       = regexp.MustCompile(`(?i)^(?:go(?:es)? on|continue|proceed|resume) with\b`)
+	stepHas      = regexp.MustCompile(`(?i)\b(?:same|existing|current|own|my|its|saved|stored|recorded)\b`)
 )
 
 // asksInStep reports whether what a check does itself needs something that it may not have.
@@ -458,8 +467,10 @@ func WithoutLease(need string) string {
 	var out []needPart
 	parts := needParts(need)
 	dropped, after := false, false // the part before is left out, and "then" came: what the check does itself, to the end of the line
+	signsIn := false               // another check does what the part before says
 	for i, p := range parts {
 		after = after && !p.first
+		other := signsIn && !p.first && strings.HasPrefix(strings.ToLower(p.text), "or ") // what would do as well
 		names := leaseNames.FindAllString(p.text, -1)
 		rest := leaseNames.ReplaceAllString(p.text, " ")
 		only := !strings.Contains(p.text, "@") && !hasLetter(leaseTalk.ReplaceAllString(rest, " "))
@@ -467,7 +478,11 @@ func WithoutLease(need string) string {
 		if dropped && !p.first && (p.lead == "so" || p.lead == "then" || p.lead == "to") {
 			after = true
 		}
+		said := compounds.ReplaceAllString(p.text, " ")
+		signsIn = checkSignsIn.MatchString(p.text) && !clicks.MatchString(said) && !ownersOnly.MatchString(said)
 		switch {
+		case signsIn || other:
+			only = true
 		case after:
 			only = !asksInStep(p.text) && (ownStep.MatchString(p.text) || !gives)
 		case only && leaseHolder.MatchString(rest):
@@ -476,6 +491,8 @@ func WithoutLease(need string) string {
 		case dropped && only && len(names) == 0: // "and continue"
 		case dropped && only && !hasLetter(rest):
 			only = goesOnWith(parts[i-1].text, names[0])
+		case dropped && ownStepDone.MatchString(p.text):
+			only = !gives && !strings.Contains(p.text, "@") && !asksInStep(rest)
 		default:
 			only = leaseOwn.MatchString(rest) && !gives && !strings.Contains(p.text, "@")
 		}
@@ -494,6 +511,29 @@ func WithoutLease(need string) string {
 		b.WriteString(p.text)
 	}
 	return strings.TrimRight(b.String(), " ,;")
+}
+
+// What a hunt waits for without a person: its own check of deletions, the end of a block or of
+// a limit on sign-ins, and a session of one of its accounts that has run out.
+var (
+	engineNeed = regexp.MustCompile(`(?i)\b(?:delet(?:e|ion)|overwrite)[- ]guard\b|\b(?:hunt|engine)(?:[- ]engine)? (?:must|has to|needs to|should|would have to) (?:recogni[sz]e|accept|allow|permit|know)\b`)
+	blockEnds  = regexp.MustCompile(`(?i)\bwaf\b[^.;]{0,100}\b(?:lift(?:s|ed)|clear(?:s|ed)?|ends|ended|gone|expire[ds]?)\b|\bunblocked by (?:the )?(?:[\w-]+ )?waf\b|\b(?:log[- ]?in|sign[- ]?in|per-ip)\s(?:rate )?(?:throttl\w*|limits?)\b`)
+	signsAgain = regexp.MustCompile(`(?i)\bsessions?\b.*\bre-?(?:auth\w*|log[- ]?in)\b`)
+	sessionFor = regexp.MustCompile(`(?i)^(?:an? )?(?:(?:valid|fresh|live|new|working) )?(?:[\w./-]+ ){0,4}sessions?\b`)
+	// What only a person has, or a further account. "(or operator grants)" is about a reservation,
+	// which no person can give.
+	personOnly = regexp.MustCompile(`(?i)\b(?:operator|person|human|someone|somebody|you|manual(?:ly)?|linked browser|captchas?|phones?|sms|2fa|mfa|totp|otp|codes?|purchas\w*|pay\w*|paid|cards?|plans?|subscri\w*|licen[cs]es?|apk|ipa|devices?|vpn|proxy|(?:white|allow)list\w*|approv\w*)\b|` +
+		`\b(?:second|third|another|additional|other|different|extra|new) (?:[\w-]+ ){0,2}(?:accounts?|users?|tenants?|members?|identit(?:y|ies)|mailbox(?:es)?|addresses)\b`)
+	leaseGrant = regexp.MustCompile(`(?i)\blease free \(or (?:an? |the )?operator grants?[^)]*\)`)
+)
+
+// ownWay reports whether the hunt gets what a blocked fact needs by itself, or nobody can give it.
+func ownWay(text, needs string) bool {
+	needs = strings.TrimSpace(leaseGrant.ReplaceAllString(needs, "lease free"))
+	if needs == "" || personOnly.MatchString(needs) {
+		return false
+	}
+	return engineNeed.MatchString(needs) || blockEnds.MatchString(needs) || signsAgain.MatchString(needs) || sessionFor.MatchString(needs) && blockEnds.MatchString(text)
 }
 
 // goesOnWith reports whether name is one more of the hosts or checks that a part ends with,

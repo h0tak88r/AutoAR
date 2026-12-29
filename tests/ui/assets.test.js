@@ -294,7 +294,7 @@ test('a slow answer does not replace a newer one', async () => {
 
 test('each tab has the actions of the page it replaced', async () => {
   const p = await page();
-  assert.deepEqual(p.menu(), ['Root pipeline', 'Run nuclei template', 'Import subdomains', 'Get subdomains from Chaos', 'Resolve missing CNAMEs', 'Copy all', 'Download', 'Assets of the hunts']);
+  assert.deepEqual(p.menu(), ['Root pipeline', 'Run nuclei template', 'Import subdomains', 'Get subdomains from Chaos', 'Resolve missing CNAMEs', 'Copy all', 'Download', 'AutoAi assets']);
   p.window.ImportPage = { chaos: () => p.went.push('chaos'), platform: () => p.went.push('platform') };
   for (const act of ['pipeline', 'nuclei', 'import', 'chaos', 'cnames']) await p.act(act);
   assert.deepEqual(p.went.splice(0), ['promptRootPipeline', 'openLaunchWizard nuclei', 'promptImportSubdomains', 'chaos', 'promptRetryCnames']);
@@ -309,14 +309,14 @@ test('each tab has the actions of the page it replaced', async () => {
   assert.deepEqual(p.toasts, ['success | Copied | 2 lines']);
   assert.equal(p.calls.filter((c) => c === '/api/assets/export?tab=subdomains&live=1 as Bearer x').length, 2);
   await p.tab('domains');
-  assert.deepEqual(p.menu(), ['Import from a platform', 'Copy all', 'Download', 'Assets of the hunts']);
+  assert.deepEqual(p.menu(), ['Import from a platform', 'Copy all', 'Download', 'AutoAi assets']);
   await p.act('platform');
   assert.deepEqual(p.went, ['platform']);
   const many = await page({ at: '/assets?tab=ports', total: 100001 });
-  assert.deepEqual(many.menu(), ['Download', 'Assets of the hunts'], 'a list this long is a file');
+  assert.deepEqual(many.menu(), ['Download', 'AutoAi assets'], 'a list this long is a file');
   assert.deepEqual((await page({ tenant: true })).menu().slice(0, 2), ['Root pipeline', 'Import subdomains'], 'the scan over everything is the operator\'s');
   const none = await page({ at: '/assets?tab=ips', total: 0 });
-  assert.deepEqual(none.menu(), ['Assets of the hunts']);
+  assert.deepEqual(none.menu(), ['AutoAi assets']);
   none.window.HuntEnginePage = { open: (at) => none.went.push(at) };
   await none.act('hunts');
   assert.deepEqual(none.went, ['/function/assets/']);

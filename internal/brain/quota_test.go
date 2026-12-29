@@ -100,6 +100,36 @@ func TestQuotaOfEachProvider(t *testing.T) {
 	}
 }
 
+// 100millionseek names the tokens of the day in the headers of every answer.
+func TestMillionSeekQuotaIsInTheHeaders(t *testing.T) {
+	midnight := time.Now().UTC().Truncate(24 * time.Hour).Add(24 * time.Hour).Unix()
+	for _, tc := range []struct{ limit, left, want string }{
+		{"1000000000", "620000000", fmt.Sprintf("Day 38%% 620M of 1000M tokens left @%d", midnight)},
+		{"200000000", "0", fmt.Sprintf("Day 100%% 0M of 200M tokens left @%d OUT", midnight)},
+		{"400000000", "-5", fmt.Sprintf("Day 100%% 0M of 400M tokens left @%d OUT", midnight)},
+		{"400000000", "400000000", fmt.Sprintf("Day 0%% 400M of 400M tokens left @%d", midnight)},
+		{"", "", ""},
+		{"0", "0", ""},
+		{"400000000", "", ""},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Quota-Limit", tc.limit)
+			w.Header().Set("X-Quota-Remaining", tc.left)
+			fmt.Fprint(w, `{"object":"list","data":[{"id":"deepseek-v4.1-flash-free"}]}`)
+		}))
+		p, _ := ProviderByID("100millionseek")
+		p.quotaURL = srv.URL
+		q, err := p.WithKey("quota-key-1").Quota(context.Background())
+		srv.Close()
+		switch {
+		case tc.want == "" && !errors.Is(err, ErrNoQuotaAPI):
+			t.Errorf("%+v: %v", tc, err)
+		case tc.want != "" && (err != nil || said(q) != tc.want):
+			t.Errorf("%+v: %v %v", tc, q, err)
+		}
+	}
+}
+
 func TestQuotaThatCannotBeRead(t *testing.T) {
 	for _, tc := range []struct{ id, body, want string }{
 		{"commandcode", "", "HTTP 403"},
@@ -123,7 +153,7 @@ func TestQuotaThatCannotBeRead(t *testing.T) {
 			t.Errorf("%s %s: %v, want %q and no key", tc.id, tc.body, err, tc.want)
 		}
 	}
-	for _, id := range []string{"opencode", "gemini"} {
+	for _, id := range []string{"opencode", "gemini", "vercel"} {
 		p, _ := ProviderByID(id)
 		if _, err := p.WithKey("k").Quota(context.Background()); !errors.Is(err, ErrNoQuotaAPI) {
 			t.Errorf("%s: %v", id, err)

@@ -186,7 +186,7 @@ func besideHuntReport(f *db.Finding, state string, proofs []db.HuntProof) error 
 			b.WriteString("\nRecorded requests: " + strings.Join(p.Traffic[:min(len(p.Traffic), huntProofRequests)], ", "))
 		}
 	}
-	if _, err := db.AddFindingComment(f.ID, "AutoAR Hunt", b.String()); err != nil {
+	if _, err := db.AddFindingComment(f.ID, "AutoAi", b.String()); err != nil {
 		return err
 	}
 	log.Printf("[hunt-engine] finding %d: %d later proofs are a comment", f.ID, len(proofs))

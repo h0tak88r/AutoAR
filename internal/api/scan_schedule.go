@@ -1,7 +1,7 @@
 package api
 
-// Scan schedules: any scan of the New scan window or of run_scan, and the
-// templates of CVEs, started at a set time, once or every day, week or month.
+// Scan schedules: any scan of the New scan window or of run_scan, the templates of
+// CVEs, and hunts, started at a set time, once or every day, week or month.
 //
 // A schedule stores the request itself. When it is due the request goes to the
 // same handler, in the name of the person who saved it, so a scheduled scan is
@@ -100,6 +100,13 @@ func runDueSchedules() {
 		return
 	}
 	for _, s := range due {
+		going := false
+		if s.Kind == scheduleKindHunt {
+			var wait bool
+			if wait, going = huntScheduleDue(s, now); wait {
+				continue
+			}
+		}
 		next, err := scheduleNext(s, now)
 		if err != nil {
 			next = 0
@@ -108,7 +115,7 @@ func runDueSchedules() {
 		if err != nil || !mine {
 			continue
 		}
-		if next != 0 && scheduleStillRunning(s) {
+		if next != 0 && (going || scheduleStillRunning(s)) {
 			_ = db.NoteScanSchedule(s.ID, "Left out "+scheduleClock(s, s.NextRunAt)+": the last run was still going")
 			continue
 		}
@@ -134,11 +141,15 @@ func scheduleStillRunning(s *db.ScanSchedule) bool {
 func runSchedule(s *db.ScanSchedule) (scans []string, note string, err error) {
 	scheduleRunMu.Lock()
 	defer scheduleRunMu.Unlock()
+	launch := launchSchedule
+	if s.Kind == scheduleKindHunt {
+		launch = launchHuntSchedule
+	}
 	if s.Kind == scheduleKindCVEs {
 		scans, note, err = runScheduledCVEs(s)
 	} else {
 		var id string
-		if id, note, err = launchSchedule(s); err == nil {
+		if id, note, err = launch(s); err == nil {
 			scans = []string{id}
 		}
 	}
@@ -151,7 +162,10 @@ func runSchedule(s *db.ScanSchedule) (scans []string, note string, err error) {
 		if s.Private {
 			kind = privateScheduleNotifKind
 		}
-		_ = db.CreateNotification(db.Notification{Kind: kind, Title: "Scheduled scan did not start: " + scheduleTitle(s), Body: note, Link: "/scans"})
+		_ = db.CreateNotification(db.Notification{Kind: kind, Title: "Scheduled " + scheduleWord(s) + " did not start: " + scheduleTitle(s), Body: note, Link: "/scans"})
+		if s.Kind == scheduleKindHunt {
+			scans = s.LastScans // the last hunt may still be running
+		}
 		_ = db.ScanScheduleRan(s.ID, at, scans, note, true)
 	case len(scans) == 0:
 		_ = db.NoteScanSchedule(s.ID, note)
@@ -399,6 +413,8 @@ func checkScheduleScan(s *db.ScanSchedule) error {
 		return err
 	case scheduleKindRoute:
 		return checkScheduleRoute(s)
+	case scheduleKindHunt:
+		return checkHuntSchedule(s)
 	}
 	return fmt.Errorf("unknown schedule kind %q", s.Kind)
 }
@@ -494,6 +510,9 @@ func checkScheduleTemplate(template string) error {
 
 // scheduleTarget says in a few words what a schedule scans.
 func scheduleTarget(s *db.ScanSchedule) string {
+	if s.Kind == scheduleKindHunt {
+		return huntScheduleTarget(s)
+	}
 	if s.Kind == scheduleKindCVEs {
 		b, err := readCVEBatch(s.Body)
 		if err != nil {

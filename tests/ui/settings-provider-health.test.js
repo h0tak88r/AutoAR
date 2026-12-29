@@ -54,5 +54,5 @@ test('the answer of a key vendor is shown as text', async () => {
   const ctx = { window, document, console, setTimeout, clearTimeout };
   for (const file of ['html-escape.js', 'settings.js']) vm.runInNewContext(fs.readFileSync(path.join(uiDir, file), 'utf8'), ctx);
   await window.SettingsPage.loadProviderHealth();
-  assert.ok(panel.innerHTML.includes('<li><strong>fofa&lt;b&gt;</strong> — live check: every key was rejected — 401: &lt;img src=x onerror=alert(1)&gt;</li>'), panel.innerHTML);
+  assert.ok(panel.innerHTML.includes('<li><strong>fofa&lt;b&gt;</strong> (live check: every key was rejected — 401: &lt;img src=x onerror=alert(1)&gt;)</li>'), panel.innerHTML);
 });

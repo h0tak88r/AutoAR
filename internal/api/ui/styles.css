@@ -4771,6 +4771,16 @@ button.fx-file-name:focus-visible { outline: 2px solid var(--accent-primary); ou
 .ta-dialog:not([open]) { display: none; }
 .ta-dialog::backdrop { background: rgba(2, 6, 23, 0.55); backdrop-filter: blur(3px); }
 .ta-dialog form { display: flex; flex-direction: column; min-height: 0; }
+.ta-hint, .ta-read p { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--text-secondary); }
+.ta-hint code { font-family: 'JetBrains Mono', monospace; color: var(--text-primary); }
+.ta-read { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 12.5px; }
+.ta-read:empty { display: none; }
+.ta-read ul { margin: 0; padding-inline-start: 18px; max-height: 120px; overflow-y: auto; color: var(--text-secondary); }
+.ta-found { max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.ta-found table { width: 100%; border-collapse: collapse; }
+.ta-found :is(th, td) { padding: 6px 10px; text-align: start; vertical-align: top; overflow-wrap: break-word; border-bottom: 1px solid var(--border); }
+.ta-found th { position: sticky; top: 0; background: var(--bg-card); font-size: 11.5px; font-weight: 600; color: var(--text-muted); }
+.ta-found tr:last-child td { border-bottom: 0; }
 @media (max-width: 700px) {
   #ta-search { flex: 1 1 160px; }
   .ta-tbl :is(.ta-c-role, .ta-c-program, .ta-c-added) { display: none; }

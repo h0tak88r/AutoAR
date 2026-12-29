@@ -75,7 +75,7 @@ func apiPostJSMonitorTarget(c *gin.Context) {
 	if !jsmonitor.IsDaemonRunning() {
 		jsmonitor.StartDaemon()
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "domain": domain, "message": "JS monitor target added — first sweep starting now"})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "domain": domain, "message": "JS monitor target added. The first check starts now."})
 }
 
 // GET /api/jsmonitor/targets — list enrolled domains with file counts.

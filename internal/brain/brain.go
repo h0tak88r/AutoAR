@@ -2,8 +2,8 @@
 //
 // One provider is active at a time, picked by AI_PROVIDER (Settings ▸ AI
 // Providers). The official DeepSeek API is the default; OpenCode Zen, OpenCode
-// Go, Command Code, OpenRouter, Z.ai and Gemini are opt-in alternatives. There
-// is no silent fallback: a request goes to the provider the operator chose,
+// Go, Command Code, Vercel, 100millionseek, OpenRouter, Z.ai and Gemini are
+// opt-in alternatives. There is no silent fallback: a request goes to the provider the operator chose,
 // and only when the operator lists fallback providers in AI_FALLBACK (empty by
 // default) is a failed request retried on those, in that order. Every failure
 // in the chain is reported, so a dead key is never hidden by a fallback. The
@@ -205,6 +205,31 @@ var providers = []Provider{
 		modelsURL:    "https://api.commandcode.ai/provider/v1/models",
 		quotaURL:     "https://api.commandcode.ai/alpha/billing/credits",
 		headers:      map[string]string{commandCodeSessionHeader: processSession},
+	},
+	{
+		// Vercel's AI Gateway. Its Token Pass is a monthly allowance that no API tells the
+		// rest of. A key made with "Restrict to Token Pass only" uses nothing else.
+		ID:           "vercel",
+		Name:         "Vercel",
+		KeyEnv:       "AI_GATEWAY_API_KEY",
+		ModelEnv:     "VERCEL_MODEL",
+		DefaultModel: "deepseek/deepseek-v4.1-flash",
+		KeyURL:       "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys&title=AI+Gateway+API+Keys",
+		endpoint:     "https://ai-gateway.vercel.sh/v1/chat/completions",
+		modelsURL:    "https://ai-gateway.vercel.sh/v1/models",
+	},
+	{
+		// It has one model. Its address is spelled with a single l. Every answer names the
+		// tokens left of the day in its headers, that of the model list too.
+		ID:           "100millionseek",
+		Name:         "100millionseek",
+		KeyEnv:       "MILLIONSEEK_API_KEY",
+		ModelEnv:     "MILLIONSEEK_MODEL",
+		DefaultModel: "deepseek-v4.1-flash-free",
+		KeyURL:       "https://100milionseek.top/dashboard",
+		endpoint:     "https://100milionseek.top/v1/chat/completions",
+		modelsURL:    "https://100milionseek.top/v1/models",
+		quotaURL:     "https://100milionseek.top/v1/models",
 	},
 	{
 		ID:           "openrouter",
@@ -922,6 +947,14 @@ type listedModel struct {
 	API     json.RawMessage `json:"api"`     // OpenCode: the APIs it answers on, by name
 	Go      json.RawMessage `json:"go"`      // OpenCode Go: whether it trains on what it gets
 	Pricing json.RawMessage `json:"pricing"` // OpenRouter
+
+	// How much it reads, whether it takes tools, and what it is, in each list's own words.
+	Length       json.RawMessage `json:"context_length"` // OpenRouter, Command Code
+	Window       json.RawMessage `json:"context_window"` // Vercel
+	Limit        json.RawMessage `json:"limit"`          // OpenCode
+	Parameters   json.RawMessage `json:"supported_parameters"`
+	Type         json.RawMessage `json:"type"`
+	Capabilities json.RawMessage `json:"capabilities"` // OpenCode
 }
 
 // models reads the provider's model list, in its order.
@@ -1056,8 +1089,8 @@ func (e statusErr) Is(target error) bool { return e.billing && target == errNotB
 // billingRefusalRE recognises "no credit / not in your plan" replies, whatever
 // status code carries them (Z.ai's 1113 comes as HTTP 429). Plain "quota" is
 // left out on purpose: per-minute rate quotas use it too. "No credits were charged"
-// ends the refusal of a flagged prompt.
-var billingRefusalRE = regexp.MustCompile(`(?i)insufficient[ _]?(balance|quota|credit|funds)|resource package|recharge|top[ -]?up|out of credits?|no credits?(?: (?:left|remaining|available|balance|on|in)\b|[.,;!"]|$)|billing|payment (?:required|method)|spending limit`)
+// ends the refusal of a flagged prompt. "Credits are used up" is Vercel's, with HTTP 403.
+var billingRefusalRE = regexp.MustCompile(`(?i)insufficient[ _]?(balance|quota|credit|funds)|resource package|recharge|top[ -]?up|out of credits?|credits are used up|no credits?(?: (?:left|remaining|available|balance|on|in)\b|[.,;!"]|$)|billing|payment (?:required|method)|spending limit`)
 
 func isBillingRefusal(detail string) bool { return billingRefusalRE.MatchString(detail) }
 

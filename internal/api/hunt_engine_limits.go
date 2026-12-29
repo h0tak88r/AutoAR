@@ -61,7 +61,7 @@ func huntSetLimits(ctx context.Context, cl *huntengine.Client) error {
 		if len(saved) == 0 { // an engine before this had only the server's own
 			return nil
 		}
-		return &huntengine.APIError{Status: ae.Status, Message: "it is older than AutoAR and does not know the hosts and limits saved in Settings, Hunts. Update it, or clear them there."}
+		return &huntengine.APIError{Status: ae.Status, Message: "it is older than AutoAR and does not know the hosts and limits saved in Settings, AutoAi. Update it, or clear them there."}
 	}
 	return err
 }

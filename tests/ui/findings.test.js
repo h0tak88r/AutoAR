@@ -516,7 +516,7 @@ test('search, severity, program, sorting, pages and page size reach the server a
   assert.equal(p.lists().at(-1).q, 'two words');
   await p.click('[data-fx-severity="high"]');
   await p.pick('#fx-program', 'ywh|acme shop');
-  assert.deepEqual(p.$$('#fx-finder option').map((e) => `${e.attrs.value}=${e.textContent}`), ['=Found by anyone', 'hunts=Hunts', 'hunt:7=acme web', 'hunt:8=Hunt 8', 'scans=Scans', 'reports=Reports', 'manual=Added by hand']);
+  assert.deepEqual(p.$$('#fx-finder option').map((e) => `${e.attrs.value}=${e.textContent}`), ['=Found by anyone', 'hunts=AutoAi', 'hunt:7=acme web', 'hunt:8=Hunt 8', 'scans=Scans', 'reports=Reports', 'manual=Added by hand']);
   await p.pick('#fx-finder', 'hunt:7');
   assert.equal(p.lists().at(-1).finder, 'hunt:7');
   const { q, severity, platform, program } = p.lists().at(-1);
@@ -692,7 +692,7 @@ test('old links, notifications, programs and coverage still lead here', async ()
   const hidden = await page({ at: '/findings/5', answers: { 'GET /api/findings/5': Object.assign(new Error('finding not found'), { status: 404 }) } });
   assert.equal(hidden.toasts.at(-1), 'error | Finding not opened | It does not exist any more, or only admins can see it.');
   // The address stays under the sign-in page, which leads back to it.
-  const out = await page({ at: '/findings/5', answers: { 'GET /api/findings/5': new Error('Session expired — sign in again') } });
+  const out = await page({ at: '/findings/5', answers: { 'GET /api/findings/5': new Error('Session expired. Sign in again.') } });
   assert.deepEqual([out.went, out.toasts], [[], []]);
   assert.deepEqual(gone.went, ['replace /findings']);
   const deleted = await page({ answers: { 'GET /api/findings/5': new Error('finding not found') } });
@@ -957,7 +957,7 @@ test('another file is downloaded with the sign-in, and a refusal is said', async
   assert.equal(p.blobs.size, 0);
   await p.click('.tk-icon-btn[data-fx-download="3"]');
   await p.click('.tk-icon-btn[data-fx-download="4"]');
-  assert.deepEqual(p.toasts, ['error | Not downloaded | HTTP 502', 'error | Not downloaded | Session expired — sign in again']);
+  assert.deepEqual(p.toasts, ['error | Not downloaded | HTTP 502', 'error | Not downloaded | Session expired. Sign in again.']);
   assert.ok(p.went.includes('sign in'));
   assert.equal(p.$$('.fx-busy').length, 0);
 });
@@ -1051,7 +1051,7 @@ test('a refused file is said in plain words; a full finding is not asked again f
   assert.equal(p.$$('#fx-uploads .fx-file').length, 0);
   await choose(local('g'));
   await p.uploads[4].answer(401);
-  assert.deepEqual([p.toasts.at(-1), p.went.at(-1)], ['error | g not added | Session expired — sign in again', 'sign in']);
+  assert.deepEqual([p.toasts.at(-1), p.went.at(-1)], ['error | g not added | Session expired. Sign in again.', 'sign in']);
 });
 
 test('a list of files read before a new one came does not hide it', async () => {
@@ -1138,7 +1138,8 @@ test('the menu of a finding: Discord, its scan or hunt, sharing and deleting', a
   const notes = 'Found by AutoAR Hunt (hunt 3)\nOpen in AutoAR Hunt: /hunts/function/findings/detail/?id=12\n\nText';
   const hunt = await page({ at: '/findings/5', items: [finding({ scan_id: 's1', notes })] });
   assert.equal(hunt.$$('#fx-panel .eg-menu-item')[2].textContent, 'Open in hunt');
-  assert.doesNotMatch(hunt.text('#fx-report'), /Open in AutoAR Hunt/);
+  assert.match(hunt.text('#fx-report'), /Found by AutoAi \(hunt 3\)/);
+  assert.doesNotMatch(hunt.text('#fx-report'), /AutoAR Hunt/);
   await hunt.click('[data-fx="hunt"]');
   assert.equal(hunt.went.at(-1), 'hunt /function/findings/detail/?id=12');
   const odd = await page({ at: '/findings/5', items: [finding({ notes: notes.replace('/hunts/function', '//evil.example/function') })] });

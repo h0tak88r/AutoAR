@@ -52,6 +52,21 @@ test("the mailbox is used only when its switch is on, and cannot be switched on 
   assert.doesNotMatch(on, /Off:/);
 });
 
+test("one of several researcher addresses is chosen for a hunt that signs up", () => {
+  const [first, second] = ["hunter-7@wearehackerone.com", "hunter-8@wearehackerone.com"];
+  const inbox = { mailboxes: ["tester@example.com"], address: first, addresses: [first, second], all_mail: false };
+  const loaded = { type: "inboxLoaded", inbox };
+  const on = { type: "signupsTicked", ticked: true };
+  const choice = { type: "signupAddressChosen", address: second };
+  const list = /<select[^>]*aria-label="Sign up with"/;
+  assert.doesNotMatch(show(ProgramInbox, loaded), list);
+  assert.doesNotMatch(show(ProgramInbox, { type: "inboxLoaded", inbox: { ...inbox, addresses: [first] } }, on), list);
+  const chosen = show(ProgramInbox, loaded, on, choice);
+  assert.match(chosen, list);
+  assert.match(chosen, /up to 5 test accounts with hunter-8@wearehackerone\.com/);
+  assert.match(chosen, /<option[^>]*selected=""[^>]*>hunter-8@/);
+});
+
 test("the form names the switch that keeps a hunt from signing up", () => {
   const without = (...missing) =>
     show(

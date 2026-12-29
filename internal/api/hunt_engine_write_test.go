@@ -34,7 +34,7 @@ func TestWriteProvenAtTheLowerLevelIsAnnounced(t *testing.T) {
 	if len(*sent) != 1 || !strings.Contains((*sent)[0], huntWriteReason) || strings.Contains((*sent)[0], "Confirmed by a hunt") {
 		t.Fatalf("told: %q", *sent)
 	}
-	if n, _, _ := db.ListNotifications(5); len(n) != 1 || !strings.HasPrefix(n[0].Title, "AutoAR Hunt proved a change") {
+	if n, _, _ := db.ListNotifications(5); len(n) != 1 || !strings.HasPrefix(n[0].Title, "AutoAi proved a change") {
 		t.Fatalf("the app says %+v", n)
 	}
 	f, err := db.GetFinding(id["a"])

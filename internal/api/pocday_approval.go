@@ -173,14 +173,14 @@ func pocdayApproveOne(cve, sha, edited, actor string) (queued bool, run *db.Pocd
 		return false, run, http.StatusConflict, cve + " is not waiting for approval (status " + run.Status + ")"
 	}
 	if f := cveFlagOf(cve); f != nil {
-		return false, run, http.StatusConflict, cve + " is flagged as " + db.CVEFlagLabel(f.Kind) + " — unflag it before approving"
+		return false, run, http.StatusConflict, cve + " is flagged as " + db.CVEFlagLabel(f.Kind) + "; remove the flag before you approve it"
 	}
 	if !strings.EqualFold(sha, run.PendingSHA) {
-		return false, run, http.StatusConflict, "the template changed since you opened it — reopen and review it again"
+		return false, run, http.StatusConflict, "the template changed since you opened it; open and review it again"
 	}
 	raw, err := os.ReadFile(run.TemplatePath)
 	if err != nil || templateSHA(string(raw)) != run.PendingSHA {
-		return false, run, http.StatusConflict, "the staged template no longer matches what you reviewed — re-run the CVE"
+		return false, run, http.StatusConflict, "the staged template no longer matches what you reviewed; run the CVE again"
 	}
 	if edited != "" {
 		if status, why := pocdayApplyEdit(run, string(raw), edited, actor); status != 0 {
@@ -196,7 +196,7 @@ func pocdayApproveRun(run *db.PocdayRun, actor string) (queued bool, _ *db.Pocda
 	// Pending from here on: a restart before the worker gets to it launches the
 	// approved file, and does not look for a template again.
 	run.ScanID, run.SweepScanID, run.SweepPending = "", "", true
-	run.Status, run.Note = pocdayQueued, "approved by "+actor+" — queued"
+	run.Status, run.Note = pocdayQueued, "approved by "+actor+", queued"
 	if err := db.SavePocdayRun(run); err != nil {
 		return false, run, http.StatusInternalServerError, err.Error()
 	}
@@ -232,9 +232,9 @@ func apiPocdayApprove(c *gin.Context) {
 
 func pocdayApprovedNote(queued bool) string {
 	if queued {
-		return "approved — it runs on all live targets"
+		return "approved; it runs on all live targets"
 	}
-	return "approved — it runs when the current pass for this CVE ends"
+	return "approved; it runs when the current pass for this CVE ends"
 }
 
 // pocdayApproveAllMax caps one Approve all (the waiting list shows at most 200).

@@ -94,7 +94,8 @@ func registerHuntSignupRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 			}
 			out["mailboxes"] = mailboxes
 			out["all_mail"] = huntReadsAllMail()
-			out["address"] = huntAliasFor(huntProgramIDOf(c.Query("platform"), c.Query("handle")).home())
+			home := huntProgramIDOf(c.Query("platform"), c.Query("handle")).home()
+			out["address"], out["addresses"] = huntAliasFor(home, ""), huntAliasesFor(home)
 		}
 		c.JSON(http.StatusOK, out)
 	})
@@ -259,7 +260,7 @@ func huntSignupAddress(c *gin.Context) {
 		refuseSignup(c, s, http.StatusConflict, gmailWords(err))
 		return
 	}
-	address := gmail.NewAlias(firstNonEmptyStr(huntAliasFor(p.id.home()), mailbox))
+	address := gmail.NewAlias(firstNonEmptyStr(huntAliasFor(p.id.home(), s.Address), mailbox))
 	n, err := db.AddHuntSignup(s.ID, address, host, time.Now())
 	if errors.Is(err, db.ErrHuntSignupsUsed) {
 		why := fmt.Sprintf(huntSignupsUsed, n.Limit)

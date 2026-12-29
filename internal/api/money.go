@@ -399,7 +399,7 @@ func moneySyncAllowed(accountName string, force bool) (bool, *MoneyAccount) {
 // moneyCachedSyncResponse is the 200 body returned instead of calling the
 // upstream API when the account is still inside the cooldown window.
 func moneyCachedSyncResponse(acct *MoneyAccount) gin.H {
-	msg := fmt.Sprintf("Synced within the last %d minutes — returning the cached balance (add ?force=true to refresh now)",
+	msg := fmt.Sprintf("Synced within the last %d minutes, so this is the saved balance",
 		int(moneySyncCooldown(acct.Name)/time.Minute))
 	return gin.H{
 		"ok":        true,
@@ -1847,7 +1847,7 @@ func moneyYWHBountyTx(accountKey string, share int, reportID, title, currency, d
 func moneyYWHRewardsTotal() (float64, int, error) {
 	ywhAccounts := accounts.For("ywh")
 	if len(ywhAccounts) == 0 {
-		return 0, 0, fmt.Errorf("no YesWeHack accounts configured — add one in Settings ▸ Platforms")
+		return 0, 0, fmt.Errorf("no YesWeHack account yet; add one in Settings ▸ Platforms")
 	}
 
 	totalEUR := 0.0
@@ -2285,7 +2285,7 @@ func apiMoneySyncThndr(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"ok":      true,
 			"skipped": true,
-			"message": "Thndr has no API — send holdings (ticker, shares, value, pnl_pct) and/or total_value to update it",
+			"message": "Thndr has no API; send holdings (ticker, shares, value, pnl_pct) and/or total_value to update it",
 		})
 		return
 	}
@@ -2947,7 +2947,7 @@ func moneyStatementUpload(c *gin.Context) (*multipart.FileHeader, error) {
 			return files[0], nil
 		}
 	}
-	return nil, fmt.Errorf(`no file uploaded — send the statement PDF as "file"`)
+	return nil, fmt.Errorf(`no file uploaded; send the statement PDF as "file"`)
 }
 
 // apiMoneyImportStatement imports a PDF bank statement (nsave format) into the
@@ -2992,7 +2992,7 @@ func apiMoneyImportStatement(c *gin.Context) {
 			"parsed":   0,
 			"imported": 0,
 			"skipped":  0,
-			"message":  "No transactions found — is it a text-based PDF with a DD/MM/YYYY date column?",
+			"message":  "No transactions found. AutoAR reads PDFs with text (not scans) and a DD/MM/YYYY date column.",
 		})
 		return
 	}

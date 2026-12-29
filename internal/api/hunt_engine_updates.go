@@ -214,7 +214,7 @@ func storeHuntSecret(l huntLeakedSecret, p *huntProgram) (*db.FoundSecret, error
 		return nil, err
 	}
 	in := db.FoundSecret{Kind: l.Kind, Name: firstNonEmptyStr(strings.TrimSpace(l.Kind), "credential"), Host: host, Location: l.Location, Login: l.Login,
-		Secret: l.Secret, Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(l.TaskID)}
+		Secret: l.Secret, Source: huntCoverageSource, Agent: "AutoAi", Session: huntCoverageSession(l.TaskID)}
 	if host != "" {
 		in.Platform, in.Program = huntCellProgram(host, p)
 	} else if p != nil {
@@ -236,7 +236,7 @@ func storeHuntSecret(l huntLeakedSecret, p *huntProgram) (*db.FoundSecret, error
 // the hunt's program, when AutoAR has its scope.
 func storeHuntAccount(a huntSavedAccount, p *huntProgram) error {
 	in := db.TargetTestAccount{Host: huntAccountPlace(a.Domain), Login: a.Username, Secret: a.Password, Note: a.Note, Role: huntAccountRole(a.Username + " " + a.Note),
-		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(a.TaskID)}
+		Source: huntCoverageSource, Agent: "AutoAi", Session: huntCoverageSession(a.TaskID)}
 	if u, err := url.Parse(in.Host); err == nil && (u.Scheme == "http" || u.Scheme == "https") && len(u.Path) > 1 {
 		in.LoginURL = bareURL(u)
 	}
@@ -295,9 +295,9 @@ func notifyHuntSecrets(found []*db.FoundSecret, hide *strings.Replacer) {
 	if len(found) == 0 {
 		return
 	}
-	n := db.Notification{Kind: leakedKeyNotifKind, Title: "AutoAR Hunt found a leaked secret", Link: huntPagePrefix}
+	n := db.Notification{Kind: leakedKeyNotifKind, Title: "AutoAi found a leaked secret", Link: huntPagePrefix}
 	if len(found) > 1 {
-		n.Title = fmt.Sprintf("AutoAR Hunt found %d leaked secrets", len(found))
+		n.Title = fmt.Sprintf("AutoAi found %d leaked secrets", len(found))
 	}
 	// The hunt that found them. Those of several hunts lead to the list of hunts.
 	if !slices.ContainsFunc(found, func(s *db.FoundSecret) bool { return s.Session != found[0].Session }) {
@@ -347,7 +347,7 @@ func recordHuntCell(cell db.HuntCoverage) error {
 func huntCoverageCell(u huntCoverageUpdate, p *huntProgram, hide *strings.Replacer) (db.HuntCoverage, bool) {
 	host, area := huntSurface(hide.Replace(u.Surface), u.Hosts, p)
 	cell := db.HuntCoverage{Host: host, Area: area, Class: huntClass(u.RiskArea),
-		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(u.TaskID)}
+		Source: huntCoverageSource, Agent: "AutoAi", Session: huntCoverageSession(u.TaskID)}
 	if cell.Host == "" || cell.Class == "" {
 		return cell, false
 	}
@@ -588,7 +588,7 @@ func huntFindingCoverage(f huntFinding, rec *db.Finding) {
 	taskID, _ := strconv.ParseInt(f.TaskID, 10, 64)
 	cell := db.HuntCoverage{Host: rec.Host, Area: huntCoverageArea(u.EscapedPath()), Class: huntClass(f.Class), Result: db.CoverageFinding,
 		Detail: clipRunes(rec.Title, 300), Platform: rec.Platform, Program: rec.Program,
-		Source: huntCoverageSource, Agent: "AutoAR Hunt", Session: huntCoverageSession(taskID)}
+		Source: huntCoverageSource, Agent: "AutoAi", Session: huntCoverageSession(taskID)}
 	if u.Host == "" {
 		cell.Area = ""
 	}

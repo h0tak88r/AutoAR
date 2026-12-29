@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +45,8 @@ const (
 	huntSetupKey = "hunt_engine_setup"
 )
 
-// The three model profiles AutoAR keeps in the engine.
+// The three model profiles AutoAR keeps in the engine, besides one for each agent that somebody
+// chose a model for (huntProfileAgent).
 const (
 	huntProfilePlanner    = "planner"
 	huntProfileBrainstorm = "brainstorm"
@@ -206,7 +209,8 @@ func setUpHuntEngine(ctx context.Context, cl *huntengine.Client, startOnly bool)
 		return err
 	}
 	notReady := step("models", huntSetProfiles(ctx, cl, &st, profiles.Profiles))
-	step("agents", huntBindAgents(ctx, cl, &st))
+	step("agents", huntBindAgents(ctx, cl, &st, profiles.Profiles))
+	step("models no agent uses", huntDropProfiles(ctx, cl, &st, profiles.Profiles))
 	step("settings", huntSetSettings(ctx, cl, &st))
 	// Last, because a hunt keeps the limits it starts with. One that was saved meanwhile is sent too.
 	for try := 0; try < 3; try++ {
@@ -269,11 +273,26 @@ func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 	cfg := cl.Config()
 	token := cfg.EngineToken()
 	models := huntModels()
-	want := []struct{ role, name, model string }{
+	type profile struct {
+		role, name, model string
+		contextK          int
+		chosen            bool // by a person, after anything they changed on the engine's pages
+	}
+	want := []profile{
 		// The worker first: the engine makes its first profile the default.
-		{huntProfileWorker, "AutoAR worker", models.Worker},
-		{huntProfilePlanner, "AutoAR planner", models.Planner},
-		{huntProfileBrainstorm, "AutoAR brainstorm", models.Brainstorm},
+		{huntProfileWorker, "AutoAR worker", models.Worker, huntContextK(models.Worker), false},
+		{huntProfilePlanner, "AutoAR planner", models.Planner, huntContextK(models.Planner), false},
+	}
+	picks := huntllm.Picks()
+	if p, chosen := picks[huntllm.Dreamer]; chosen { // it takes the profile of this name by itself
+		want = append(want, profile{huntProfileBrainstorm, "AutoAR brainstorm", p.ID(), huntPickContextK(p), true})
+	} else {
+		want = append(want, profile{huntProfileBrainstorm, "AutoAR brainstorm", models.Brainstorm, huntContextK(models.Brainstorm), false})
+	}
+	for _, agent := range slices.Sorted(maps.Keys(picks)) {
+		if p := picks[agent]; agent != huntllm.Dreamer && p.Provider != huntllm.OwnProfile {
+			want = append(want, profile{huntProfileAgent + agent, "AutoAR agent " + agent, p.ID(), huntPickContextK(p), true})
+		}
 	}
 	var defaultID int64
 	byID, byName := map[int64]map[string]any{}, map[string]map[string]any{}
@@ -286,8 +305,11 @@ func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 	changed := false
 	for _, w := range want {
 		set := huntSetProfile{Name: w.name, Format: "openai", BaseURL: cfg.Callback + huntengine.GatewayPath,
-			Model: w.model, ContextK: huntContextK(w.model), KeyHash: huntHash(token)}
+			Model: w.model, ContextK: w.contextK, KeyHash: huntHash(token)}
 		last, known := st.Profiles[w.role]
+		if known && w.chosen && byID[last.ID] == nil {
+			known = false // deleted on the engine's page, and then chosen again
+		}
 		if cur := byName[w.name]; !known && cur != nil {
 			// AutoAR forgot that it made this one, e.g. after a restored backup.
 			// Names are unique in the engine.
@@ -299,6 +321,9 @@ func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 		}
 		body := map[string]any{"name": set.Name, "format": set.Format, "base_url": set.BaseURL, "model": set.Model,
 			"context_window_k": set.ContextK, "streaming": true, "api_key": token}
+		if strings.HasPrefix(w.role, huntProfileAgent) {
+			body["pool_exclude"] = true // it answers for this agent only
+		}
 		if known {
 			cur := byID[last.ID]
 			if cur == nil {
@@ -313,7 +338,7 @@ func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 			next["id"] = last.ID // listed as text, taken as a number
 			dirty := false
 			swap := func(field string, old, new any) {
-				if fmt.Sprint(cur[field]) == fmt.Sprint(old) && fmt.Sprint(old) != fmt.Sprint(new) {
+				if now := fmt.Sprint(cur[field]); now != fmt.Sprint(new) && (w.chosen || now == fmt.Sprint(old)) {
 					next[field], dirty = new, true
 				}
 			}
@@ -323,7 +348,8 @@ func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 			// The token may only go to AutoAR's own address, and only replace
 			// AutoAR's own token.
 			oursKey := huntJSONStr(cur["api_key_hint"]) == last.KeyHint
-			if oursKey && huntJSONStr(next["base_url"]) == set.BaseURL && (dirty || last.KeyHash != set.KeyHash) {
+			dirty = dirty || w.chosen && !oursKey
+			if (oursKey || w.chosen) && huntJSONStr(next["base_url"]) == set.BaseURL && (dirty || last.KeyHash != set.KeyHash) {
 				next["api_key"], dirty = token, true
 			}
 			set.ID, set.KeyHint, set.Name, set.Format = last.ID, last.KeyHint, last.Name, last.Format
@@ -342,7 +368,7 @@ func huntSetProfiles(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 		if saved.ID > 0 {
 			set.ID = saved.ID
 		}
-		if known {
+		if known && !w.chosen {
 			// What an admin changed stays recorded at AutoAR's last value, so
 			// it keeps differing and is never touched again.
 			cur := byID[last.ID]
@@ -412,15 +438,28 @@ func huntAgents(ctx context.Context, cl *huntengine.Client) ([]huntEngineAgent, 
 	return out.Agents, err
 }
 
-func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupState) error {
+// have are the engine's profiles from before huntSetProfiles.
+func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupState, have []map[string]any) error {
 	agents, err := huntAgents(ctx, cl)
 	if err != nil {
 		return err
 	}
+	picks := huntllm.Picks()
 	for _, a := range agents {
 		role, want := huntProfileFor(a.Key), int64(0)
+		pick, picked := picks[a.Key]
+		chosen := picked
+		if chosen && pick.Provider == huntllm.OwnProfile {
+			want, _ = strconv.ParseInt(pick.Model, 10, 64)
+			// Without that profile the agent has the usual model.
+			chosen = slices.ContainsFunc(have, func(p map[string]any) bool { return huntJSONInt(p["id"]) == want })
+		} else if chosen {
+			want = st.Profiles[huntProfileAgent+a.Key].ID
+		}
 		var bind any // null takes a binding away
-		if role != "" {
+		if chosen {
+			bind = want
+		} else if want = 0; role != "" {
 			if want = st.Profiles[role].ID; want == 0 {
 				continue
 			}
@@ -433,7 +472,7 @@ func huntBindAgents(ctx context.Context, cl *huntengine.Client, st *huntSetupSta
 		last, known := st.Agents[a.Key]
 		switch {
 		case cur == want:
-		case known && cur != last, !known && cur != 0:
+		case !picked && (known && cur != last || !known && cur != 0):
 			continue // an admin's choice
 		default:
 			if err := cl.JSON(ctx, http.MethodPut, "/api/agents/"+url.PathEscape(a.Key)+"/config",
@@ -562,6 +601,6 @@ func huntIsOwnMCP(server map[string]any, cfg huntengine.Config) bool {
 func huntSetupFingerprint(cfg huntengine.Config) string {
 	m := huntModels()
 	limits, _ := huntSavedLimits()
-	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback, huntLinkBase(), fmt.Sprint(limits)}
+	parts := []string{m.Planner, m.Brainstorm, m.Worker, os.Getenv(huntllm.AgentModelsEnv), cfg.BaseURL.String(), cfg.Callback, huntLinkBase(), fmt.Sprint(limits)}
 	return huntHash(strings.Join(parts, "\x00"))
 }

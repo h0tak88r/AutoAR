@@ -3,6 +3,7 @@ package huntllm
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,22 +22,51 @@ import (
 
 type step struct{ provider, model string }
 
-// providers are asked in this order: Command Code's plan is paid for already, the
-// others bill every call.
+var vercel = step{"vercel", "deepseek/deepseek-v4.1-flash"}
+
+// providers are asked in this order: the plans of the first two are paid for already,
+// the others bill every call.
 var providers = []step{
 	{"commandcode", "deepseek/deepseek-v4.1-flash"},
+	vercel,
 	{"openrouter", "deepseek/deepseek-v4.1-flash-1214"},
 	{"opencode", "deepseek-v4.1-flash"},
 	{"deepseek", "deepseek-flash"},
 }
 
-// workerChain is tried in order. The OpenCode Go plan, once switched on, comes
-// first, and Command Code is the first of the others.
+// workerChain is tried in order: the plans that are switched on, then the others.
 func workerChain() []step {
-	if !UsesOpenCodeGo() {
-		return providers
+	var chain []step
+	if UsesOpenCodeGo() {
+		chain = append(chain, step{"opencode-go", "deepseek-v4.1-flash"})
 	}
-	return append([]step{{"opencode-go", "deepseek-v4.1-flash"}}, providers...)
+	if UsesMillionSeek() { // before Vercel: its tokens are gone at the end of the day
+		chain = append(chain, step{"100millionseek", "deepseek-v4.1-flash-free"})
+	}
+	if UsesVercel() {
+		chain = append(chain, vercel)
+	}
+	for _, s := range providers {
+		if !slices.Contains(chain, s) {
+			chain = append(chain, s)
+		}
+	}
+	return chain
+}
+
+// billedAs is the name of the model that the engine keeps with a call. It works out from
+// it what a hunt cost (artex/db/autoar_cost.go): Vercel has no peak hours, and Command
+// Code's MOAT is cheaper. A name that starts with "claude-" is a call on the Claude plan.
+func billedAs(p brain.Provider, model string) string {
+	switch {
+	case p.ID == vercel.provider:
+		return "vercel/" + model
+	case p.ID == "commandcode" && brain.UsesMOAT():
+		return "moat/" + model
+	case isClaude(model):
+		return p.ID + "/" + model
+	}
+	return model
 }
 
 // chainModel is the model of the chain, by the name the settings have for it.
@@ -101,21 +132,32 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 	var refused *callError
 	var lost []stopped
 	var retry time.Duration
-	for _, s := range workerChain() {
+	steps := workerChain()
+	if first := req.first; first != nil {
+		steps = append([]step{*first}, slices.DeleteFunc(steps, func(s step) bool { return s == *first })...)
+	}
+	for _, s := range steps {
 		p, ok := g.provider(s.provider)
 		if !ok {
 			continue
 		}
+		id, name := s.ownPause(), p.Name
+		if id != p.ID {
+			name = s.model + " on " + p.Name
+		}
 		if !p.Configured() {
-			reasons = append(reasons, p.Name+": no API key saved")
+			reasons = append(reasons, name+": no API key saved")
 			continue
 		}
 		var wait time.Duration
 		key := p.Key() // the one this call uses: another can be saved meanwhile
 		off, yes := g.pausedNow(p.ID, key)
+		if !yes {
+			off, yes = g.pausedNow(id, key)
+		}
 		if yes {
 			wait = off.until.Sub(g.now())
-			reasons = append(reasons, fmt.Sprintf("%s: skipped for %s after %s", p.Name, max(wait, time.Second).Round(time.Second), off.reason))
+			reasons = append(reasons, fmt.Sprintf("%s: skipped for %s after %s", name, max(wait, time.Second).Round(time.Second), off.reason))
 		} else {
 			tried = true
 			key, err = g.tryKeys(ctx, p, key, s.model, req, out)
@@ -132,17 +174,23 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 				continue
 			}
 			if !errors.As(err, &f) {
-				if err == nil {
+				switch {
+				case err != nil: // cancelled, or cut off halfway
+				case id != p.ID:
+					g.answered(key, id) // which tells nothing about the workers' model
+				default:
 					g.answered(key, p.ID, Workers)
-					g.tellLost(lost, p.Name)
 				}
-				return tried, err // answered, cancelled, or cut off halfway
+				if err == nil {
+					g.tellLost(lost, name)
+				}
+				return tried, err
 			}
-			off = g.setAside(p, key, f)
+			off = g.setAside(p, id, key, f)
 			wait = off.until.Sub(g.now())
-			reasons = append(reasons, p.Name+": "+f.reason)
+			reasons = append(reasons, name+": "+f.reason)
 		}
-		lost = append(lost, stopped{p.ID, p.Name, off})
+		lost = append(lost, stopped{id, name, off})
 		if retry == 0 || wait < retry {
 			retry = wait
 		}
@@ -170,11 +218,20 @@ const noModel = "No AI model is available right now. An admin sees why in Settin
 // tryKeys asks one provider, with key and then with its other keys for as long as it
 // refuses them. used is the last one.
 func (g *Gateway) tryKeys(ctx context.Context, p brain.Provider, key, model string, req *request, out *output) (used string, err error) {
-	for others := len(p.Keys()) - 1; ; others-- {
+	keys, first := p.Keys(), key
+	own := step{p.ID, model}.ownPause() != p.ID
+	for others := len(keys) - 1; ; others-- {
 		err = g.try(ctx, p.WithKey(key), model, req, out)
 		var f *failure
 		if !errors.As(err, &f) || !f.ofKey() {
 			return key, err
+		}
+		if own && f.kind != BadKey { // the key may still answer for the other agents' models
+			if others <= 0 {
+				return first, err
+			}
+			key = keys[(slices.Index(keys, key)+1)%len(keys)]
+			continue
 		}
 		next := p.Refused(key, g.rest(f))
 		if next == "" || others <= 0 {
@@ -188,22 +245,22 @@ func (g *Gateway) rest(f *failure) brain.Rest {
 	return brain.Rest{Kind: f.kind, Reason: f.reason, Until: g.now().Add(f.pause)}
 }
 
-// setAside pauses a provider that failed with key. When all its keys rest, the pause
-// ends with the first of these rests.
-func (g *Gateway) setAside(p brain.Provider, key string, f *failure) pause {
+// setAside pauses id, a provider that failed with key or one model of it. When all its keys
+// rest, the pause ends with the first of these rests.
+func (g *Gateway) setAside(p brain.Provider, id, key string, f *failure) pause {
 	if first := p.Key(); f.ofKey() && first != key {
 		if r, ok := p.Resting(first); ok {
 			key, f = first, &failure{r.Reason, r.Until.Sub(g.now()), r.Kind}
 		}
 	}
-	return g.pauseFor(p.ID, key, f)
+	return g.pauseFor(id, key, f)
 }
 
 // try sends the request to one provider. It returns nil when the answer was
 // sent, a *failure when the next provider should be tried, a *callError when
 // the call is over.
 func (g *Gateway) try(ctx context.Context, p brain.Provider, model string, req *request, out *output) error {
-	drop := g.fieldsRejectedBy(p.ID)
+	drop := g.fieldsRejectedBy(p.ID + "/" + model)
 	for {
 		field, err := g.send(ctx, p, model, req, out, drop)
 		if field == "" {
@@ -268,7 +325,7 @@ func (g *Gateway) send(ctx context.Context, p brain.Provider, model string, req 
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		if field := g.rejectedField(p.ID, resp.StatusCode, raw, req, drop); field != "" {
+		if field := g.rejectedField(p.ID+"/"+model, resp.StatusCode, raw, req, drop); field != "" {
 			return field, nil
 		}
 		return "", statusFailure(p, resp.StatusCode, raw, resp.Header)
@@ -296,7 +353,7 @@ func (g *Gateway) send(ctx context.Context, p brain.Provider, model string, req 
 	case c.choices == 0:
 		return "", passing("empty reply")
 	}
-	reply, err := c.withModel(model)
+	reply, err := c.withModel(billedAs(p, model))
 	if err != nil {
 		return "", passing("unreadable reply")
 	}
@@ -331,8 +388,10 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 		if !errors.As(err, &f) {
 			return err
 		}
-		if key := p.Key(); !f.ofKey() || p.WithKey("").Refused(key, g.rest(f)) == "" {
-			g.setAside(p.WithKey(""), key, f)
+		id := step{p.ID, model}.ownPause()
+		own := id != p.ID && f.kind != BadKey
+		if key := p.Key(); own || !f.ofKey() || p.WithKey("").Refused(key, g.rest(f)) == "" {
+			g.setAside(p.WithKey(""), id, key, f)
 		}
 		return &callError{status: http.StatusBadGateway, msg: "the model's answer broke off", detail: p.Name + " failed during its answer: " + f.reason}
 	}
@@ -386,7 +445,7 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 				return broken(passing(brokenOff))
 			}
 			finished = finished || c.finished
-			chunk, cerr := c.withModel(model)
+			chunk, cerr := c.withModel(billedAs(p, model))
 			if cerr != nil {
 				return broken(passing("unreadable reply"))
 			}
@@ -535,7 +594,7 @@ func statusFailure(p brain.Provider, status int, raw []byte, h http.Header) erro
 		status = http.StatusNotFound // OpenCode Zen answers 401 for a model it does not have
 	}
 	err, billing := p.ReplyError(status, raw)
-	why, wait := err.Error(), retryAfter(h)
+	why, wait := err.Error(), cmp.Or(retryAfter(h), retryAfterIn(raw))
 	// A provider that says when to come back is not out of credit, unless it says so.
 	empty := billing && (wait == 0 || status != http.StatusPaymentRequired && emptyRE.Match(raw))
 	if billing && !empty {
@@ -570,11 +629,28 @@ func retryAfter(h http.Header) time.Duration {
 	v := h.Get("Retry-After")
 	d := time.Duration(0)
 	if s, err := strconv.ParseFloat(v, 64); err == nil {
-		d = time.Duration(min(s, maxPause.Seconds()) * float64(time.Second))
+		d = seconds(s)
 	} else if at, err := http.ParseTime(v); err == nil {
 		d = time.Until(at)
 	}
 	return min(max(d, 0), maxPause)
+}
+
+var retryAfterRE = regexp.MustCompile(`"retry_after_s"\s*:\s*([0-9.]+)`)
+
+// retryAfterIn reads the seconds from 100millionseek's error object, which has them for
+// its limit of calls a minute.
+func retryAfterIn(raw []byte) time.Duration {
+	if m := retryAfterRE.FindSubmatch(raw); m != nil {
+		if s, err := strconv.ParseFloat(string(m[1]), 64); err == nil {
+			return seconds(s)
+		}
+	}
+	return 0
+}
+
+func seconds(s float64) time.Duration {
+	return time.Duration(min(max(s, 0), maxPause.Seconds()) * float64(time.Second))
 }
 
 // optionalFields can be left out of a request without changing its meaning.
@@ -598,7 +674,7 @@ const reasoningField = "reasoning_content"
 
 // rejectedField names the field a 400 or 422 complains about, if the request can
 // be sent without it (reasoningField: with it). The gateway remembers it for the
-// provider's next calls, except for the output cap: that one depends on the value.
+// next calls of this model, except for the output cap: that one depends on the value.
 func (g *Gateway) rejectedField(id string, status int, raw []byte, req *request, drop stringSet) string {
 	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
 		return ""

@@ -131,7 +131,7 @@
     const sums = {};
     for (const g of groups) {
       const agent = /^hunt-(.+)/.exec(g.key);
-      const name = FEATURE_LABEL[g.key] || (agent ? `Hunt: ${agent[1]}` : 'Other');
+      const name = FEATURE_LABEL[g.key] || (agent ? `AutoAi: ${agent[1]}` : 'Other');
       sums[name] = sums[name] || {};
       for (const k of ['calls', 'errors', 'prompt_tokens', 'cache_hit_tokens', 'completion_tokens', 'cost_usd']) sums[name][k] = num(sums[name][k]) + num(g[k]);
     }

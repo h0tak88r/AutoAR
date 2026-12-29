@@ -429,7 +429,7 @@ func apiGmailConnect(c *gin.Context) {
 		return
 	}
 	if _, err := huntengine.Load(); err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "This AutoAR has no hunt engine, so there is nothing that signs up."})
+		c.JSON(http.StatusConflict, gin.H{"error": "The hunt engine is not set up, so no hunt can sign up anywhere."})
 		return
 	}
 	if !gmailRedirectOK(in.Redirect) {
@@ -508,7 +508,7 @@ func apiGmailFinish(c *gin.Context) {
 	}
 	s := gmailSignInOf(c, in.State)
 	if s == nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "This sign-in at Google was not begun here, or too long ago. Connect again."})
+		c.JSON(http.StatusConflict, gin.H{"error": "This Google sign-in was not started here, or it took too long. Connect again."})
 		return
 	}
 	if in.Error != "" {

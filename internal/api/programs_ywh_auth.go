@@ -96,7 +96,7 @@ func ywhLogin(email, password, totpSecret string) (string, error) {
 	case err != nil:
 		return "", fmt.Errorf("YWH login: %w", err)
 	case status != http.StatusOK:
-		return "", fmt.Errorf("YWH login failed (%d) — check email/password", status)
+		return "", fmt.Errorf("YWH login failed (%d); check email/password", status)
 	case in.Token != "":
 		return in.Token, nil // account has no 2FA
 	case in.TOTPToken == "":

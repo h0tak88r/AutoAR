@@ -93,6 +93,11 @@ func newSlot(t *testing.T, record bool) (*slot, *world) {
 			_, _ = io.WriteString(rw, `{"id":5}`)
 			return
 		}
+		if r.Method == "GET" && r.URL.Path == "/notes/6" {
+			rw.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(rw, `{"id":6,"owner":{"email":"victim@example.com"}}`)
+			return
+		}
 		if r.URL.Path == "/big" {
 			_, _ = rw.Write(make([]byte, traffic.MaxPagePart+1<<20))
 			return
@@ -496,7 +501,7 @@ func TestOwnerGetsOneSlot(t *testing.T) {
 }
 
 // A retest works with the records of the hunt that found the bug: it may delete what
-// that hunt made, and its own requests count as the hunt's. Any other chat has none.
+// that hunt made but nothing of a stranger the hunt saw. Any other chat deletes nothing.
 func TestRetestDeletesWhatItsHuntMade(t *testing.T) {
 	hunt, w := newSlot(t, true)
 	hunt.g.hooks.Hunt = func(o Owner) int64 {
@@ -523,13 +528,16 @@ func TestRetestDeletesWhatItsHuntMade(t *testing.T) {
 	if got := send(other, "DELETE", "/notes/5"); !strings.Contains(got, "REFUSED by the hunt engine") {
 		t.Errorf("another chat deleted it: %q", got)
 	}
+	if got := send(hunt, "GET", "/notes/6"); !strings.Contains(got, "victim@example.com") {
+		t.Fatalf("a stranger's note: %q", got)
+	}
 	if got := send(retest, "DELETE", "/notes/6"); !strings.Contains(got, "REFUSED by the hunt engine") {
-		t.Errorf("the retest deleted what the hunt did not make: %q", got)
+		t.Errorf("the retest deleted a stranger's note: %q", got)
 	}
 	if got := send(retest, "DELETE", "/notes/5"); !strings.Contains(got, "hello from the target") {
 		t.Errorf("the retest may not delete what its hunt made: %q", got)
 	}
-	if got := w.requests(); len(got) != 2 {
+	if got := w.requests(); len(got) != 3 {
 		t.Errorf("the target saw %q", got)
 	}
 }

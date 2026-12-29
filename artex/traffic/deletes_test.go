@@ -99,7 +99,7 @@ func huntClient(t *testing.T, tr *Traffic, proxyURL, task string, at func(to str
 	return c
 }
 
-func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
+func TestHuntDeletesNothingOfAStranger(t *testing.T) {
 	app := &deletingApp{}
 	srv := httptest.NewServer(app)
 	defer srv.Close()
@@ -124,7 +124,7 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 			return strings.TrimPrefix(srv.URL, "http://")
 		})
 	}
-	hunt, other, chat := client("7"), client("8"), client("")
+	hunt, chat := client("7"), client("")
 	send := func(c *http.Client, method, path, body string, header ...string) (int, string) {
 		t.Helper()
 		req, err := http.NewRequest(method, "http://app.example"+path, strings.NewReader(body))
@@ -151,14 +151,14 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 
-	// Nothing made yet: refused, and the target does not see it.
-	if status, text := send(hunt, "DELETE", "/api/v2/orgs/acme/invitations/5", ""); status != 403 || !strings.Contains(text, `"5" is nothing that this hunt created`) {
-		t.Fatalf("a DELETE of a stranger's object: %d %s", status, text)
+	// The hunt's own account: refused, and the target does not see it.
+	if status, text := send(hunt, "DELETE", "/api/users/me", ""); status != 403 || !strings.Contains(text, "it would delete the account it is sent with") {
+		t.Fatalf("a DELETE of the own account: %d %s", status, text)
 	}
 	if len(app.reached) != 0 {
 		t.Fatalf("the target saw %q", app.reached)
 	}
-	if len(refused) != 1 || !strings.HasPrefix(refused[0], "7: DELETE /api/v2/orgs/acme/invitations/5: ") {
+	if len(refused) != 1 || !strings.HasPrefix(refused[0], "7: DELETE /api/users/me: ") {
 		t.Fatalf("the engine was told %q", refused)
 	}
 
@@ -226,46 +226,48 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"PATCH", "/api/orders/46", `{"note":""}`, true, nil}, // nobody knows whose it is
 		{"POST", "/api/projects/13/comments", `{"text":"x"}`, true, nil},
 
+		// Nobody knows whose these are.
+		{"DELETE", "/api/users/1", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations/6", "", true, nil},
+		{"DELETE", "/api/v2/orgs/other/invitations/5", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/members/5", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/members/2", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations/5/../6", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations/5%2f..%2f6", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations/5?id=6", "", true, nil},
+		{"DELETE", "/api/v2/orgs/acme/invitations", `{"ids":[5,6]}`, true, nil},
+		{"DELETE", "/api/files/" + file + "/comments/3", "", true, nil},
+		{"DELETE", "/api/items/77", "", true, nil},
+		{"DELETE", "/api/items/31", "", true, nil},
+		{"DELETE", "/api/orders/900", "", true, nil},
+		{"DELETE", "/api/orders/43", "", true, nil}, // a company's
+		{"DELETE", "/api/orders/46", "", true, nil},
+		{"DELETE", "/api/notes/52", "", true, nil},
+		{"DELETE", "/api/projects/12", "", true, nil},
+		{"DELETE", "/api/countries/49", "", true, nil},
+		{"DELETE", "/api/items/9", big, true, nil},
+		{"POST", "/api/items/9/delete", "", true, nil},
+		{"POST", "/api/items/9", "", true, []string{"X-HTTP-Method-Override", "delete"}},
+		{"GET", "/api/items/9?_method=DELETE", "", true, nil},
+		{"POST", "/api/items/9", "_method=DELETE", true, nil},
+		{"POST", "/api/items/9", `{"_method":"delete"}`, true, nil},
+		{"POST", "/api/users.delete", `{"user":"U1"}`, true, nil},
+		{"POST", "/api/deleteItem", `{"id":9}`, true, nil},
+		{"GET", "/", "", true, []string{"X-Original-URL", "/admin/delete?username=victim"}},
+		{"GET", "/admin/delete?username=victim", "", true, nil},
+		{"POST", "/api/$batch", `{"requests":[{"method":"GET","url":"/a"},{"method":"DELETE","url":"/api/items/9"}]}`, true, nil},
+		{"POST", "/api/cache/purge", "", true, nil},
+		{"POST", "/graphql", `{"query":"mutation{deleteTag(id:\"9\"){ok}}"}`, true, nil},
+		{"POST", "/graphql", `{"query":"mutation M($id:ID!){tagDelete(id:$id){ok}}","variables":{"id":"9"}}`, true, nil},
+
 		{"PATCH", "/api/projects/13", `{"name":""}`, false, nil},
 		{"PUT", "/api/orders/42", `{}`, false, nil},
-		{"DELETE", "/api/v2/orgs/acme/invitations/6", "", false, nil},
-		{"DELETE", "/api/v2/orgs/other/invitations/5", "", false, nil},
-		{"DELETE", "/api/v2/orgs/acme/members/5", "", false, nil},
-		{"DELETE", "/api/v2/orgs/acme/members/2", "", false, nil},
-		{"DELETE", "/api/v2/orgs/acme/invitations", "", false, nil},
-		{"DELETE", "/api/v2/orgs/acme/invitations/5/../6", "", false, nil},
-		{"DELETE", "/api/v2/orgs/acme/invitations/5%2f..%2f6", "", false, nil},
-		{"DELETE", "/api/v2/orgs/acme/invitations/5?id=6", "", false, nil},
-		{"DELETE", "/api/v2/orgs/acme/invitations", `{"ids":[5,6]}`, false, nil},
-		{"DELETE", "/api/files/" + file + "/comments/3", "", false, nil},
-		{"DELETE", "/api/items/77", "", false, nil},
-		{"DELETE", "/api/items/31", "", false, nil},
-		{"DELETE", "/api/orders/900", "", false, nil},
 		{"DELETE", "/api/orders/42", "", false, nil},
-		{"DELETE", "/api/orders/43", "", false, nil}, // a company's
 		{"DELETE", "/api/orders/44", "", false, nil}, // somebody else's
-		{"DELETE", "/api/orders/46", "", false, nil},
-		{"DELETE", "/api/notes/52", "", false, nil},
-		{"DELETE", "/api/projects/12", "", false, nil},
-		{"DELETE", "/api/countries/49", "", false, nil},
-		{"DELETE", "/api/users/1", "", false, nil},
 		{"DELETE", "/api/users/2", "", false, nil},
 		{"DELETE", "/api/users/me", "", false, nil},
-		{"DELETE", "/api/items/9", big, false, nil},
-		{"POST", "/api/items/9/delete", "", false, nil},
-		{"POST", "/api/items/9", "", false, []string{"X-HTTP-Method-Override", "delete"}},
-		{"GET", "/api/items/9?_method=DELETE", "", false, nil},
-		{"POST", "/api/items/9", "_method=DELETE", false, nil},
-		{"POST", "/api/items/9", `{"_method":"delete"}`, false, nil},
-		{"POST", "/api/users.delete", `{"user":"U1"}`, false, nil},
-		{"POST", "/api/deleteItem", `{"id":9}`, false, nil},
 		{"POST", "/admin/users", `action=delete&id=2`, false, nil},
-		{"GET", "/", "", false, []string{"X-Original-URL", "/admin/delete?username=victim"}},
-		{"GET", "/admin/delete?username=victim", "", false, nil},
-		{"POST", "/api/$batch", `{"requests":[{"method":"GET","url":"/a"},{"method":"DELETE","url":"/api/items/9"}]}`, false, nil},
-		{"POST", "/api/cache/purge", "", false, nil},
-		{"POST", "/graphql", `{"query":"mutation{deleteTag(id:\"9\"){ok}}"}`, false, nil},
-		{"POST", "/graphql", `{"query":"mutation M($id:ID!){tagDelete(id:$id){ok}}","variables":{"id":"9"}}`, false, nil},
 	} {
 		if c.pass {
 			makeAgain()
@@ -284,22 +286,20 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 	}
 	// Inside TLS as well.
 	makeAgain()
-	for id, want := range map[string]int{"66": http.StatusOK, "67": http.StatusForbidden} {
-		req, _ := http.NewRequest("DELETE", "https://app.example/notes/"+id, nil)
+	for path, want := range map[string]int{"/notes/66": http.StatusOK, "/api/orders/42": http.StatusForbidden} {
+		req, _ := http.NewRequest("DELETE", "https://app.example"+path, nil)
 		resp, err := hunt.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != want {
-			t.Errorf("DELETE /notes/%s over TLS: %d, want %d", id, resp.StatusCode, want)
+			t.Errorf("DELETE %s over TLS: %d, want %d", path, resp.StatusCode, want)
 		}
 	}
-	// What one hunt made is nothing to another one, and a chat deletes nothing.
-	for name, c := range map[string]*http.Client{"another hunt": other, "a chat": chat} {
-		if status, _ := send(c, "DELETE", "/notes/66", ""); status != http.StatusForbidden {
-			t.Errorf("%s: %d", name, status)
-		}
+	// A chat deletes nothing.
+	if status, _ := send(chat, "DELETE", "/notes/66", ""); status != http.StatusForbidden {
+		t.Errorf("a chat: %d", status)
 	}
 	// A tool of the engine that sends past the proxy asks for the same.
 	makeAgain()
@@ -310,11 +310,11 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 	override := http.Header{"X-Http-Method-Override": {"DELETE"}}
 	for name, ok := range map[string]bool{
 		"its own note":            check("7", "DELETE", "/notes/66", "", nil),
-		"a read":                  check("7", "GET", "/notes/67", "", nil),
-		"a stranger's note":       !check("7", "delete", "/notes/67", "", nil),
-		"another hunt's note":     !check("8", "DELETE", "/notes/66", "", nil),
-		"a delete under a header": !check("7", "POST", "/notes/67", "", override),
-		"a delete in the body":    !check("7", "POST", "/notes/67", "_method=DELETE", http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}),
+		"a note nobody knows":     check("7", "DELETE", "/notes/67", "", nil),
+		"a read":                  check("7", "GET", "/api/orders/42", "", nil),
+		"a stranger's order":      !check("7", "delete", "/api/orders/42", "", nil),
+		"a delete under a header": !check("7", "POST", "/api/orders/42", "", override),
+		"a delete in the body":    !check("7", "POST", "/api/orders/42", "_method=DELETE", http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}),
 	} {
 		if !ok {
 			t.Errorf("a raw request, %s: wrong answer", name)
@@ -322,7 +322,7 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 	}
 	// So does WebFetch, whose requests carry the name of their hunt.
 	fetch := proxyClient(t, tr, egress.OwnerProxyURL(proxyURL, "7", 0))
-	for path, want := range map[string]int{"/api/projects": http.StatusOK, "/admin/delete?username=victim": http.StatusForbidden, "/notes/67/delete": http.StatusForbidden} {
+	for path, want := range map[string]int{"/api/projects": http.StatusOK, "/account/delete": http.StatusForbidden, "/notes/67/delete": http.StatusOK} {
 		resp, err := fetch.Get(srv.URL + path)
 		if err != nil {
 			t.Fatal(err)

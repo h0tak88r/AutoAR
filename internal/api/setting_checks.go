@@ -142,6 +142,11 @@ func huntModel(v string) (string, error) {
 	return v, nil
 }
 
+func huntAgentPicks(v string) (string, error) {
+	picks, err := huntllm.ParsePicks(v)
+	return huntllm.FormatPicks(picks), err
+}
+
 func planMaxCalls(v string) (string, error) {
 	n, ok := huntllm.ParsePlanMaxCalls(v)
 	if !ok {

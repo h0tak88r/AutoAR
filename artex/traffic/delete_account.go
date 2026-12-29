@@ -55,6 +55,23 @@ func newAccounts(logins, notes []string) accounts {
 	return a
 }
 
+// save adds the accounts that the hunt's agents saved. One with a mailbox of the operator's is
+// no stranger, and as long as no answer shows its id, an id that nobody knows may be its.
+func (a accounts) save(logins []string) {
+	for _, l := range logins {
+		l = plainLogin(l)
+		if _, ok := a.logins[l]; !ok && strings.Contains(l, "@") {
+			if w := a.login(l); w == own || w == unknown {
+				a.logins[l] = w
+			}
+		}
+	}
+}
+
+// ownBoxRe finds a mailbox where whatever stands behind a + is the same person's: the
+// addresses that the platforms give each researcher, and Gmail.
+var ownBoxRe = regexp.MustCompile(`@(?:wearehackerone\.com|bugcrowdninja\.com|intigriti\.me|gmail\.com|googlemail\.com)$`)
+
 func plainLogin(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 // mailbox splits tester+hunt@example.com into tester@example.com and hunt.
@@ -78,7 +95,7 @@ func (a accounts) login(s string) owner {
 	}
 	box, tag := mailbox(s)
 	switch {
-	case tag != "" && a.logins[box] == own:
+	case tag != "" && a.logins[box] == own, a.boxes[box] && ownBoxRe.MatchString(box):
 		return own
 	case !strings.Contains(s, "@"), a.boxes[box]:
 		return unknown
@@ -99,6 +116,16 @@ func (a accounts) loginOf(m map[string]any) (name string, w owner) {
 		}
 	}
 	return "", w
+}
+
+// kin reports an account with a mailbox of a test account and another +tag, which may be a
+// further one of the hunt's.
+func (a accounts) kin(m map[string]any) bool {
+	return slices.ContainsFunc([]string{"email", "login", "username"}, func(k string) bool {
+		s := plainLogin(scalarString(m[k]))
+		box, _ := mailbox(s)
+		return strings.Contains(s, "@") && a.boxes[box]
+	})
 }
 
 // id says whose an account id is. A number in the own profile is a user's when
@@ -214,6 +241,43 @@ func (a accounts) whose(kind string, m map[string]any) owner {
 	return a.id(kind, primaryID(m, kind))
 }
 
+// stranger is an account that is none of the hunt's: "user", and its address or its id.
+type stranger struct{ kind, name string }
+
+// strangerIn names the stranger that whose found in m.
+func (a accounts) strangerIn(kind string, m map[string]any) stranger {
+	name := func(kind string, v any) string {
+		c, _ := v.(map[string]any)
+		if c == nil {
+			return scalarString(v)
+		}
+		if l, _ := a.loginOf(c); l != "" {
+			return l
+		}
+		for _, k := range []string{"id", "_id", "uuid", "guid", "username", "login"} {
+			if s := scalarString(c[k]); s != "" && a.id(kind, s) == other {
+				return s
+			}
+		}
+		return primaryID(c, kind)
+	}
+	for k, v := range m {
+		if kind, ok := ownerKey(k); ok && a.of(kind, v) == other {
+			return stranger{kind, name(kind, v)}
+		}
+	}
+	return stranger{kind, name(kind, m)}
+}
+
+// stands reports that s, whom an earlier reading found, is still a stranger by what is known now.
+func (a accounts) stands(s stranger) bool {
+	if w := a.login(s.name); w == own || strings.Contains(s.name, "@") {
+		return w == other
+	}
+	w, ok := a.ids[s.kind+" "+s.name]
+	return !ok || w == other
+}
+
 // learn reads whose the account ids are from one exchange.
 func (a accounts) learn(x *exchange) {
 	set := func(kind, id string, w owner) {
@@ -267,6 +331,9 @@ func (a accounts) learn(x *exchange) {
 			kind = k
 		}
 		name, w := a.loginOf(m)
+		if name == "" && w == unknown && isAccountKind(kind) && a.kin(m) {
+			set(kind, primaryID(m, kind), unknown)
+		}
 		switch {
 		case !isAccountKind(kind) && !isMembership(kind), name == "":
 			return

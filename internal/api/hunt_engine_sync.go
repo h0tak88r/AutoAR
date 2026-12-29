@@ -305,7 +305,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 			if err := db.SaveHuntEngineFinding(m); err != nil {
 				return err
 			}
-			if _, err := db.AddFindingComment(id, "AutoAR Hunt", huntAgainText(f, rec, hide)); err != nil {
+			if _, err := db.AddFindingComment(id, "AutoAi", huntAgainText(f, rec, hide)); err != nil {
 				log.Printf("[hunt-engine] finding %d: comment on finding %d: %v", f.id(), id, err)
 			}
 			return nil
@@ -373,7 +373,7 @@ func tellOfHuntDecoy(f huntFinding, id int64) error {
 	if slices.ContainsFunc(said, func(c *db.FindingComment) bool { return strings.HasSuffix(c.Body, text) }) {
 		return nil
 	}
-	_, err = db.AddFindingComment(id, "AutoAR Hunt", text)
+	_, err = db.AddFindingComment(id, "AutoAi", text)
 	return err
 }
 
@@ -679,9 +679,9 @@ func huntFindingLink(f huntFinding) string {
 // confirmed. Tests replace the channel.
 func notifyHuntFinding(f *db.Finding, write bool) {
 	sev := firstNonEmptyStr(f.Severity, "unrated")
-	title, says, level := "AutoAR Hunt confirmed a "+sev+" finding", "Confirmed by a hunt.", sev
+	title, says, level := "AutoAi confirmed a "+sev+" finding", "Confirmed by a hunt.", sev
 	if write {
-		title, says = "AutoAR Hunt proved a change: "+sev+" finding to decide on", huntWriteReason
+		title, says = "AutoAi proved a change: "+sev+" finding to decide on", huntWriteReason
 	}
 	switch doubt := huntDoubt(f); doubt { // as the title in the app, which shows only the start of a text
 	case db.HuntDecoyConfirmed:
@@ -985,7 +985,7 @@ func huntFindingRecord(f huntFinding, ev huntEvidence, hide *strings.Replacer) *
 		}
 	}
 	rec := &db.Finding{
-		Title: clipRunes(redactHuntText(firstNonEmptyStr(strings.TrimSpace(f.Name), strings.TrimSpace(f.Class), "Finding from AutoAR Hunt")), 490),
+		Title: clipRunes(redactHuntText(firstNonEmptyStr(strings.TrimSpace(f.Name), strings.TrimSpace(f.Class), "Finding from AutoAi")), 490),
 		Host:  host, MatchedAt: clipRunes(at, 1900), Severity: huntSeverity(f.Severity), Status: "discovered",
 		HuntID: hunt.ID, HuntName: hunt.Name, HuntCheck: hunt.Check,
 		Source: "autoar-hunt", Module: "hunt", TemplateID: huntClass(f.Class),

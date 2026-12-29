@@ -152,32 +152,32 @@ test('Test says which of several keys does not work', async () => {
     'error | OpenRouter failed | 0 of 2 keys work. Key 1: no credit. Key 2: refused.');
 });
 
-test('the hunt models show the default as a placeholder and a changed one as text', async () => {
+test('the hunts: one switch per plan, and the models are chosen on the Agents page', async () => {
   const html = await renderPanel();
-  assert.match(html, /id="ai-hunt_planner_model"[^>]*value="" placeholder="claude-opus-5-6"/);
-  assert.match(html, /id="ai-hunt_worker_model"[^>]*value="my&quot;model" placeholder="deepseek-v4.1-flash"/);
+  assert.match(html, /You choose the provider and the model of each agent on the <a href="\/hunts\/system\/agents\/" data-hunt-link>Agents page<\/a>\./);
+  assert.match(html, /On Automatic, the planner runs <code>claude-opus-5-6<\/code>/);
+  assert.match(html, /and the others DeepSeek V4\.1 Flash\. Claude models use/);
   assert.match(html, /id="ai-hunt_planner_max_calls" aria-label="Planning calls per hunt" value="50" placeholder="200"/);
-  assert.doesNotMatch(html, /made_up/);
-  assert.equal((html.match(/data-hunt-model=/g) || []).length, 3);
-  // A plan that is switched on has one model for every agent, so there is none to choose.
+  assert.doesNotMatch(html, /made_up|ai-hunt_(planner|brainstorm|worker)_model/);
+  const claude = providers.hunt_models.map((m) => (m.field === 'hunt_worker_model' ? { ...m, model: 'claude-"x"' } : m));
+  assert.match(await renderPanel({ ...providers, hunt_models: claude }), /and the others <code>claude-&quot;x&quot;<\/code>\./);
   const box = (page, field) => page.match(new RegExp(`<input[^>]*data-hunt-plan="${field}"[^>]*>`))[0];
-  const row = (page, name) => page.split('<div class="st-item">').find((r) => r.includes(`<div class="st-name">${name} `));
-  for (const field of ['hunt_opencode_go', 'hunt_commandcode']) {
+  const row = (page, name) => page.split('<div class="st-item">').find((r) => r.includes(`<div class="st-name">${name} <`));
+  for (const [field, name] of [['hunt_opencode_go', 'OpenCode Go'], ['hunt_millionseek', '100millionseek'], ['hunt_vercel', 'Vercel'], ['hunt_commandcode', 'Command Code']]) {
     assert.doesNotMatch(box(html, field), /checked/);
-    const models = [['hunt_planner_model', 'claude-opus-5-6'], ['hunt_worker_model', 'deepseek-v4.1-flash'], ['hunt_planner_max_calls', '500']]
-      .map(([f, d]) => ({ field: f, model: f.endsWith('_model') ? 'deepseek-v4.1-flash' : '500', default_model: d }));
-    const plan = await renderPanel({ ...providers, hunt_models: models, [field]: true });
+    const plan = await renderPanel({ ...providers, [field]: true });
     assert.match(box(plan, field), / checked>$/);
-    assert.doesNotMatch(plan, /data-hunt-model=|Planning calls/);
-    assert.match(row(plan, 'Planner'), />deepseek-v4\.1-flash</);
-    assert.match(plan, /When a key is at its limit, the next one goes on\. When none is left, your other providers do\./);
-    assert.doesNotMatch(plan, /is asked first/);
+    assert.match(plan, new RegExp(`The agents on Automatic run on your ${name} plan\\. When a key is at its limit, the next one goes on\\. When none is left, your other providers do\\.`));
+    assert.match(row(plan, 'Planning calls per hunt'), />50</, 'an agent can be on the Claude plan by choice');
   }
   const keys = (n) => Array.from({ length: n }, (_, i) => ({ n: i + 1, mask: '••••aaaa' }));
   const both = await renderPanel({ ...providers, providers: [...providers.providers, { ...providers.providers[0], id: 'commandcode', keys: keys(3) }], hunt_opencode_go: true, hunt_commandcode: true });
-  assert.match(both, /OpenCode Go is asked first, then Command Code\. /);
+  assert.match(both, /The agents on Automatic run on your plans: hunts ask OpenCode Go first, then Command Code\. /);
   assert.match(row(both, 'Use my Command Code plan'), />3 keys</);
   assert.match(row(both, 'Use my OpenCode Go plan'), /warn">no key</);
+  // Who gets to read a hunt's requests has to be clear before the switch is on.
+  assert.match(row(html, 'Use my 100millionseek plan'), /keeps every request for up to 90 days and may share it as training data/);
+  assert.match(row(html, 'Use my Vercel plan'), /Restrict to Token Pass only/);
 });
 
 test('switching a hunt plan says who answers now', async () => {
@@ -189,7 +189,11 @@ test('switching a hunt plan says who answers now', async () => {
   assert.equal(await flip('hunt_commandcode', true, { hunt_opencode_go: true }), 'success | Saved | Hunts ask OpenCode Go first, then Command Code, also those under way.');
   assert.equal(await flip('hunt_commandcode', false, { hunt_opencode_go: true, hunt_commandcode: true }),
     'success | Saved | Hunts run on OpenCode Go. Your other providers go on when its keys are at their limit.');
-  assert.equal(await flip('hunt_commandcode', false, { hunt_commandcode: true }), 'success | Saved | Hunts use the models below again.');
+  const all = { hunt_opencode_go: true, hunt_millionseek: true, hunt_commandcode: true };
+  assert.equal(await flip('hunt_vercel', true, { ...all, hunt_opencode_go: false }), 'warning | Saved | Vercel has no key yet. Until you add one above, your other providers answer.');
+  assert.equal(await flip('hunt_opencode_go', true, { hunt_vercel: true, hunt_commandcode: true }), 'success | Saved | Hunts ask OpenCode Go first, then Vercel, then Command Code, also those under way.');
+  assert.equal(await flip('hunt_commandcode', false, all), 'success | Saved | Hunts ask OpenCode Go first, then 100millionseek.');
+  assert.equal(await flip('hunt_commandcode', false, { hunt_commandcode: true }), 'success | Saved | The planner and the Dreamer are on your Claude plan again, and the others use your providers in turn.');
 });
 
 // What a line of quotas shows, each with its hint: "58 (Week / 58% used)".

@@ -219,6 +219,28 @@ test('a tab is offered only in scope, with the one permission it needs', async (
   assert.deepEqual(h.puts(), []);
 });
 
+test('the address of the tab is found also while Chrome hides it, and read anew each time', async () => {
+  const { here } = await load('tab.js');
+  const open = (tab, targets) => ({
+    tabs: { query: async (which) => { assert.deepEqual(which, { active: true, currentWindow: true }); return tab ? [tab] : []; } },
+    debugger: { getTargets: async () => { if (!targets) throw new Error('no'); return targets; } },
+  });
+  const shown = 'https://app.example.com/a';
+  const targets = [
+    { type: 'worker', tabId: 7, url: 'https://app.example.com/worker.js' },
+    { type: 'page', tabId: 8, url: 'https://shop.example.net/' },
+    { type: 'page', tabId: 7, url: shown },
+  ];
+  assert.deepEqual(await here(open({ id: 7, url: 'chrome://newtab/' }, targets)), { id: 7, url: 'chrome://newtab/' }, 'what Chrome shows counts');
+  assert.deepEqual(await here(open({ id: 7 }, targets)), { id: 7, url: shown });
+  assert.equal((await here(open({ id: 9 }, targets))).url, undefined);
+  assert.equal((await here(open({ id: 7 }))).url, undefined);
+  assert.equal(await here(open()), undefined);
+
+  const popup = fs.readFileSync(path.join(dir, 'popup.js'), 'utf8');
+  assert.match(popup, /async function ask\(type, more\) \{\s+tab = await here\(chrome\);/, 'the page can go on while the popup is open');
+});
+
 test('keep signed in: all that the browser sends to the site goes to the hunt at once', async (t) => {
   const jar = [
     cookie('sid', 's1', 'app.example.com', { expirationDate: 1900000000.7 }),

@@ -17,14 +17,14 @@
  { id: 'pipeline', cat: 'Asset discovery', title: 'Root Pipeline', accent: '#10b981', badge: 'multi-root',
  blurb: 'Enumerate roots, hosts, optional nuclei. Collect-only mode just fills the asset DB.' },
  { id: 'ports', cat: 'Asset discovery', title: 'Open Ports', accent: '#22d3ee', badge: 'corpus',
- blurb: 'naabu top-100 ports over every live host (or one root) — unlocks appliance/gateway CVEs.' },
+ blurb: 'naabu top-100 ports over every live host (or one root). Finds appliances and gateways with known CVEs.' },
  // ── Subdomain intel ──
  { id: 'subdomains', cat: 'Subdomain intel', title: 'Subdomain Enumeration', accent: '#a78bfa', badge: 'per-domain',
- blurb: 'Passive sources only (no workflow) — fast asset list for a domain.' },
+ blurb: 'Passive sources only (no workflow): a fast asset list for a domain.' },
  { id: 'livehosts', cat: 'Subdomain intel', title: 'Live Hosts', accent: '#34d399', badge: 'per-domain',
  blurb: 'httpx liveness filter over a domain known subdomains.' },
  { id: 'cnames', cat: 'Subdomain intel', title: 'CNAME Records', accent: '#fbbf24', badge: 'per-domain',
- blurb: 'Collect CNAMEs — dangling/third-party takeover leads.' },
+ blurb: 'Collect CNAMEs: leads for dangling and third-party takeovers.' },
  { id: 'dns-takeover', cat: 'Subdomain intel', title: 'DNS Takeover', accent: '#f87171', badge: 'per-domain',
  blurb: 'Check a domain subdomains for takeover-able DNS records.' },
  { id: 'dns', cat: 'Subdomain intel', title: 'DNS (unified)', accent: '#a3e635', badge: 'per-domain',
@@ -52,9 +52,9 @@
     { id: 'cves', cat: 'Vulnerabilities', title: 'CVE templates', accent: '#c084fc', badge: 'scheduled', only: true,
       blurb: 'A few CVEs each run, every CVE once, with its official nuclei template on every live host.' },
  { id: 'nuclei-domain', cat: 'Vulnerabilities', title: 'Nuclei (domain)', accent: '#9333ea', badge: 'per-domain',
- blurb: 'Full nuclei suite over one domain — mode picks the template set.' },
+ blurb: 'Full nuclei suite over one domain. The mode picks the template set.' },
  { id: 'zerodays', cat: 'Vulnerabilities', title: 'Zerodays', accent: '#ef4444', badge: 'per-domain',
- blurb: 'React2Shell / MongoDB / WP zeroday checks for a domain, plus opt-in CVE verifiers (smarty, zammad, php2shell) — blank domain runs the verifiers corpus-wide.' },
+ blurb: 'React2Shell / MongoDB / WP zeroday checks for a domain, plus opt-in CVE verifiers (smarty, zammad, php2shell). Without a domain, the verifiers run on all hosts.' },
  { id: 'misconfig', cat: 'Vulnerabilities', title: 'Cloud Misconfig', accent: '#f59e0b', badge: 'per-domain',
  blurb: 'Cloud misconfiguration scan across a domain assets.' },
  { id: 'asr', cat: 'Vulnerabilities', title: 'ASR', accent: '#fb7185', badge: 'per-domain',
@@ -107,7 +107,7 @@
 
  const webhookField = () => field('Send this scan\u2019s alerts to its own webhook (optional)', '<input id="wiz-webhook" type="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/\u2026">');
 
- const NUCLEI_MODES = [['full', 'full — all templates'], ['cves', 'cves — CVE templates'], ['panels', 'panels — login panels'], ['default-logins', 'default-logins'], ['vulnerabilities', 'vulnerabilities (non-CVE)']];
+ const NUCLEI_MODES = [['full', 'full: all templates'], ['cves', 'cves: CVE templates'], ['panels', 'panels: login panels'], ['default-logins', 'default-logins'], ['vulnerabilities', 'vulnerabilities (non-CVE)']];
 
  // Forms. Generic per-domain form first, specialized ones after.
  const domainForm = () => input('wiz-domain', 'Domain (e.g. example.com)');
@@ -167,9 +167,9 @@
  input('wiz-threads', 'Threads (default 30)', 'width:140px') +
  input('wiz-maxroots', 'Max roots (0 = all)', 'width:140px') +
  check('wiz-newonly', 'New roots only (skip roots that already have subdomains)', true) +
- check('wiz-collectonly', 'Collect only (no nuclei — just fill assets)') +
+ check('wiz-collectonly', 'Collect only (no nuclei, only fill the assets)') +
  area('wiz-template', 'Optional nuclei template (blank = default)'),
- ports: () => input('wiz-root', 'Root domain (optional — blank = ALL live hosts)'),
+ ports: () => input('wiz-root', 'Root domain (optional: empty = all live hosts)'),
  };
 
   let current = null;

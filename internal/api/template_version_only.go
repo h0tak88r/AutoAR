@@ -84,7 +84,7 @@ func templateVersionOnlyReason(raw string) string {
 
 	// compare_versions(...) with no exploit signal is the textbook version gate.
 	if strings.Contains(low, "compare_versions(") {
-		return "detection is a version comparison (compare_versions) — a version match is not proof of exploitability"
+		return "detection is a version comparison (compare_versions), and a version match is no proof"
 	}
 
 	// Otherwise inspect the positive matchers: if every one that asserts a hit
@@ -108,7 +108,7 @@ func templateVersionOnlyReason(raw string) string {
 		}
 	}
 	if sawBanner {
-		return "detection is a banner/version read (Server / X-Powered-By / generator) — not proof of exploitability"
+		return "detection is a banner/version read (Server / X-Powered-By / generator), which is no proof"
 	}
 	return ""
 }

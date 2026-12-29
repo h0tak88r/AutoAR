@@ -62,7 +62,7 @@
   }
   function privateField(id, checked) {
     return `<label class="sm-private"><input type="checkbox" id="${id}" name="private"${checked ? ' checked' : ''}>
-        <span><b>Private</b> — only admins see this scan and its findings (members, their MCP tokens and their AI agent don't)</span></label>`;
+        <span><b>Private</b>: only admins see this scan and its findings (members, their MCP tokens and their AI agent don't)</span></label>`;
   }
   function readLaunchMeta(prefix) {
     const v = (id) => String(document.getElementById(id)?.value || '').trim();

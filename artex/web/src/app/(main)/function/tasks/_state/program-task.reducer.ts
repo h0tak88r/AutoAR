@@ -1,4 +1,11 @@
-import type { HuntInbox, HuntProgramDetail, HuntProgramRef, HuntTaskInput, HuntTestAccount } from "@/lib/types";
+import type {
+  HuntInbox,
+  HuntProgramDetail,
+  HuntProgramRef,
+  HuntScheduleBody,
+  HuntTaskInput,
+  HuntTestAccount,
+} from "@/lib/types";
 
 // What a program adds to the New hunt form. Its scope comes from AutoAR, so the form
 // only narrows it.
@@ -22,6 +29,10 @@ export type ProgramTaskState = {
   inbox: HuntInbox | null | undefined;
   /** The hunt may sign up with it. */
   signups: boolean;
+  /** The researcher address chosen for that; empty = the first. */
+  signupAddress: string;
+  /** The scheduled hunt that is edited: what it names is ticked, not everything. */
+  saved: HuntScheduleBody | null;
 };
 
 type TextField = "instructions" | "limits" | "workers";
@@ -32,12 +43,15 @@ export type ProgramTaskAction =
   | { type: "detailFailed"; error: string }
   | { type: "accountsLoaded"; accounts: HuntTestAccount[] }
   | { type: "accountsFailed"; error: string }
+  | { type: "accountsImported"; program: HuntProgramRef; accounts: HuntTestAccount[]; ids: readonly number[] }
   | { type: "targetsTicked"; targets: readonly string[]; ticked: boolean }
   | { type: "accountTicked"; id: number; ticked: boolean }
   | { type: "fieldChanged"; field: TextField; value: string }
   | { type: "blindTicked"; ticked: boolean }
   | { type: "inboxLoaded"; inbox: HuntInbox | null }
   | { type: "signupsTicked"; ticked: boolean }
+  | { type: "signupAddressChosen"; address: string }
+  | { type: "restored"; program: HuntProgramRef; input: HuntScheduleBody }
   | { type: "taskCreated" };
 
 export const initialProgramTaskState: ProgramTaskState = {
@@ -54,6 +68,8 @@ export const initialProgramTaskState: ProgramTaskState = {
   blind: false,
   inbox: undefined,
   signups: false,
+  signupAddress: "",
+  saved: null,
 };
 
 function ticked<T>(set: ReadonlySet<T>, values: readonly T[], on: boolean): ReadonlySet<T> {
@@ -83,8 +99,30 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
         program,
       };
     }
-    case "detailLoaded":
-      return { ...state, detail: action.detail, detailError: "", targets: new Set(action.detail.in_scope) };
+    case "restored": {
+      const { program, input } = action;
+      return {
+        ...initialProgramTaskState,
+        program,
+        instructions: input.instructions,
+        limits: input.limits && input.limits.join("\n"),
+        workers: input.workers ? String(input.workers) : "",
+        blind: input.blind,
+        signups: input.signups,
+        signupAddress: input.signup_address ?? "",
+        accountIDs: new Set(input.test_account_ids),
+        saved: input,
+      };
+    }
+    case "detailLoaded": {
+      const saved = state.saved?.targets ?? [];
+      return {
+        ...state,
+        detail: action.detail,
+        detailError: "",
+        targets: new Set(saved.length > 0 ? saved : action.detail.in_scope),
+      };
+    }
     case "detailFailed":
       return { ...state, detailError: action.error };
     case "accountsLoaded":
@@ -94,11 +132,24 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
         accountsError: "",
         // First those that the hunt can start signed in as, then what the person chose.
         accountIDs: new Set(
-          action.accounts.filter((a) => (state.accounts ? state.accountIDs.has(a.id) : a.sign_in)).map((a) => a.id),
+          action.accounts
+            .filter((a) => (state.accounts || state.saved?.test_account_ids ? state.accountIDs.has(a.id) : a.sign_in))
+            .map((a) => a.id),
         ),
       };
     case "accountsFailed":
       return { ...state, accountsError: action.error };
+    case "accountsImported": {
+      const { program, accounts, ids } = action;
+      if (program !== state.program) return state; // another one was chosen meanwhile
+      const on = ticked(state.accountIDs, ids, true);
+      return {
+        ...state,
+        accounts,
+        accountsError: "",
+        accountIDs: new Set(accounts.filter((a) => on.has(a.id)).map((a) => a.id)),
+      };
+    }
     case "targetsTicked":
       return { ...state, targets: ticked(state.targets, action.targets, action.ticked) };
     case "accountTicked":
@@ -112,9 +163,12 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
         ...state,
         inbox: action.inbox,
         signups: action.inbox !== null && !action.inbox.missing?.length && state.signups,
+        signupAddress: action.inbox?.addresses?.includes(state.signupAddress) ? state.signupAddress : "",
       };
     case "signupsTicked":
       return { ...state, signups: action.ticked };
+    case "signupAddressChosen":
+      return { ...state, signupAddress: action.address };
     case "taskCreated":
       return initialProgramTaskState;
   }
@@ -159,6 +213,7 @@ export function programTaskInput(state: ProgramTaskState): { input?: HuntTaskInp
       workers,
       blind: state.blind,
       signups: state.signups,
+      ...(state.signups && state.signupAddress && { signup_address: state.signupAddress }),
     },
   };
 }

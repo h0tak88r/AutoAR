@@ -515,7 +515,7 @@
  return ai !== -1 ? finding.slice(ai + 2).trim() : '';
  })(), { full: true, code: true }],
  ['Severity', s(r.severity)],
- ['Note', 'Candidates need manual validation — a source/sink match is not a confirmed exploit.'],
+ ['Note', 'Check each candidate by hand: a source/sink match is not a confirmed exploit.'],
  ['Raw Finding', finding, { full: true }],
  ]);
  },
@@ -772,8 +772,8 @@
  fields.splice(1, 0, ['Vulnerability', s(cve || raw['template-id'] || ''), { full: true }]);
  if (raw.type) fields.push(['Variant', s(raw.type)]);
  if (raw.status_code != null && s(raw.status_code) !== '') fields.push(['Response status', s(raw.status_code)]);
- if (req) fields.push(['PoC — Request', req, { full: true, code: true }]);
- if (resp) fields.push(['PoC — Response', resp, { full: true, code: true }]);
+ if (req) fields.push(['PoC request', req, { full: true, code: true }]);
+ if (resp) fields.push(['PoC response', resp, { full: true, code: true }]);
  }
  return buildFields(fields);
  },

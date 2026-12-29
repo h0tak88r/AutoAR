@@ -218,7 +218,7 @@ func ownProgramOf(c *gin.Context) (importedProgram, bool) {
 	if i := slices.IndexFunc(list, func(p importedProgram) bool { return p.Handle == handle }); i >= 0 {
 		return list[i], true
 	}
-	c.JSON(http.StatusNotFound, gin.H{"error": "This program is not one that was added by hand."})
+	c.JSON(http.StatusNotFound, gin.H{"error": "There is no such program among those you added by hand."})
 	return importedProgram{}, false
 }
 

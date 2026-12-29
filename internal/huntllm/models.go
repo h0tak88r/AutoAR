@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Settings keys for the models the engine's agents run on.
+// Settings keys for the models of the engine's agents that nobody chose one for (Picks).
 const (
 	PlannerModelEnv    = "HUNT_PLANNER_MODEL"    // goals, planner
 	BrainstormModelEnv = "HUNT_BRAINSTORM_MODEL" // the background Dreamer
@@ -22,11 +22,15 @@ const (
 	PlanMaxCallsEnv     = "HUNT_PLANNER_MAX_CALLS"
 	DefaultPlanMaxCalls = 500
 
-	// Each of these ("on") runs every agent on DefaultWorkerModel with the keys of that
+	// Each of these ("on") runs these agents on DefaultWorkerModel with the keys of that
 	// plan, and none on the Claude plan. The three models above stay saved. OpenCode's
 	// documents say Go is designed for coding agents (opencode.ai/docs/console/go,
-	// "Where can I use it?"), so hunts leave it alone until the admin switches it on.
+	// "Where can I use it?"), and 100millionseek keeps what it gets for up to 90 days and
+	// may share it as training data (100milionseek.top/terms). So hunts leave these two
+	// alone until the admin switches them on, also when they have a key.
 	OpenCodeGoEnv  = "HUNT_USE_OPENCODE_GO"
+	MillionSeekEnv = "HUNT_USE_100MILLIONSEEK"
+	VercelEnv      = "HUNT_USE_VERCEL"
 	CommandCodeEnv = "HUNT_USE_COMMANDCODE"
 
 	DefaultPlannerModel    = "claude-opus-5-6"
@@ -37,12 +41,10 @@ const (
 // Models returns the model ids for the planner, the brainstormer and the
 // workers: the saved setting, or the default while it is empty or unusable.
 func Models() (planner, brainstorm, worker string) {
-	if DeepSeekOnly() {
+	if OnPlan() {
 		return DefaultWorkerModel, DefaultWorkerModel, DefaultWorkerModel
 	}
-	return modelSetting(PlannerModelEnv, DefaultPlannerModel),
-		modelSetting(BrainstormModelEnv, DefaultBrainstormModel),
-		modelSetting(WorkerModelEnv, DefaultWorkerModel)
+	return modelSetting(PlannerModelEnv, DefaultPlannerModel), modelSetting(BrainstormModelEnv, DefaultBrainstormModel), modelSetting(WorkerModelEnv, DefaultWorkerModel)
 }
 
 // PlanMaxCalls returns the saved limit, or the default while it is empty or unusable.
@@ -53,11 +55,19 @@ func PlanMaxCalls() int {
 	return DefaultPlanMaxCalls
 }
 
-// DeepSeekOnly reports whether hunts run without the Claude plan.
-func DeepSeekOnly() bool { return UsesOpenCodeGo() || UsesCommandCode() }
+// OnPlan reports whether one of the plans that can be switched on runs the agents.
+func OnPlan() bool {
+	return UsesOpenCodeGo() || UsesMillionSeek() || UsesVercel() || UsesCommandCode()
+}
 
 // UsesOpenCodeGo reports whether the hunts run on the OpenCode Go plan.
 func UsesOpenCodeGo() bool { return isOn(OpenCodeGoEnv) }
+
+// UsesMillionSeek reports whether the hunts run on the 100millionseek plan.
+func UsesMillionSeek() bool { return isOn(MillionSeekEnv) }
+
+// UsesVercel reports whether the hunts run on the Vercel Token Pass.
+func UsesVercel() bool { return isOn(VercelEnv) }
 
 // UsesCommandCode reports whether the hunts run on the Command Code plan.
 func UsesCommandCode() bool { return isOn(CommandCodeEnv) }

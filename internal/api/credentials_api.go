@@ -67,19 +67,19 @@ func summarizeClaim(platform, slug string, accountID int64) claimOutcome {
 		o.Message = fmt.Sprintf("Claimed %d credential set(s) for this program.", o.Claimed)
 	case o.SessionIssue:
 		o.Level = "error"
-		o.Message = "Session expired — re-paste this account's H1 web session in Settings ▸ Platforms, then claim again."
+		o.Message = "Session expired. Paste this account's H1 web session in Settings ▸ Platforms, then claim again."
 	case o.RateLimited:
 		o.Level = "warning"
-		o.Message = "HackerOne rate-limited the request (429) — wait a minute and claim again."
+		o.Message = "HackerOne rate-limited the request (429). Wait a minute and claim again."
 	case o.NeedsEmail:
 		o.Level = "info"
 		o.Message = "This program grants credentials via an inquiry. Set a cred email on this account's H1 session (Settings ▸ Platforms), then claim again to submit it."
 	case o.Available > 0:
 		o.Level = "info"
-		o.Message = "No login/password to claim yet — the pool(s) are pending, alias-based, or awaiting provisioning. They'll appear here once granted."
+		o.Message = "No login/password to claim yet: the pool(s) are pending, alias-based, or awaiting provisioning. They'll appear here once granted."
 	case o.Errors > 0:
 		o.Level = "error"
-		o.Message = "Claim failed for this program — see the row's error."
+		o.Message = "Claim failed for this program. The row shows the error."
 	default:
 		o.Level = "info"
 		o.Message = "No credentials are available to claim for this program right now."
@@ -152,7 +152,7 @@ func apiListCredentials(c *gin.Context) {
 // POST /api/credentials/scan — kick off a background full discovery scan.
 func apiCredentialsScan(c *gin.Context) {
 	if len(accounts.For("ywh")) == 0 && !anyH1Session() {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "no YesWeHack accounts or HackerOne web sessions configured — add one first"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no YesWeHack account and no HackerOne web session yet; add one first"})
 		return
 	}
 	started := runCredentialScanAsync()
@@ -243,7 +243,7 @@ func apiClaimCredentialNow(c *gin.Context) {
 		// bugbounty.sa publishes no credential API to re-claim from, so there
 		// is nothing to refresh: the row was typed in, and editing it is how
 		// it changes.
-		c.JSON(http.StatusBadRequest, gin.H{"error": "bugbounty.sa has no credential API to claim from — edit this credential by hand (Credentials ▸ this row) instead"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "bugbounty.sa has no credential API to claim from; edit this credential by hand (Credentials ▸ this row) instead"})
 		return
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported platform: " + row.Platform})
@@ -364,11 +364,11 @@ func apiSetH1Session(c *gin.Context) {
 		csrf = pastedCSRF // a full "Copy as cURL" paste carries the header too
 	}
 	if cookie == "" || strings.ContainsAny(cookie, " \t\r\n") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": `couldn't read a session from that paste — paste the __Host-session cookie value, or the whole "Copy as cURL" of any hackerone.com/graphql request`})
+		c.JSON(http.StatusBadRequest, gin.H{"error": `no session found in that text; paste the __Host-session cookie value, or the whole "Copy as cURL" of any hackerone.com/graphql request`})
 		return
 	}
 	if csrf == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": `csrf_token required — or paste the full "Copy as cURL", which includes the x-csrf-token header`})
+		c.JSON(http.StatusBadRequest, gin.H{"error": `the CSRF token is missing; paste the whole "Copy as cURL", which has it in the x-csrf-token header`})
 		return
 	}
 	if err := db.SetH1WebSession(body.AccountID, cookie, csrf, strings.TrimSpace(body.CredEmail)); err != nil {

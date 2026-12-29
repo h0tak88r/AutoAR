@@ -51,6 +51,49 @@ export interface Task {
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
   auto_open_hosts?: boolean; // a new host that the hunt asks for opens without a person
+  timeout_seconds?: number; // time limit; 0 = none
+  cost?: HuntCost; // of its model calls; absent before the first one
+}
+
+// HuntCost is in USD. The Claude plan has a fixed price, so its calls are only counted.
+export interface HuntCost {
+  usd: number;
+  plan_calls: number;
+  unpriced_calls: number; // of a model whose price is not known; not in usd
+}
+
+// ModelChoice is a model with who serves it. Both are "" for Automatic.
+export interface ModelChoice {
+  provider: string;
+  model: string;
+}
+
+// AgentModel is what one agent runs on.
+export interface AgentModel extends ModelChoice {
+  key: string;
+  name: string;
+  usual: ModelChoice; // what Automatic is right now
+  trouble?: string; // why the chosen model does not answer right now
+}
+
+export interface ListedModel {
+  id: string;
+  name?: string;
+  context?: number; // tokens it reads
+}
+
+export interface ModelProvider {
+  id: string;
+  name: string;
+  ready: boolean; // it has a key
+  lists: boolean; // its models can be listed
+  note?: string;
+  models?: ListedModel[];
+}
+
+export interface AgentModels {
+  agents: AgentModel[];
+  providers: ModelProvider[];
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -2276,6 +2319,19 @@ export interface HuntTestAccount {
   sign_in?: "" | "ok" | "expired"; // the saved one, at its last check
 }
 
+// A .txt or .csv file with test accounts, and what AutoAR read in it. No answer holds a password.
+export interface HuntAccountFile {
+  name: string;
+  text: string;
+}
+export interface HuntAccountsRead {
+  rows: { line: number; host: string; login: string; role?: string; note?: string; known?: boolean }[];
+  ids: number[]; // once they are saved
+  skipped: { line: number; why: string }[];
+  left_out: string[]; // names of columns
+  needs_site: number;
+}
+
 // A browser that its person linked to a hunt with AutoAR's extension: what it sent, never a value.
 export interface BrowserLink {
   id: number | string;
@@ -2296,7 +2352,8 @@ export type BrowserHunt = { task: string } | { platform: string; handle: string 
 // mail in them, not only those to its own addresses.
 export interface HuntInbox {
   mailboxes: string[];
-  address: string;
+  address: string; // the researcher address it signs up with unless another one is chosen
+  addresses?: string[]; // all at the program's platform
   all_mail: boolean;
   missing?: ("server" | "mailbox")[]; // why hunts cannot sign up; empty when they can
 }
@@ -2313,4 +2370,53 @@ export interface HuntTaskInput {
   workers: number;
   blind: boolean;
   signups: boolean;
+  signup_address?: string;
+}
+
+export type HuntRepeat = "once" | "daily" | "weekly" | "monthly";
+
+/** When a scheduled hunt starts. */
+export interface HuntWhen {
+  /** The schedule that is edited; none for a new one. */
+  id?: number;
+  /** First run, in the time zone: 2026-12-26T03:00. */
+  at: string;
+  timezone: string;
+  repeat: HuntRepeat;
+}
+
+/** The form of a scheduled hunt, as AutoAR keeps it. */
+export interface HuntScheduleBody extends Omit<HuntTaskInput, "targets" | "limits" | "test_account_ids"> {
+  /** null: everything in scope, the standard limits, the accounts with a saved sign-in. */
+  targets: string[] | null;
+  limits: string[] | null;
+  test_account_ids: number[] | null;
+  description: string;
+  goal: string;
+  category_id?: number | null;
+  llm_profile_ids?: number[];
+  llm_rotate?: boolean;
+  source_task_ids?: string[];
+  company_ids?: number[];
+  timeout_minutes: number;
+  seed_first_intent?: boolean;
+  plan_heartbeat_seconds?: number;
+  coverage_enabled?: boolean;
+  task_mode?: TaskMode;
+  coverage_profile?: CoverageProfile;
+  intercept_rules: AssetInterceptRuleInput[] | null;
+  credentials: TaskCredentialInput[] | null;
+  target_gate: boolean | null;
+  turbo: boolean;
+  auto_open_hosts?: boolean;
+}
+
+export interface HuntSchedule {
+  id: number;
+  name: string;
+  starts_at: string;
+  timezone: string;
+  repeat: HuntRepeat;
+  body: HuntScheduleBody;
+  form?: { program: string };
 }

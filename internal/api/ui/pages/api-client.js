@@ -25,7 +25,7 @@
  const res = await fetch(`${window.API}${path}`, { headers });
  if (res.status === 401) {
  handleAuthError();
- throw new Error('Session expired — sign in again');
+ throw new Error('Session expired. Sign in again.');
  }
  if (!res.ok) {
  // Surface the server's own message ("scan not found") instead
@@ -62,7 +62,7 @@
  });
  if (res.status === 401) {
  handleAuthError();
- throw new Error('Session expired — sign in again');
+ throw new Error('Session expired. Sign in again.');
  }
  if (!res.ok) {
  const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
@@ -82,7 +82,7 @@
  });
  if (res.status === 401) {
  handleAuthError();
- throw new Error('Session expired — sign in again');
+ throw new Error('Session expired. Sign in again.');
  }
  if (!res.ok) {
  const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
@@ -96,7 +96,7 @@
  const res = await fetch(`${window.API}${path}`, { method: 'DELETE', headers });
  if (res.status === 401) {
  handleAuthError();
- throw new Error('Session expired — sign in again');
+ throw new Error('Session expired. Sign in again.');
  }
  if (!res.ok) {
  const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));

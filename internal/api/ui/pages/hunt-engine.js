@@ -1,6 +1,6 @@
 // The hunt engine inside the dashboard. AutoAR serves the engine's own pages
 // under /hunt; this page shows them in a frame at /hunts/<the engine's path>,
-// owns the Hunt group in the sidebar and the tabs above the frame, and keeps
+// owns the AutoAi group in the sidebar and the tabs above the frame, and keeps
 // address, title, menu and tabs in step with the frame.
 //
 // History: the browser counts a frame's own navigations as steps of the tab. So
@@ -15,19 +15,19 @@
   const LOAD_TIMEOUT_MS = 30000;
   const NAVIGATE_TIMEOUT_MS = 4000;
   const UNFOLD_MS = 300; // a group of the menu is open by then (styles.css)
-  // Every page of the engine and its place in AutoAR. An area is an entry of the Hunt menu, which opens its first page, or
+  // Every page of the engine and its place in AutoAR. An area is an entry of the AutoAi menu, which opens its first page, or
   // belongs to a page of AutoAR's own (view), which links to it. Its pages are tabs above the frame. They have the engine's
   // names; one that AutoAR has a page of the same name for says that it is the hunts'.
   const AREAS = [
-    { name: 'Hunts', pages: [['/function/tasks/', 'Hunts']] },
+    { name: 'AutoAi runs', pages: [['/function/tasks/', 'AutoAi runs']] },
     { name: 'Approvals', pages: [['/system/intercept/', 'Approval Records'], ['/system/intercept/rules/', 'Interception Rules'], ['/system/intercept/assets/', 'Asset Interception']] },
     { name: 'Evidence', pages: [['/function/traffic/', 'Traffic'], ['/function/browser/', 'Browser'], ['/function/commands/', 'Tool Execution'], ['/function/llm-records/', 'LLM Recording'], ['/function/workspace/', 'Workspace']] },
     { name: 'Agents', pages: [['/system/agents/', 'Agent'], ['/system/skills/', 'Skill'], ['/system/tools/', 'Tools'], ['/system/mcp/', 'MCP', 'admin']] },
-    { name: 'Overview', view: 'overview', pages: [['/dashboard/', 'Hunt dashboard']] },
-    { name: 'AI Agent', view: 'ai-agent', pages: [['/chat/', 'Hunt chat']] },
-    { name: 'Findings', view: 'findings', pages: [['/function/findings/', 'Hunt findings']] },
+    { name: 'Overview', view: 'overview', pages: [['/dashboard/', 'AutoAi dashboard']] },
+    { name: 'AI Agent', view: 'ai-agent', pages: [['/chat/', 'AutoAi chat']] },
+    { name: 'Findings', view: 'findings', pages: [['/function/findings/', 'AutoAi hunt results']] },
     // Asset Sync imports from another scanner, ScopeSentry: only its address opens it.
-    { name: 'Assets', view: 'assets', pages: [['/function/assets/', 'Hunt assets'], ['/function/sync/', 'Asset Sync', 'unlisted']] },
+    { name: 'Assets', view: 'assets', pages: [['/function/assets/', 'AutoAi assets'], ['/function/sync/', 'Asset Sync', 'unlisted']] },
     { name: 'Settings', view: 'settings', pages: [['/system/llm/', 'LLM'], ['/system/notify/', 'Notifications'], ['/system/chat-bridge/', 'Chat bot'], ['/system/logs/', 'Logs'], ['/system/settings/', 'System Settings']] },
   ];
   const PAGES = AREAS.flatMap((area) => area.pages.map(([path, title, only]) => ({ path, title, only, area })));
@@ -93,7 +93,7 @@
     return PAGES.filter((page) => at.startsWith(page.path)).sort((a, b) => b.path.length - a.path.length)[0] || null;
   }
 
-  // unfold opens the Hunt group for the page in it. Only what a person opens or closes
+  // unfold opens the AutoAi group for the page in it. Only what a person opens or closes
   // is remembered (shell-wiring.js).
   function unfold() {
     const head = $('nav-group-hunt');
@@ -168,7 +168,7 @@
       card.style.display = enabled ? '' : 'none';
       $('stat-hunts').textContent = s?.reachable ? count(s.running) : '—';
       fill($('stat-hunts-footer'), s?.reachable
-        ? `Paused: ${count(s.paused)}${pending ? ` · <a class="fx-by" href="${BASE}/system/intercept/" data-hunt-link>${pending} waiting for approval</a>` : ''} · <a class="fx-by" href="${BASE}/dashboard/" data-hunt-link>Hunt dashboard</a>` : 'Not running');
+        ? `Paused: ${count(s.paused)}${pending ? ` · <a class="fx-by" href="${BASE}/system/intercept/" data-hunt-link>${pending} waiting for approval</a>` : ''} · <a class="fx-by" href="${BASE}/dashboard/" data-hunt-link>AutoAi dashboard</a>` : 'Not running');
     }
     const models = $('hunt-models');
     if (models) {
@@ -276,14 +276,14 @@
     if (!frame) {
       frame = document.createElement('iframe');
       frame.id = 'hunt-engine-frame';
-      frame.title = 'Hunt';
+      frame.setAttribute('aria-label', 'AutoAi'); // a title would hang over the page as a tooltip
       frame.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen');
       host.appendChild(frame);
       frame.addEventListener('load', onLoad);
     }
     failed = false;
-    showState('Opening Hunt...', '', false);
-    loadTimer = setTimeout(() => fail('Hunt is not answering', 'Its page took too long to load.'), LOAD_TIMEOUT_MS);
+    showState('Opening AutoAi...', '', false);
+    loadTimer = setTimeout(() => fail('AutoAi is not answering', 'Its page took too long to load.'), LOAD_TIMEOUT_MS);
     frame.contentWindow.location.replace(MOUNT + path);
   }
 
@@ -292,11 +292,11 @@
     let doc = null;
     let at = null;
     try { doc = frame.contentDocument; at = frame.contentWindow.location; } catch { /* a browser error page */ }
-    if (!doc || !at) { fail('Hunt is not answering', 'Its page could not be loaded.'); return; }
+    if (!doc || !at) { fail('AutoAi is not answering', 'Its page could not be loaded.'); return; }
     if (at.href === 'about:blank') return;
     clearTimeout(loadTimer);
     const err = doc.querySelector('meta[name="autoar-hunt-error"]');
-    if (err) { fail('Hunt is not running', err.getAttribute('content')); return; }
+    if (err) { fail('AutoAi is not running', err.getAttribute('content')); return; }
     // A link out of the engine belongs to the whole tab, not to the frame.
     if (!at.pathname.startsWith(`${MOUNT}/`)) { window.location.href = at.href; return; }
     moved(at.pathname.slice(MOUNT.length) + at.search + at.hash, frameTitle || doc.title);
@@ -342,9 +342,9 @@
     const page = pageOf(path);
     highlight(page);
     paintTabs(page);
-    // A page is called what its tab calls it: "Hunts", not "Tasks".
+    // A page is called what its tab calls it: "AutoAi runs", not "Tasks".
     const own = page && samePath(path.split(/[?#]/)[0], page.path);
-    const title = (!own && framePath && samePath(path, framePath) && frameTitle) || page?.title || 'Hunt';
+    const title = (!own && framePath && samePath(path, framePath) && frameTitle) || page?.title || 'AutoAi';
     const bar = $('topbar-title');
     if (bar) bar.textContent = title;
     document.title = `${title} - AutoAR`;
@@ -376,14 +376,14 @@
   async function start() {
     const mine = ++opening;
     failed = false;
-    if (!frame) showState('Opening Hunt...', '', false);
+    if (!frame) showState('Opening AutoAi...', '', false);
     const fresh = status && status.reachable && Date.now() - statusAt < POLL_MS;
     const s = fresh ? status : await loadStatus();
     if (mine !== opening || !active()) return;
-    if (!s) fail('Hunt could not be checked', 'AutoAR did not answer. Check your connection and try again.');
-    else if (!s.enabled && s.error) fail('Hunt is not set up correctly', s.error);
-    else if (!s.enabled) fail('Hunt is not set up', "Hunts run in a second container on AutoAR's server.", SETUP);
-    else if (!s.reachable) fail('Hunt is not running', s.error || 'It did not answer.');
+    if (!s) fail('AutoAi could not be checked', 'AutoAR did not answer. Check your connection and try again.');
+    else if (!s.enabled && s.error) fail('AutoAi is not set up correctly', s.error);
+    else if (!s.enabled) fail('AutoAi is not set up', "Hunts run in a second container on AutoAR's server.", SETUP);
+    else if (!s.reachable) fail('AutoAi is not running', s.error || 'It did not answer.');
     else load(pathFromURL());
   }
 

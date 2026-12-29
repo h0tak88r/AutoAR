@@ -239,6 +239,25 @@ func GetTargetTestAccount(id int64) (*TargetTestAccount, error) {
 	return out, nil
 }
 
+// TestAccountKey is the same for one login on one host, however it is written.
+func TestAccountKey(host, login string) string { return host + "\n" + strings.ToLower(login) }
+
+// TestAccountPrograms has the program of every account that is saved, by its TestAccountKey.
+func TestAccountPrograms() (map[string]string, error) {
+	c, err := testAccountDB()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	err = c.query(`SELECT host, login, program FROM target_test_accounts`, func(r rowScanner) error {
+		var host, login, program string
+		err := r.Scan(&host, &login, &program)
+		out[TestAccountKey(host, login)] = program
+		return err
+	})
+	return out, err
+}
+
 // ErrTestAccountHost says that an account has no host, or something else in its place.
 var ErrTestAccountHost = errors.New("host is required (the target host the account lives on, e.g. app.example.com)")
 

@@ -36,7 +36,7 @@
     // The reason of a run goes into the tooltip: as the text of the chip it would be a sentence.
     const scans = rs.map((r) => {
       const st = STATUS[r.status] ? r.status : '';
-      return `<span class="ap-scan" data-ap="${st}" title="${esc(r.reason || '')}${r.error ? ` — ${esc(r.error)}` : ''}">${r.scan_type ? `${esc(r.scan_type)} · ` : ''}${STATUS[st] || '—'}</span>`;
+      return `<span class="ap-scan" data-ap="${st}" title="${esc(r.reason || '')}${r.error ? `: ${esc(r.error)}` : ''}">${r.scan_type ? `${esc(r.scan_type)} · ` : ''}${STATUS[st] || '—'}</span>`;
     }).join(' ');
     const insight = (rs.find((r) => r.insight) || {}).insight || '';
     const findings = Math.max(0, ...rs.map((r) => num(r.findings)));

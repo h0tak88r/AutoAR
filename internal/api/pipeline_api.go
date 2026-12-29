@@ -85,10 +85,10 @@ func apiRunRootPipeline(c *gin.Context) {
 		}
 	}
 
-	scanType, msg := "pipeline", "Root pipeline started — watch the Scans page and Discord."
+	scanType, msg := "pipeline", "Root pipeline started. Follow it on the Scans page and in Discord."
 	if req.CollectOnly {
 		scanType = "collect"
-		msg = "Root collection started — filling in roots and hosts. Run nuclei separately when it finishes."
+		msg = "Root collection started. It collects roots and hosts. Run nuclei separately when it finishes."
 	}
 	// Random suffix: second-resolution IDs collided when two runs started in the
 	// same second (duplicate CreateScan → the second silently aborted after the
@@ -123,7 +123,7 @@ func startRootPipeline(scanID string, req RootPipelineReq) {
 	})
 }
 
-var errNoPipelineRoots = errors.New("no root domains found — configure platform API keys in Settings, or add domains first")
+var errNoPipelineRoots = errors.New("no root domains found; add a platform account in Settings, or add domains first")
 
 // pipelineHitWebhookBudget caps per-hit monitor alerts per pipeline run, like
 // runGlobalNucleiScan's per-scan budget: a loose template matching thousands

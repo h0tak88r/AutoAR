@@ -98,7 +98,7 @@ func ywhGetUserCredentials(token string) (creds []ywhUserCred, status int, err e
 			status = resp.StatusCode
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
-			return creds, resp.StatusCode, fmt.Errorf("YWH user credentials (401) — token expired")
+			return creds, resp.StatusCode, fmt.Errorf("YWH user credentials (401): the token expired")
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return creds, resp.StatusCode, fmt.Errorf("YWH user credentials returned %d", resp.StatusCode)
@@ -215,7 +215,7 @@ func ywhGetCredentials(token, slug string) (raw string, pools []ywhCredPool, sta
 	raw = string(body)
 	status = resp.StatusCode
 	if status == http.StatusUnauthorized {
-		return raw, nil, status, fmt.Errorf("YWH credentials (401) — token expired")
+		return raw, nil, status, fmt.Errorf("YWH credentials (401): the token expired")
 	}
 	if status < 200 || status >= 300 {
 		return raw, nil, status, fmt.Errorf("YWH credentials for %q returned %d", slug, status)
@@ -244,7 +244,7 @@ func ywhClaimCredential(token, slug, poolID string) (raw string, login, secret s
 	raw = string(body)
 	status = resp.StatusCode
 	if status == http.StatusUnauthorized {
-		return raw, "", "", status, fmt.Errorf("YWH claim (401) — token expired")
+		return raw, "", "", status, fmt.Errorf("YWH claim (401): the token expired")
 	}
 	if status < 200 || status >= 300 {
 		return raw, "", "", status, fmt.Errorf("YWH claim for %q pool %q returned %d", slug, poolID, status)

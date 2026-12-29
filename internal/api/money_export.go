@@ -62,7 +62,7 @@ func apiMoneyExport(c *gin.Context) {
 		return
 	}
 	if format != "" && format != "csv" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": `unsupported format — use "csv" or "json"`})
+		c.JSON(http.StatusBadRequest, gin.H{"error": `unsupported format; use "csv" or "json"`})
 		return
 	}
 

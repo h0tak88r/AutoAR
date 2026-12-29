@@ -56,6 +56,8 @@ var knownSettings = slices.Concat([]setting{
 	// order tried when the active provider fails.
 	{name: "OPENCODE_GO_API_KEY", check: aiKeyList}, {name: "OPENCODE_GO_MODEL", check: aiModel},
 	{name: "COMMANDCODE_API_KEY", check: aiKeyList}, {name: "COMMANDCODE_MODEL", check: aiModel}, {name: brain.MOATEnv, check: onOff("on", "")},
+	{name: "AI_GATEWAY_API_KEY", check: aiKeyList}, {name: "VERCEL_MODEL", check: aiModel}, // Vercel's own name for its key
+	{name: "MILLIONSEEK_API_KEY", check: aiKeyList}, {name: "MILLIONSEEK_MODEL", check: aiModel},
 	{name: brain.FallbackEnv, check: brain.NormalizeFallback},
 	{name: brain.FreeTrainingEnv, check: onOff("1", "")},
 	// Claude Code on the admin's own plan (token from `claude setup-token`):
@@ -67,6 +69,8 @@ var knownSettings = slices.Concat([]setting{
 	{name: huntllm.WorkerModelEnv, def: huntllm.DefaultWorkerModel, check: huntModel},
 	{name: huntllm.PlanMaxCallsEnv, def: strconv.Itoa(huntllm.DefaultPlanMaxCalls), check: planMaxCalls},
 	{name: huntllm.OpenCodeGoEnv, check: onOff("on", "")}, {name: huntllm.CommandCodeEnv, check: onOff("on", "")},
+	{name: huntllm.VercelEnv, check: onOff("on", "")}, {name: huntllm.MillionSeekEnv, check: onOff("on", "")},
+	{name: huntllm.AgentModelsEnv, check: huntAgentPicks, noMCP: "hunt_setup action=agent_model_set changes it, one agent at a time"},
 	// Whether hunts read all mail of the connected mailboxes (hunt_signups.go).
 	{name: huntMailAllEnv, check: onOff("on", ""), noMCP: "only a person changes it, in Settings, Integrations"},
 	{name: "BB_HUNTER_ID"},
@@ -148,9 +152,9 @@ var knownSettings = slices.Concat([]setting{
 	{name: "SCOPE_AUTOPILOT", kind: settingServer, def: "on", check: onOff("on", "off")},
 	{name: "RESCAN_DIGEST", kind: settingServer, def: "on", check: onOff("on", "off")},
 
-	// Hunts (Settings ▸ Hunts). The hosts and limits go to the hunt engine (hunt_engine_limits.go).
-	{name: huntAllowHostsEnv, kind: settingOver, check: hostList, noMCP: "every hunt can reach these hosts, so only a person changes them, in Settings, Hunts"},
-	{name: publicURLEnv, kind: settingOver, check: webOrigin, noMCP: "only a person changes it, in Settings, Hunts"},
+	// Hunts (Settings ▸ AutoAi). The hosts and limits go to the hunt engine (hunt_engine_limits.go).
+	{name: huntAllowHostsEnv, kind: settingOver, check: hostList, noMCP: "every hunt can reach these hosts, so only a person changes them, in Settings, AutoAi"},
+	{name: publicURLEnv, kind: settingOver, check: webOrigin, noMCP: "only a person changes it, in Settings, AutoAi"},
 	{name: "ARTEX_TASK_BUDGET_TOKENS", kind: settingOver, def: "0", check: whole(0, 1e12)},
 	{name: "ARTEX_TASK_BUDGET_TURNS", kind: settingOver, def: "0", check: whole(0, 1e9)},
 	{name: "ARTEX_TASK_BUDGET_COST", kind: settingOver, def: "0", check: euros},

@@ -126,6 +126,8 @@ type request struct {
 	usage   bool // the client asked for a usage chunk
 	feature string
 	session string // the same for every call of one conversation
+	picked  bool   // a person chose the model for this agent
+	first   *step  // that model, unless it is one on the Claude plan
 
 	// What is known of Claude, which was asked first: it declined this request, and it
 	// can take the next one.
@@ -222,6 +224,12 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		out.fail(&callError{status: http.StatusBadRequest, msg: err.Error()})
 		return
 	}
+	if pick, ok := SplitPick(req.model); ok {
+		req.picked, req.model = true, pick.Model
+		if s := pick.step(); s.provider != brain.ClaudeCodeID {
+			req.first = &s
+		}
+	}
 	req.feature = feature(r.Header.Get(HeaderAgent))
 	out.stream = req.stream
 	ctx, cancel := context.WithTimeout(r.Context(), g.callLimit)
@@ -231,7 +239,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = out.rc.SetWriteDeadline(time.Time{}) }()
 
 	why := "" // why Claude did not answer
-	models, limit := planModels(r.Header, req.model)
+	models, limit := planModels(r.Header, req)
 	if limit > 0 {
 		why = fmt.Sprintf("this hunt has used its %d planning calls on the Claude plan", limit)
 		w.Header().Set(HeaderPlanLimit, strconv.Itoa(limit))
@@ -278,11 +286,12 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// planModels returns the Claude models that may answer a call for model, in order: that
-// one, then the workers' in its place. limit is the hunt's limit on planning calls when
+// planModels returns the models on the Claude plan that may answer the call, in order: the one
+// it asks for, then the workers' in its place. limit is the hunt's limit on planning calls when
 // that is used up.
-func planModels(h http.Header, model string) (models []string, limit int) {
-	if !isClaude(model) || h.Get(HeaderRole) != "admin" || DeepSeekOnly() {
+func planModels(h http.Header, req *request) (models []string, limit int) {
+	model := req.model
+	if req.first != nil || !isClaude(model) || h.Get(HeaderRole) != "admin" || OnPlan() && !req.picked {
 		return nil, 0
 	}
 	_, _, worker := Models()
@@ -300,9 +309,11 @@ func planModels(h http.Header, model string) (models []string, limit int) {
 // lasts, like a usage limit, else at most once an hour.
 func (g *Gateway) notifyFallback(req *request, why, by string) {
 	log.Printf("[hunt-llm] %s: %s answered by %s: %s", req.feature, req.model, by, why)
-	title := "Hunt planner is running on the worker model"
-	if _, _, worker := Models(); req.model == worker {
-		title = "Hunt workers are running on " + by
+	title := "AutoAi planner is running on the worker model"
+	if _, _, worker := Models(); req.picked {
+		title = "A model you chose for an AutoAi agent does not answer"
+	} else if req.model == worker {
+		title = "AutoAi workers are running on " + by
 	}
 	body := fmt.Sprintf("%s did not answer: %s. %s answers in its place until it does.", req.model, why, by)
 	switch id, off := g.claudePaused(req.model); {
@@ -354,6 +365,11 @@ func (g *Gateway) Models(w http.ResponseWriter, r *http.Request) {
 			if isClaude(m) && g.claudeBlocked(m) == "" {
 				add(m, brain.ClaudeCodeID)
 			}
+		}
+	}
+	for _, p := range Picks() {
+		if p.Provider != OwnProfile && (p.Provider != brain.ClaudeCodeID || r.Header.Get(HeaderRole) == "admin") && g.PickTrouble(p) == "" {
+			add(p.ID(), p.Provider)
 		}
 	}
 	for _, s := range workerChain() {

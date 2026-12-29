@@ -118,7 +118,7 @@ func apiFindingsBulkAdd(c *gin.Context) {
 		rows = append(rows, parsed...)
 	}
 	if len(rows) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "nothing to add — send findings[] or text with at least one '# Title' heading"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nothing to add; send findings[] or text with at least one '# Title' heading"})
 		return
 	}
 	if len(rows) > maxBulkFindings {

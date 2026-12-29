@@ -17,7 +17,7 @@ func TestUpsertManualCredentialRejectsBadInput(t *testing.T) {
 		{"no platform", manualCredentialInput{ProgramSlug: "stc-sso", Login: "a"}, "platform is required"},
 		{"no slug", manualCredentialInput{Platform: "sa", Login: "a"}, "program_slug is required"},
 		{"slug with a path traversal", manualCredentialInput{Platform: "sa", ProgramSlug: "../me/reports", Login: "a"}, "program_slug is required"},
-		{"nothing to store", manualCredentialInput{Platform: "sa", ProgramSlug: "stc-sso"}, "give a login and/or a secret"},
+		{"nothing to store", manualCredentialInput{Platform: "sa", ProgramSlug: "stc-sso"}, "enter a login, a secret or both"},
 		{"unknown account", manualCredentialInput{Platform: "sa", ProgramSlug: "stc-sso", Login: "a", AccountID: 4242}, "no enabled sa account with that id"},
 	}
 	for _, tc := range cases {

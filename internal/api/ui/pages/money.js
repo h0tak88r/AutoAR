@@ -1504,7 +1504,7 @@
         <form id="money-tx-form" class="money-form" autocomplete="off">
           <div class="money-field">
             <label for="money-tx-entry">Entry</label>
-            <input id="money-tx-entry" name="entry" type="text" placeholder="H1 bounty — acme.com" required maxlength="200">
+            <input id="money-tx-entry" name="entry" type="text" placeholder="H1 bounty, acme.com" required maxlength="200">
           </div>
           <div class="money-field">
             <label for="money-tx-date">Date</label>
@@ -1815,7 +1815,7 @@
             <label for="money-thndr-text">Holdings</label>
             <textarea id="money-thndr-text" class="money-code" name="holdings" rows="9" spellcheck="false" placeholder="${esc(THNDR_SAMPLE)}">${esc(prefill)}</textarea>
             <div class="money-hint">
-              One position per line: <code>TICKER SHARES VALUE PNL%</code> — value in EGP, P&amp;L % optional
+              One position per line: <code>TICKER SHARES VALUE PNL%</code>. The value is in EGP, P&amp;L % is optional.
               (<code>COMI 600 38760 12.5</code>, <code>COMI 600sh@38760</code>, tab or comma separated).
               JSON works too: <code>[{"ticker":"COMI","shares":600,"value":38760,"pnl_pct":12.5}]</code>
               or <code>{"holdings":[…],"total_value":97496}</code>.
@@ -1823,7 +1823,7 @@
             </div>
           </div>
           <div class="money-field">
-            <label for="money-thndr-total">Total value (EGP) — optional</label>
+            <label for="money-thndr-total">Total value in EGP (optional)</label>
             <input id="money-thndr-total" name="total_value" type="number" step="any" min="0" placeholder="Sum of holdings">
           </div>
           <div class="money-hint" style="align-self:end">Only fill this in if the account also holds cash on top of its positions.</div>
@@ -1954,7 +1954,7 @@
             <input id="money-rec-notes" name="notes" type="text" maxlength="200" value="${editing ? esc(editing.notes) : ''}" placeholder="Optional">
           </div>
           <div class="money-field money-field-full">
-            <label class="mute-toggle" style="font-size:13px"><input type="checkbox" id="money-rec-active" ${!editing || editing.active ? 'checked' : ''}> Active — book this automatically each month</label>
+            <label class="mute-toggle" style="font-size:13px"><input type="checkbox" id="money-rec-active" ${!editing || editing.active ? 'checked' : ''}> Active: book this every month</label>
           </div>
           <div id="money-rec-error" class="money-form-error" role="alert" hidden></div>
         </form>
@@ -2075,7 +2075,7 @@
         : {};
       const base = window.API || '';
       const res = await fetch(`${base}/api/money/export?format=csv`, { headers });
-      if (res.status === 401) throw new Error('Session expired — sign in again');
+      if (res.status === 401) throw new Error('Session expired. Sign in again.');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);

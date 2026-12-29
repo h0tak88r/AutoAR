@@ -536,7 +536,7 @@ func auditLogin(c *gin.Context, username, action string) {
 func tooManyAttempts(c *gin.Context, d time.Duration) {
 	secs := int(d.Seconds()) + 1
 	c.Header("Retry-After", fmt.Sprintf("%d", secs))
-	c.JSON(http.StatusTooManyRequests, gin.H{"error": fmt.Sprintf("too many failed attempts — retry in %ds", secs)})
+	c.JSON(http.StatusTooManyRequests, gin.H{"error": fmt.Sprintf("too many failed attempts; try again in %d seconds", secs)})
 }
 
 // POST /api/auth/login — accepts { "username": "...", "password": "..." } and
@@ -592,7 +592,7 @@ func apiLocalAuthLogin(c *gin.Context) {
 	if usersExist() {
 		u, err := db.GetUserByUsername(body.Username)
 		if err != nil && !db.IsNoRows(err) {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user database unavailable — try again shortly"})
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user database unavailable; try again in a moment"})
 			return
 		}
 		ok := false
@@ -622,7 +622,7 @@ func apiLocalAuthLogin(c *gin.Context) {
 
 	// (3) Fail closed while the users table can't be read.
 	if usersCountFailed.Load() || !localAuthEnabled() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user database unavailable — try again shortly"})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "user database unavailable; try again in a moment"})
 		return
 	}
 

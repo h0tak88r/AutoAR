@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -43,11 +44,16 @@ func (p Provider) WithSession(id string) Provider {
 	return p
 }
 
+// TakesChat reports whether the provider answers OpenAI chat-completions requests (OpenChat).
+func (p Provider) TakesChat() bool {
+	return p.endpoint != "" && !p.gemini && !p.anthropic && !p.cli && !p.free
+}
+
 // OpenChat posts a ready OpenAI chat-completions body and returns the open
 // response, whatever its status. The caller closes the body and reports the
 // call with RecordUsage. Errors never contain the key.
 func (p Provider) OpenChat(ctx context.Context, body []byte, stream bool) (*http.Response, error) {
-	if p.gemini || p.cli || p.endpoint == "" {
+	if !p.TakesChat() {
 		return nil, fmt.Errorf("%s does not take chat-completions requests", p.Name)
 	}
 	key := p.Key()
@@ -75,7 +81,7 @@ func (p Provider) OpenChat(ctx context.Context, body []byte, stream bool) (*http
 
 // keyLike matches API keys, whole or partly masked, that a provider may quote
 // back in an error.
-var keyLike = regexp.MustCompile(`(?i)\b(?:sk|ahe)[-_][A-Za-z0-9*._-]{6,}|\*{3,}[A-Za-z0-9]+|\b[A-Za-z0-9]{2,8}\*{3,}[A-Za-z0-9]*`)
+var keyLike = regexp.MustCompile(`(?i)\b(?:sk|ahe|hms|vck)[-_][A-Za-z0-9*._-]{6,}|\*{3,}[A-Za-z0-9]+|\b[A-Za-z0-9]{2,8}\*{3,}[A-Za-z0-9]*`)
 
 // ReplyError turns a provider's error reply into a short error without secrets.
 // billing reports that the account has no credit, whatever the status code.
@@ -402,4 +408,63 @@ func parseClaudeReset(text string, now time.Time) time.Time {
 		t = t.AddDate(1, 0, 0)
 	}
 	return t
+}
+
+// ToolModel is a model of a provider's list that an agent with tools can run on.
+type ToolModel struct {
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`    // for people, when the id says nothing
+	Context int    `json:"context,omitempty"` // tokens it reads, 0 when the list does not say
+}
+
+// ToolModels lists the provider's models without those that, by the list, do not chat or take
+// no tools.
+func (p Provider) ToolModels(ctx context.Context) ([]ToolModel, error) {
+	listed, err := p.models(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []ToolModel{}
+	for _, m := range listed {
+		if m.chats() && m.takesTools() && !freeUnfit.MatchString(m.ID) {
+			out = append(out, ToolModel{ID: m.ID, Context: m.reads()})
+		}
+	}
+	slices.SortFunc(out, func(a, b ToolModel) int { return strings.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
+// takesTools is false only when the list says so.
+func (m listedModel) takesTools() bool {
+	var kind string
+	if json.Unmarshal(m.Type, &kind) == nil && kind != "" && kind != "language" && kind != "chat" {
+		return false
+	}
+	var takes []string
+	if json.Unmarshal(m.Parameters, &takes) == nil && len(takes) > 0 {
+		return slices.Contains(takes, "tools")
+	}
+	var can struct {
+		Tools struct {
+			Supported *bool `json:"supported"`
+		} `json:"tools"`
+	}
+	_ = json.Unmarshal(m.Capabilities, &can)
+	return can.Tools.Supported == nil || *can.Tools.Supported
+}
+
+// reads is how many tokens the model reads, 0 when the list does not say.
+func (m listedModel) reads() int {
+	var limit struct {
+		Context float64 `json:"context"`
+	}
+	_ = json.Unmarshal(m.Limit, &limit)
+	n := limit.Context
+	for _, raw := range []json.RawMessage{m.Length, m.Window} {
+		var v float64
+		if json.Unmarshal(raw, &v) == nil && v > 0 {
+			n = v
+		}
+	}
+	return int(n)
 }

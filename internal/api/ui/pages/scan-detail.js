@@ -1373,7 +1373,7 @@
  reportAiBtn.disabled = true; reportAiBtn.textContent = ' Generating…';
  try {
  const res = await apiPost('/api/findings/report-batch', { findings });
- showReportModal(`AI Report — ${picked.length} finding(s)`, String(res.report || '').trim() || '(empty response)');
+ showReportModal(`AI report on ${picked.length} finding${picked.length === 1 ? '' : 's'}`, String(res.report || '').trim() || '(empty response)');
  } catch (e) {
  showToast('error', 'Report failed', e.message || String(e));
  } finally {

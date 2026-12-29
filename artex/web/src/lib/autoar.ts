@@ -33,3 +33,19 @@ export function appPath(path: unknown): string | null {
     return null;
   }
 }
+
+// The notice that hunts run without target approvals, or with Turbo, can be closed. What is
+// remembered is how many there were: with more of them it says something new and comes back.
+export const CLOSED_GATE_NOTICE_KEY = "autoar-hunt:gate-notice-closed";
+
+export type GateNotice = { ungated: number; turbo: number };
+
+export const gateNoticeMark = ({ ungated, turbo }: GateNotice): string => `${ungated},${turbo}`;
+
+// stillClosed is what to remember from now on, or null when the notice is to be seen. Hunts that
+// are over no longer count, so the next one shows it again.
+export function stillClosed(mark: string | null, now: GateNotice): string | null {
+  const closed = /^(\d+),(\d+)$/.exec(mark ?? "");
+  if (!closed || now.ungated > Number(closed[1]) || now.turbo > Number(closed[2])) return null;
+  return gateNoticeMark(now);
+}

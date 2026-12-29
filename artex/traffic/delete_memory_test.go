@@ -53,7 +53,7 @@ func TestGuardRemembersWhatAHuntMade(t *testing.T) {
 	}
 	playHistory(t, tr, "1", `
 	GET /api/tickets
-	200 [{"id":7,"title":"Printer"}]
+	200 [{"id":7,"title":"Printer"},{"id":60,"title":"Scanner","reporter":{"id":9,"email":"victim@example.com"}}]
 	POST /api/tickets {"title":"first"}
 	201 {"id":31}
 	POST /api/tickets {"title":"Printer"}
@@ -66,7 +66,7 @@ func TestGuardRemembersWhatAHuntMade(t *testing.T) {
 	201 {"id":70}`)
 	busy(20)
 
-	if why := askGuard(t, tr, `DELETE /api/tickets/31`); !strings.Contains(why, "still reading") {
+	if why := askGuard(t, tr, `DELETE /api/tickets/40`); !strings.Contains(why, "still reading") {
 		t.Errorf("before the guard has read everything: %q", why)
 	}
 	caughtUp(t, tr)
@@ -75,10 +75,16 @@ func TestGuardRemembersWhatAHuntMade(t *testing.T) {
 		if why := askGuard(t, tr, `DELETE /api/tickets/31`); why != "" {
 			t.Errorf("%s: its own ticket: %s", when, why)
 		}
-		for id, says := range map[string]string{"7": "nothing that this hunt created", "32": "deleted it already", "33": "nothing that this hunt created", "70": "nothing that this hunt created"} {
-			if why := askGuard(t, tr, `DELETE /api/tickets/`+id); !strings.Contains(why, says) || strings.Contains(why, "still reading") {
+		for id, says := range map[string]string{"31": "", "7": "nothing that this hunt created", "32": "deleted it already", "33": "nothing that this hunt created", "70": "nothing that this hunt created"} {
+			if why := askGuard(t, tr, `DELETE /api/tickets/`+id); why != "" {
 				t.Errorf("%s: ticket %s: %q", when, id, why)
 			}
+			if why := corpusRefusal(t, tr, "1", `DELETE /api/tickets/`+id); !strings.Contains(why, says) || (why == "") != (says == "") {
+				t.Errorf("%s: what is known of ticket %s: %q", when, id, why)
+			}
+		}
+		if why := askGuard(t, tr, `DELETE /api/tickets/60`); !strings.Contains(why, `"60" belongs to somebody`) || strings.Contains(why, "still reading") {
+			t.Errorf("%s: a stranger's ticket: %q", when, why)
 		}
 	}
 	stands("after the first reading")
@@ -106,9 +112,8 @@ func TestGuardRemembersWhatAHuntMade(t *testing.T) {
 	}
 
 	// Another hunt made none of them, and what is kept outlives the recorded traffic.
-	method, u, h, body := corpusRequest(t, `DELETE /api/tickets/31`)
-	if tr.CheckRequest("2", method, u, h, body) == "" {
-		t.Error("another hunt may delete the ticket")
+	if corpusRefusal(t, tr, "2", `DELETE /api/tickets/31`) == "" {
+		t.Error("another hunt has the ticket as its own")
 	}
 	if _, _, err := tr.DeleteAll(); err != nil {
 		t.Fatal(err)
@@ -139,7 +144,7 @@ func TestGuardRemembersWhatBecameOfIt(t *testing.T) {
 		tr.deletes.read = nil
 		tr.deletes.mu.Unlock()
 		why := askGuard(t, tr, `POST /api/projects/12/archive`)
-		if caughtUp(t, tr); why == "" || i == 1 && !strings.Contains(why, "somebody else as its owner") {
+		if caughtUp(t, tr); why == "" || i == 1 && !strings.Contains(why, `"12" belongs to somebody`) {
 			t.Errorf("a project that was given away: %q", why)
 		}
 	}
@@ -248,7 +253,7 @@ func TestGuardKeepsWhatItOnceSaw(t *testing.T) {
 		tr.deletes.mu.Unlock()
 		askGuard(t, tr, `DELETE /api/tickets/7`)
 		caughtUp(t, tr)
-		if why := askGuard(t, tr, `DELETE /api/tickets/7`); !strings.Contains(why, "nothing that this hunt created") {
+		if why := corpusRefusal(t, tr, "1", `DELETE /api/tickets/7`); !strings.Contains(why, "nothing that this hunt created") {
 			t.Errorf("%s: %q", when, why)
 		}
 	}

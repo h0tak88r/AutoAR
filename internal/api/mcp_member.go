@@ -319,6 +319,7 @@ func apiMCPMemberTokenRevoke(c *gin.Context) {
 		return
 	}
 	mcpMemberLastSeen.Delete(id)
+	pauseSchedulesOf("mcp-member:" + removed.Label) // the hunts it has scheduled
 	auditActor(currentUsername(c), "mcp.member_token.revoke", id, removed.Label)
 	c.JSON(http.StatusOK, gin.H{"revoked": id})
 }

@@ -184,7 +184,7 @@ var mcpTools = []mcpTool{
 			"bounty_only":           boolProp("only programs that pay"),
 		})},
 	{Name: "rescan_digest_status",
-		Description: "Continuous re-scan + periodic digest (an extension of the Monitor page). The re-scan re-runs a subdomain monitor target's scan on a configurable interval and/or when the monitor finds a new asset (reusing the normal scan path under a concurrency cap); the digest posts a periodic summary of new findings, monitor status changes and newly-covered hunt cells to the monitoring Discord channel. Both OFF by default. Returns the config, per-target re-scan state and when the next digest is due. An admin changes it with settings, action=set, key=rescan_digest_config, value = the fields of the config to change, as JSON.",
+		Description: "Continuous re-scan + periodic digest (an extension of the Monitor page). The re-scan re-runs a subdomain monitor target's scan on a configurable interval and/or when the monitor finds a new asset (reusing the normal scan path under a concurrency cap); the digest posts a periodic summary of new findings, monitor status changes and newly-covered hunt cells to the monitoring Discord channel. Both OFF by default. Returns the config, per-target re-scan state and when the next digest is due. Change it with settings, action=set, key=rescan_digest_config, value = the fields of the config to change, as JSON.",
 		InputSchema: obj(nil)},
 	{Name: "get_finding",
 		Description: "Load one finding by id, with its evidence, its report, the report's readiness check, its comments and which files it has (finding_files reads them).",
@@ -291,7 +291,7 @@ var mcpTools = []mcpTool{
 			"id":     intProp("finding id"),
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "instead of id: queue many reports (max 200) and return at once"},
 			"action": map[string]any{"type": "string", "enum": []string{"write", "check", "rewrite"}, "description": "write = write it anew from the evidence; a text that a person or an agent saved is only checked. rewrite = replace such a text too. check = only check the text there is, after you changed it. Left out: the stored report, written now if there is none"},
-			"requests": map[string]any{"type": "array", "description": "further captured requests of a hunt that belong in the report, by the traffic id shown under Hunt, Traffic. Not an id from captured_traffic: put those into the finding with captured_traffic action=attach",
+			"requests": map[string]any{"type": "array", "description": "further captured requests of a hunt that belong in the report, by the traffic id shown under AutoAi, Evidence, Traffic. Not an id from captured_traffic: put those into the finding with captured_traffic action=attach",
 				"items": map[string]any{"type": "object", "properties": map[string]any{"id": strProp("traffic id"), "shows": strProp("what it proves, one sentence"),
 					"kind": map[string]any{"type": "string", "enum": writeup.Kinds()}}, "required": []string{"id"}}},
 		})},
@@ -448,7 +448,7 @@ var mcpTools = []mcpTool{
 			"confirm":     strProp("the same scan_id once more (action=delete)"),
 		}, "action", "scan_id")},
 	{Name: "settings",
-		Description: "Dashboard settings and stored secrets. action=list (every setting there is, with its value and whether that is saved, set on the server or the default; of a secret only whether it is set) | get (one, masked) | set (only a setting that list names, with the checks of the Settings page, and it is kept over a restart; empty clears it: a key is gone, and what list calls set on the server counts again for the CVE runs, the watchers and the limits. What decides on sign-in, approvals, or the hosts and the mail that hunts may reach is never set here. CVE_RADAR, RACE_PASS, POCDAY and NUCLEI_TEMPLATE_AUTORUN switch the CVE runs, ARTEX_TASK_BUDGET_* and ARTEX_INTENT_BUDGET_* limit a hunt and one of its checks, rescan_digest_config and scope_autopilot_config take the fields to change as JSON; AUTOAR_MAX_CONCURRENT_SCANS=1..50 changes how many scans run at once, live; DISCORD_CHANNEL_DEFAULT and DISCORD_CHANNEL_<CATEGORY> hold the channel ids of the Discord bot, e.g. FINDINGS, SCANS, MONEY; WEBHOOK_<CATEGORY>_MUTED=true silences one; HUNT_SIGNUP_ALIASES holds the researcher addresses hunts sign up with, one each @wearehackerone.com, @bugcrowdninja.com, @intigriti.me; HUNT_MAIL_ALL=on, read-only here, says that hunts may read all mail of the connected Gmail accounts) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited) | discord (which Discord channel each kind of message goes to, and what is muted) | set_discord (change that for one category; change it only when the person asked for it) | channels (the Discord channels the bot sees, with their ids) | test_discord (send a test message to the channel of one category). The bot's token and the addresses of webhooks are typed in Settings, Notifications, and never shown.",
+		Description: "Dashboard settings and stored secrets. action=list (every setting there is, with its value and whether that is saved, set on the server or the default; of a secret only whether it is set) | get (one, masked) | set (only a setting that list names, with the checks of the Settings page, and it is kept over a restart; empty clears it: a key is gone, and what list calls set on the server counts again for the CVE runs, the watchers and the limits. What decides on sign-in, approvals, or the hosts and the mail that hunts may reach is never set here. CVE_RADAR, RACE_PASS, POCDAY and NUCLEI_TEMPLATE_AUTORUN switch the CVE runs, ARTEX_TASK_BUDGET_* and ARTEX_INTENT_BUDGET_* limit a hunt and one of its checks, rescan_digest_config and scope_autopilot_config take the fields to change as JSON; AUTOAR_MAX_CONCURRENT_SCANS=1..50 changes how many scans run at once, live; DISCORD_CHANNEL_DEFAULT and DISCORD_CHANNEL_<CATEGORY> hold the channel ids of the Discord bot, e.g. FINDINGS, SCANS, MONEY; WEBHOOK_<CATEGORY>_MUTED=true silences one; HUNT_SIGNUP_ALIASES holds the researcher addresses hunts sign up with, @wearehackerone.com, @bugcrowdninja.com or @intigriti.me, with commas: a hunt uses the first at its program's platform, or the signup_address it is given; HUNT_MAIL_ALL=on, read-only here, says that hunts may read all mail of the connected Gmail accounts) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited) | discord (which Discord channel each kind of message goes to, and what is muted) | set_discord (change that for one category; change it only when the person asked for it) | channels (the Discord channels the bot sees, with their ids) | test_discord (send a test message to the channel of one category). The bot's token and the addresses of webhooks are typed in Settings, Notifications, and never shown.",
 		InputSchema: obj(map[string]any{
 			"action":   strProp("list | get | set | reveal | discord | set_discord | channels | test_discord"),
 			"key":      strProp("setting key, e.g. GITHUB_TOKEN, CVE_RADAR"),
@@ -614,10 +614,12 @@ var mcpTools = []mcpTool{
 			"limit":      intProp("max rows (action=list; default 100)"),
 			"offset":     intProp("rows to skip (action=list)"),
 		}, "action")}, {Name: "test_accounts",
-		Description: "Test accounts YOU hold on one target host — the attacker / victim / admin logins you registered (or were handed) to test IDOR, account takeover or privilege escalation. Save each one as soon as it exists, and list before you register: if the host already has accounts, sign in with them instead of making new ones. Not the logins a platform issues per program (those are `credentials`) and not keys the target leaked (`found_secrets`). action=add (host, login, secret, role, login_url, note; the program is resolved from the host; the same login on the same host updates that row — a new password replaces the old; audited, password never echoed) | list (passwords hidden; filters target = a domain and everything under it, program, role) | reveal (one id: login + password, and as former_secrets the passwords that hunts replaced; audited) | delete (one id; audited) | forget_sign_in (id, site). sign_ins in the list are the sign-ins that hunts start with: a person signs in once in the browser of a hunt and saves it there; state is ok or expired, and what is in them is never shown.",
+		Description: "Test accounts YOU hold on one target host — the attacker / victim / admin logins you registered (or were handed) to test IDOR, account takeover or privilege escalation. Save each one as soon as it exists, and list before you register: if the host already has accounts, sign in with them instead of making new ones. Not the logins a platform issues per program (those are `credentials`) and not keys the target leaked (`found_secrets`). action=add (host, login, secret, role, login_url, note; the program is resolved from the host; the same login on the same host updates that row — a new password replaces the old; audited, password never echoed) | import (text = what a .txt or .csv file holds: a table whose first line names the columns, as password managers export it, or one account per line as site,login,password or login:password; host = the site of lines without one; check=true reads it and saves nothing; returns the ids, and what was left out by line) | list (passwords hidden; filters target = a domain and everything under it, program, role) | reveal (one id: login + password, and as former_secrets the passwords that hunts replaced; audited) | delete (one id; audited) | forget_sign_in (id, site). sign_ins in the list are the sign-ins that hunts start with: a person signs in once in the browser of a hunt and saves it there; state is ok or expired, and what is in them is never shown.",
 		InputSchema: obj(map[string]any{
-			"action":    strProp("add | list | reveal | delete | forget_sign_in"),
+			"action":    strProp("add | import | list | reveal | delete | forget_sign_in"),
 			"id":        intProp("row id (reveal / delete / forget_sign_in)"),
+			"text":      strProp("the whole text of the file, up to 1 MB and 1000 accounts (action=import)"),
+			"check":     boolProp("say what the file has and save nothing (action=import)"),
 			"site":      strProp("the site of the saved sign-in to remove, as in the list (action=forget_sign_in)"),
 			"confirm":   strProp("the same id once more (action=delete)"),
 			"host":      strProp("host the account lives on, e.g. app.example.com; taken from login_url when omitted (action=add)"),
@@ -732,7 +734,7 @@ var mcpAliases = map[string]map[string]string{
 		"update": "update_found_secret", "delete": "delete_found_secret",
 	},
 	"test_accounts": {
-		"add": "add_test_account", "list": "list_test_accounts", "reveal": "reveal_test_account", "delete": "delete_test_account",
+		"add": "add_test_account", "import": "import_test_accounts", "list": "list_test_accounts", "reveal": "reveal_test_account", "delete": "delete_test_account",
 		"forget_sign_in": "forget_test_account_sign_in",
 	},
 	"security_lab": {
@@ -1373,6 +1375,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpDeleteFoundSecret(args)
 	case "add_test_account":
 		return mcpAddTestAccount(args)
+	case "import_test_accounts":
+		return mcpImportTestAccounts(args)
 	case "list_test_accounts":
 		return mcpListTestAccounts(args)
 	case "reveal_test_account":
