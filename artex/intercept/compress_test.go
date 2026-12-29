@@ -10,6 +10,7 @@ import (
 // Scanning it opened approval requests for a compression that never connects
 // anywhere, and the round was denied.
 func TestCompressDeclaresNoTargets(t *testing.T) {
+	t.Parallel()
 	in, err := json.Marshal(map[string]any{
 		"content": []map[string]string{{
 			"startId": "m00119",

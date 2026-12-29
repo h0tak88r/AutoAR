@@ -8,6 +8,7 @@ import (
 )
 
 func TestReplayCaptured(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	start := time.Unix(1_800_000_000, 0)
 	add := func(id string, offset int64, method, url, task string, incomplete int) {
@@ -63,6 +64,7 @@ func TestReplayCaptured(t *testing.T) {
 }
 
 func TestReplayCapturedPaginatesPastScanLimit(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	start := time.Unix(1_800_000_000, 0)
 	tx, err := tr.DB().Begin()

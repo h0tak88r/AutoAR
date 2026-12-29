@@ -275,6 +275,7 @@ func TestOperatorResumeClearsNeedsAttention(t *testing.T) {
 
 // The batch control endpoint keeps accepting only pause and resume.
 func TestBatchControlRefusesResumePlanning(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	req := httptest.NewRequest(http.MethodPost, "/api/tasks/control/batch", strings.NewReader(`{"task_ids":["1"],"action":"resume_planning"}`))
 	rec := httptest.NewRecorder()

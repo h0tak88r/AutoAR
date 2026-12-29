@@ -70,6 +70,7 @@ func TestPromoteStagedUploadsCopiesIntoTheRunDirectory(t *testing.T) {
 // A description that names no staging path is returned untouched, and nothing is
 // created under tasks/.
 func TestPromoteStagedUploadsLeavesOrdinaryDescriptionsAlone(t *testing.T) {
+	t.Parallel()
 	s, dir := newStagedServer(t)
 	description := "Scan https://target.lab.local/api and report the findings."
 	out, err := s.promoteStagedUploads(9, description)
@@ -88,6 +89,7 @@ func TestPromoteStagedUploadsLeavesOrdinaryDescriptionsAlone(t *testing.T) {
 // text and is reported: the task must still be created, but the operator has to
 // know the attachment did not come along.
 func TestPromoteStagedUploadsReportsWhatItCouldNotPromote(t *testing.T) {
+	t.Parallel()
 	s, dir := newStagedServer(t)
 	missing := filepath.Join(dir, "drafts", "dr_x", "uploads", "gone.txt")
 	if err := os.MkdirAll(filepath.Dir(missing), 0o755); err != nil {
@@ -106,6 +108,7 @@ func TestPromoteStagedUploadsReportsWhatItCouldNotPromote(t *testing.T) {
 // followed: the workspace root refuses it, the path stays as it was, and no copy
 // of the outside file appears in the run directory.
 func TestPromoteStagedUploadsRefusesASymlinkOutOfTheWorkspace(t *testing.T) {
+	t.Parallel()
 	s, dir := newStagedServer(t)
 	outside := filepath.Join(t.TempDir(), "secret.txt")
 	if err := os.WriteFile(outside, []byte("not yours"), 0o600); err != nil {
@@ -260,6 +263,7 @@ func TestPromoteStagedUploadsKeepsSameNamedSourcesApart(t *testing.T) {
 // Outside sandbox mode Bash runs on the host and nothing is mounted at
 // /workspace, so the promoted file has to be named by its host path there.
 func TestPromoteStagedUploadsUsesTheHostPathWithoutSandbox(t *testing.T) {
+	t.Parallel()
 	s, dir := newStagedServer(t)
 	staged := filepath.Join(dir, "drafts", "dr_loc", "uploads", "notes.txt")
 	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
@@ -424,6 +428,7 @@ func TestPromoteStagedUploadsReportsAMissingNameWithLeadingPunctuation(t *testin
 // client that goes away must not keep the goroutine, and any company gate it
 // holds, waiting for the creation in progress.
 func TestCreateTaskHonorsContextWhileWaitingForTheCreationGate(t *testing.T) {
+	t.Parallel()
 	m := &Manager{}
 	m.lockCreate()
 	defer m.unlockCreate()
@@ -438,6 +443,7 @@ func TestCreateTaskHonorsContextWhileWaitingForTheCreationGate(t *testing.T) {
 // one: a description of repeated staging prefixes must not make every reference
 // scan the rest of the text.
 func TestPromoteStagedUploadsStopsALeftoverNameAtASlash(t *testing.T) {
+	t.Parallel()
 	s, dir := newStagedServer(t)
 	staged := filepath.Join(dir, "drafts", "dr_ab12", "uploads")
 	if err := os.MkdirAll(staged, 0o755); err != nil {

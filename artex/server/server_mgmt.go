@@ -239,6 +239,13 @@ func (s *Server) abortTaskDelete(taskID string) {
 			keepPaused = false
 		}
 	}
+	// An automatic hold can still be waiting for cleanup or its queue
+	// write. The running row alone cannot authorize lifting that barrier.
+	if !keepPaused && s.m != nil {
+		if task, ok := s.m.Task(taskID); ok {
+			keepPaused = task.localPauseIncomplete || task.pendingQueueMode != "" || task.mirroredStopCleanupOwed()
+		}
+	}
 	s.engine.AbortDelete(taskID, keepPaused)
 }
 

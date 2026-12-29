@@ -8,6 +8,7 @@ import (
 )
 
 func TestCanonicalCoverageRiskAreas(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		raw  string
@@ -88,6 +89,7 @@ func TestCanonicalCoverageRiskAreas(t *testing.T) {
 }
 
 func TestBuildCoverageLedgerMatchesAliasMandatoryClasses(t *testing.T) {
+	t.Parallel()
 	// Canonical entry satisfies equivalent single-class alias mandatory label.
 	l := BuildCoverageLedger(
 		[]CoverageEntry{{Surface: "/v1/orders", RiskArea: "idor_bola", Outcome: OutcomeNoIssueFound, Evidence: "fact#1"}},

@@ -366,6 +366,7 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 }
 
 func TestValidatePassword(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, pw string
 		wantErr  bool
@@ -388,6 +389,7 @@ func TestValidatePassword(t *testing.T) {
 }
 
 func TestExtractTokenCaseInsensitiveBearer(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		header string
 		want   string
@@ -412,6 +414,7 @@ func TestExtractTokenCaseInsensitiveBearer(t *testing.T) {
 }
 
 func TestOriginMatchesRequestValidation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		origin string
@@ -443,6 +446,7 @@ func TestOriginMatchesRequestValidation(t *testing.T) {
 }
 
 func TestLoopbackOriginValidation(t *testing.T) {
+	t.Parallel()
 	r := httptest.NewRequest("GET", "/", nil)
 	r.Host = "localhost:8787"
 	r.Header.Set("Origin", "http://127.0.0.1:3000")

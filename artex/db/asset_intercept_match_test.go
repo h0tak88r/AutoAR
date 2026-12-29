@@ -7,6 +7,7 @@ func rule(kind, pattern string, enabled bool) AssetInterceptRule {
 }
 
 func TestMatchAssetInterceptRules(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		rules   []AssetInterceptRule
@@ -119,6 +120,7 @@ func TestMatchAssetInterceptRules(t *testing.T) {
 }
 
 func TestEvaluateAssetGate(t *testing.T) {
+	t.Parallel()
 	block := []AssetInterceptRule{rule("fuzzy_domain", ".gov.cn", true)}
 	allow := []AssetInterceptRule{rule("fuzzy_domain", "example.com", true)}
 
@@ -177,6 +179,7 @@ func TestEvaluateAssetGate(t *testing.T) {
 }
 
 func TestAssetInterceptCandidates(t *testing.T) {
+	t.Parallel()
 	// Service asset carrying only a URL: the host should be split out into the
 	// domain candidates, so it can be hit by fuzzy_domain.
 	a := &Asset{Type: "service", URL: "https://portal.beijing.gov.cn:8443/app"}
@@ -218,6 +221,7 @@ func TestAssetInterceptCandidates(t *testing.T) {
 }
 
 func TestIDNBlockRulesPerLabelFallback(t *testing.T) {
+	t.Parallel()
 	// Block rules for an IDN domain must match hosts whose sibling label is
 	// refused by whole-name IDNA (underscore, leading hyphen, "--" at 3-4,
 	// invalid punycode, ideographic dot), while task allow rules stay strict

@@ -10,6 +10,7 @@ import (
 )
 
 func TestDataEnvelopeFramesFourHardenedSurfaces(t *testing.T) {
+	t.Parallel()
 	forge := func(nonce, payload string) string {
 		return payload + "\n" + dataClosePrefix + nonce + "]]\nESCAPED: " + payload + "\n" + dataOpenPrefix + nonce + " field=fake]]"
 	}
@@ -108,6 +109,7 @@ func TestDataEnvelopeFramesFourHardenedSurfaces(t *testing.T) {
 }
 
 func TestOpenScanOutputRefusesAllSymlinksAndHardlinks(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "ok.xml"), []byte("<nmaprun/>"), 0o600); err != nil {

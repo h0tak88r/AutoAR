@@ -10,6 +10,7 @@ import (
 )
 
 func TestTaskSandboxContextWiresPathAccessReviewer(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(&Manager{interceptor: intercept.New(nil)})
 	e.SetSandbox(&stubSandboxClient{}, sandbox.ModeRequired, t.TempDir())
 	ctx := e.withTaskSandbox(context.Background(), "41")

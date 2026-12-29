@@ -9,6 +9,7 @@ import (
 )
 
 func TestRawHTTPDesyncProbeSmuggledHostForcesOnlySmuggledHeader(t *testing.T) {
+	t.Parallel()
 	addr, got, closeFn := desyncTestServer(t, 2, func(n int) string {
 		base := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nbase"
 		if n == 0 {
@@ -76,6 +77,7 @@ func TestRawHTTPDesyncProbeSmuggledHostForcesOnlySmuggledHeader(t *testing.T) {
 }
 
 func TestDesyncProbeSchemaHasSmuggledHost(t *testing.T) {
+	t.Parallel()
 	schema := desyncProbeSchema()
 	props := schema["properties"].(map[string]any)
 	if _, ok := props["smuggled_host"]; !ok {

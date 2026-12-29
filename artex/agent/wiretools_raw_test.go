@@ -27,6 +27,7 @@ func (f *fakeTransportRecorder) ObserveTransportError(taskID, method, rawURL str
 }
 
 func TestRawHTTPToolRawWireSequenceRecordsEveryResponse(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +102,7 @@ func TestRawHTTPToolRawWireSequenceRecordsEveryResponse(t *testing.T) {
 }
 
 func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +139,7 @@ func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
 }
 
 func TestRawHTTPToolRejectsOversizedSequence(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
 	requests := make([]map[string]any, 5)
@@ -154,6 +157,7 @@ func TestRawHTTPToolRejectsOversizedSequence(t *testing.T) {
 }
 
 func TestRawHTTPToolRejectsTopLevelOptionsWithRequests(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
 	in, _ := json.Marshal(map[string]any{
@@ -170,6 +174,7 @@ func TestRawHTTPToolRejectsTopLevelOptionsWithRequests(t *testing.T) {
 }
 
 func TestRaceHTTPRejectsRawWireInH2Mode(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
 	in, _ := json.Marshal(map[string]any{
@@ -189,6 +194,7 @@ func TestRaceHTTPRejectsRawWireInH2Mode(t *testing.T) {
 }
 
 func TestRecordingWireURLUsesRawTargetPath(t *testing.T) {
+	t.Parallel()
 	req := wire.RawHTTPRequest{
 		URL:     "http://app.example.test:8080/declared",
 		RawWire: []byte("POST /actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n"),
@@ -262,6 +268,7 @@ func TestRawHTTPToolNotifiesTransportFailure(t *testing.T) {
 }
 
 func TestWireURLPreservesAbsoluteFormPathWithoutQuery(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		raw  string
 		want string

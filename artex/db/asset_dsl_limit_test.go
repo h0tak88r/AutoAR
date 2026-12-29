@@ -6,6 +6,7 @@ import (
 )
 
 func TestParseDSLRejectsDeepNesting(t *testing.T) {
+	t.Parallel()
 	deep := strings.Repeat("(", dslMaxDepth+1) + "a" + strings.Repeat(")", dslMaxDepth+1)
 	if _, err := ParseDSL(deep); err == nil {
 		t.Fatal("deep nesting accepted")
@@ -17,6 +18,7 @@ func TestParseDSLRejectsDeepNesting(t *testing.T) {
 }
 
 func TestParseDSLRejectsOversize(t *testing.T) {
+	t.Parallel()
 	if _, err := ParseDSL(strings.Repeat("a", dslMaxLen+1)); err == nil {
 		t.Fatal("oversize query accepted")
 	}

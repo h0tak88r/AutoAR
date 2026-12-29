@@ -12,6 +12,7 @@ import (
 
 // Pure: FindingDTO carries both reasoning fields and omits them when empty.
 func TestFindingDTOReasoningFields(t *testing.T) {
+	t.Parallel()
 	d := findingFromDB(&db.DBFinding{ID: 1, Counterevidence: "blocked by WAF", ConfidenceRationale: "row of tenant B returned"}, nil)
 	if d.Counterevidence != "blocked by WAF" || d.ConfidenceRationale != "row of tenant B returned" {
 		t.Fatalf("DTO lost reasoning fields: %+v", d)
@@ -27,6 +28,7 @@ func TestFindingDTOReasoningFields(t *testing.T) {
 }
 
 func TestFindingDTOReportState(t *testing.T) {
+	t.Parallel()
 	raw, _ := json.Marshal(findingFromDB(&db.DBFinding{ID: 1}, nil))
 	if !strings.Contains(string(raw), `"report_state":"none"`) {
 		t.Fatalf("empty report_state should serialize as none: %s", raw)
@@ -38,6 +40,7 @@ func TestFindingDTOReportState(t *testing.T) {
 }
 
 func TestFindingDTONameFallback(t *testing.T) {
+	t.Parallel()
 	// Legacy standalone DBFinding row with empty name derives from summary.
 	d := findingFromDB(&db.DBFinding{
 		ID:        163,
@@ -86,6 +89,7 @@ func TestFindingDTONameFallback(t *testing.T) {
 }
 
 func TestFindingDTOAddsKnownCWEAndNormalizesSeverity(t *testing.T) {
+	t.Parallel()
 	d := findingFromDB(&db.DBFinding{ID: 1, VulnClass: "cwe-79", Severity: " Moderate "}, nil)
 	if d.CWE != "CWE-79" || d.Severity != db.SeverityMedium {
 		t.Fatalf("canonical CWE/severity = %q/%q, want CWE-79/medium", d.CWE, d.Severity)
@@ -108,6 +112,7 @@ func TestFindingDTOAddsKnownCWEAndNormalizesSeverity(t *testing.T) {
 }
 
 func TestFindingDTODerivesCVSSFromVector(t *testing.T) {
+	t.Parallel()
 	d := findingFromDB(&db.DBFinding{ID: 1, Severity: "high",
 		CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}, nil)
 	if d.CVSSVector != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" ||

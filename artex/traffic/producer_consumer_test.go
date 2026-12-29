@@ -34,6 +34,7 @@ func seedFlowExchange(t *testing.T, tr *Traffic, method, rawURL string, reqHdr h
 }
 
 func TestObjectFlowDetectsCrossActorOverlapAndUntestedBOLA(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	aliceHdr := http.Header{"Authorization": {"Bearer alice-secret-jwt-token"}}
 	bobHdr := http.Header{"Authorization": {"Bearer bob-secret-jwt-token"}}
@@ -108,6 +109,7 @@ func TestObjectFlowDetectsCrossActorOverlapAndUntestedBOLA(t *testing.T) {
 }
 
 func TestObjectFlowIDKeyRules(t *testing.T) {
+	t.Parallel()
 	for key, want := range map[string]bool{
 		"id": true, "order_id": true, "orderId": true, "orderID": true, "ORDER_ID": true, "userid": true, "jobid": true,
 		"itemid": true, "invoice-uuid": true, "parent_ref": true, "author_id": true, "authorId": true,
@@ -132,6 +134,7 @@ func TestObjectFlowIDKeyRules(t *testing.T) {
 // "paid": 100 read as one, any route that later carries 100 became a
 // consumer of it.
 func TestObjectFlowIgnoresValuesOfNonIDKeys(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	alice := http.Header{"Authorization": {"Bearer alice-secret-jwt-token"}}
 	bob := http.Header{"Authorization": {"Bearer bob-secret-jwt-token"}}
@@ -152,6 +155,7 @@ func TestObjectFlowIgnoresValuesOfNonIDKeys(t *testing.T) {
 // A state-changing consumer route gets a warning in its next step: the replay
 // a candidate leads to must not hit somebody else's object with a DELETE.
 func TestObjectFlowWarnsOnStateChangingConsumer(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	alice := http.Header{"Authorization": {"Bearer alice-secret-jwt-token"}}
 	bob := http.Header{"Authorization": {"Bearer bob-secret-jwt-token"}}
@@ -180,6 +184,7 @@ func TestObjectFlowWarnsOnStateChangingConsumer(t *testing.T) {
 }
 
 func TestObjectFlowPortFiltering(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	alice := http.Header{"Authorization": {"Bearer alice-secret-jwt-token"}}
 	bob := http.Header{"Authorization": {"Bearer bob-secret-jwt-token"}}
@@ -215,6 +220,7 @@ func TestObjectFlowPortFiltering(t *testing.T) {
 }
 
 func TestObjectFlowToolContract(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var found bool
 	for _, tool := range tr.Tools() {

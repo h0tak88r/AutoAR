@@ -11,6 +11,7 @@ import (
 )
 
 func TestTraceExactCorrelationAndSnapshot(t *testing.T) {
+	t.Parallel()
 	ctx, trace := WithTrace(context.Background(), "save report", []db.InterceptContextEntry{{Kind: "user", Text: "prior message"}})
 	trace.Start("call-a", "Write", []byte(`{"path":"a","n":12345678901234567890}`))
 	trace.Append(db.InterceptContextEntry{Kind: "text", Text: "later context"})
@@ -40,6 +41,7 @@ func TestTraceExactCorrelationAndSnapshot(t *testing.T) {
 // into intercept_pending (and from there into the task archive). Decision
 // metadata and correlation must survive so the execution result still binds.
 func TestAuditAllowDropsSnapshot(t *testing.T) {
+	t.Parallel()
 	ctx, trace := WithTrace(context.Background(), "a long user prompt", []db.InterceptContextEntry{{Kind: "user", Text: "prior message"}})
 	input := []byte(`{"path":"a"}`)
 	trace.Start("call-a", "Write", input)
@@ -62,6 +64,7 @@ func TestAuditAllowDropsSnapshot(t *testing.T) {
 }
 
 func TestTraceIdenticalParallelCallsAreNeverGuessed(t *testing.T) {
+	t.Parallel()
 	ctx, trace := WithTrace(context.Background(), "test", nil)
 	input := []byte(`{"command":"pwd"}`)
 	trace.Start("first", "Bash", input)
@@ -80,6 +83,7 @@ func TestTraceIdenticalParallelCallsAreNeverGuessed(t *testing.T) {
 }
 
 func TestTraceSequentialIdenticalCallsAndRunIsolation(t *testing.T) {
+	t.Parallel()
 	ctx, trace := WithTrace(context.Background(), "test", nil)
 	input := []byte(`{}`)
 	trace.Start("a", "Read", input)
@@ -95,6 +99,7 @@ func TestTraceSequentialIdenticalCallsAndRunIsolation(t *testing.T) {
 }
 
 func TestTraceBoundsAndMissingResult(t *testing.T) {
+	t.Parallel()
 	ctx, trace := WithTrace(context.Background(), strings.Repeat("ab", promptLimit), nil)
 	for range contextLimit + 5 {
 		trace.Append(db.InterceptContextEntry{Kind: "text", Text: strings.Repeat("xy", entryLimit)})
@@ -118,6 +123,7 @@ func TestTraceBoundsAndMissingResult(t *testing.T) {
 }
 
 func TestTraceConcurrentDistinctCalls(t *testing.T) {
+	t.Parallel()
 	ctx, trace := WithTrace(context.Background(), "test", nil)
 	var wg sync.WaitGroup
 	for _, id := range []string{"a", "b", "c", "d"} {

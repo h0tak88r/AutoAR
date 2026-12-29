@@ -112,6 +112,7 @@ func TestTrafficIngestRequiresAuth(t *testing.T) {
 }
 
 func TestTruncateBodyKeepsValidUTF8(t *testing.T) {
+	t.Parallel()
 	// "é" is 2 bytes; an odd cap lands in the middle of a rune.
 	s := "a" + strings.Repeat("é", maxIngestBodySize)
 	got := truncateBody(s)
@@ -124,6 +125,7 @@ func TestTruncateBodyKeepsValidUTF8(t *testing.T) {
 }
 
 func TestIngestRejectsPanelOriginAndSessionToken(t *testing.T) {
+	t.Parallel()
 	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

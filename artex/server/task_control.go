@@ -11,11 +11,12 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 const maxBatchControlIDs = 100
 
-var errLocalPauseIncomplete = errors.New("local pause is incomplete; retry pause before resuming")
+var errLocalPauseIncomplete = errors.New("pause is incomplete; retry pause before resuming")
 
 type taskControlResult struct {
 	ID     string `json:"id"`
@@ -178,6 +179,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		if pauseCause == nil {
 			pauseCause = agent.AbortPausedByUser
 		}
+		t.sandboxParkPending = false
 		cleanupErr := s.engine.pause(t.ID, pauseCause)
 		if cleanupErr != nil {
 			t.localPauseIncomplete = true
@@ -194,7 +196,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 			// no pause state to persist; clearing the record is what
 			// unblocks Resume.
 			if cleanupErr != nil {
-				return out, fmt.Errorf("retry pause to finish local process cleanup: %w", cleanupErr)
+				return out, fmt.Errorf("retry pause to finish process cleanup: %w", cleanupErr)
 			}
 			t.localPauseIncomplete = false
 			out.Status = lifecycle.Status
@@ -223,7 +225,7 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		s.clearPausedSandboxSeen(t.ID)
 		out.Paused, out.Status = true, "paused"
 		if cleanupErr != nil {
-			return out, fmt.Errorf("task paused; retry pause to finish local process cleanup: %w", cleanupErr)
+			return out, fmt.Errorf("task paused; retry pause to finish process cleanup: %w", cleanupErr)
 		}
 		t.localPauseIncomplete = false
 		go s.reconcileConcurrency()
@@ -283,12 +285,12 @@ func (s *Server) applyTaskControlWithCauseCheck(t *Task, action string, pauseCau
 		}
 		// A queued task keeps its Engine pause: it is the admission barrier,
 		// lifted when the task is dequeued.
-		if !lifecycle.Queued {
+		out.Queued = lifecycle.Queued || t.pendingQueueMode != ""
+		if !out.Queued {
 			s.engine.Resume(t)
 		}
 		s.engine.ResumePlanning(t)
-		out.Queued = lifecycle.Queued
-		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
+		out.Status = map[bool]string{true: "queued", false: "running"}[out.Queued]
 	default:
 		return out, fmt.Errorf("action must be pause|resume|resume_planning")
 	}
@@ -325,6 +327,18 @@ func (s *Server) cleanupMirroredStop(ctx context.Context, t *Task, pause bool, c
 	unlock, ok := lockMutexCtx(ctx, &s.concMu)
 	if ok {
 		defer unlock()
+		// A failed queue write can discover a newer persisted stop. The
+		// held execution already has a confirmed stop and cannot restart
+		// before admission. A separate chat would still need cleanup.
+		if s.engine.sandboxMode == sandbox.ModeRequired && t.pendingQueueMode != "" && !t.localPauseIncomplete &&
+			token != 0 && t.mirroredStopCleanupPending.Load() == token && !s.isTaskChatBusy(t.ID) {
+			t.pendingQueueMode = ""
+			t.dischargeMirroredStopCleanup(token)
+			if pause {
+				s.clearPausedSandboxSeen(t.ID)
+			}
+			return
+		}
 	}
 	s.cleanupMirroredStopLocked(t, pause, chatTurn, token)
 }
@@ -374,10 +388,13 @@ func (s *Server) cleanupMirroredStopLocked(t *Task, pause bool, chatTurn, token 
 		return
 	}
 	if err := s.engine.pause(t.ID, agent.AbortPersistedStop); err != nil {
-		// Keep the pending marker: the slot stays occupied while
-		// predecessor processes may still be alive, and the operator
-		// Pause retry that finishes the cleanup clears it.
+		// Transfer this callback's reservation to the retry path under
+		// concMu. A later mirror must keep its own cleanup token.
 		t.localPauseIncomplete = true
+		if s.engine.sandboxMode == sandbox.ModeRequired {
+			t.sandboxParkPending = true
+			t.dischargeMirroredStopCleanup(token)
+		}
 	} else {
 		t.dischargeMirroredStopCleanup(token)
 		if !lifecycle.Queued {

@@ -305,6 +305,7 @@ func TestGhidraJob_WaitsServerSideUntilDone(t *testing.T) {
 }
 
 func TestClipToolJSONRespectsUTF8RuneBoundary(t *testing.T) {
+	t.Parallel()
 	out := clipToolJSON(json.RawMessage(strings.Repeat("a", ghidraMaxToolBytes-1) + "€tail"))
 	if !utf8.ValidString(out) {
 		t.Fatalf("clipToolJSON produced invalid UTF-8")

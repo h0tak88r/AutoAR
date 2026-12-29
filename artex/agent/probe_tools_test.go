@@ -335,6 +335,7 @@ func (s *probeShop) get(path string) map[string]any {
 }
 
 func TestVerifySQLi(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	tool := NewToolSet(nil, "worker").verifySQLiTool()
 	post := func(path, contentType, body string) map[string]any {
@@ -394,6 +395,7 @@ func TestVerifySQLi(t *testing.T) {
 
 // The session of a recorded request is reused and never shown.
 func TestProbeReusesTheRecordedSession(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	id := s.record("GET", s.srv.URL+"/whoami?v=1", "", session(aliceSession))
 	var out batchProbeOutput
@@ -407,6 +409,7 @@ func TestProbeReusesTheRecordedSession(t *testing.T) {
 }
 
 func TestProbeToolsRefuseBeforeSending(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	set := NewToolSet(nil, "worker")
 	with := func(in map[string]any, k string, v any) map[string]any { in[k] = v; return in }
@@ -449,6 +452,7 @@ func TestProbeToolsRefuseBeforeSending(t *testing.T) {
 }
 
 func TestBatchProbe(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	tool := NewToolSet(nil, "worker").batchProbeTool()
 	run := func(path string, probes ...any) (out batchProbeOutput, text string) {
@@ -502,6 +506,7 @@ func TestBatchProbe(t *testing.T) {
 }
 
 func TestVerifyTimingEndToEnd(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	tool := NewToolSet(nil, "worker").verifyTimingTool()
 	in := s.get("/sleep?v=1")
@@ -525,6 +530,7 @@ func TestVerifyTimingEndToEnd(t *testing.T) {
 
 // The verdict is right on slow, uneven and failing servers.
 func TestVerifyTimingOnUnevenServers(t *testing.T) {
+	t.Parallel()
 	const delay = 2000
 	for _, c := range []struct {
 		name     string
@@ -612,6 +618,7 @@ func TestVerifyTimingOnUnevenServers(t *testing.T) {
 }
 
 func TestTimingUnevenControls(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		answers []int64 // warm-up, control, then delayed answer and control in turn
@@ -631,6 +638,7 @@ func TestTimingUnevenControls(t *testing.T) {
 }
 
 func TestTimingGainUsesTheControlsAround(t *testing.T) {
+	t.Parallel()
 	controls := []int64{100, 200, 3000, 400, 500} // one slow control, and a drift
 	for i, want := range []int64{850, 700, 550, 550} {
 		if got := timingGain(controls, []int64{1000, 1000, 1000, 1000}, i); got != want {
@@ -641,6 +649,7 @@ func TestTimingGainUsesTheControlsAround(t *testing.T) {
 
 // The noise floor is measured on the controls alone and does not grow with a drift.
 func TestTimingDetectable(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		controls []int64
 		want     int64
@@ -658,6 +667,7 @@ func TestTimingDetectable(t *testing.T) {
 }
 
 func TestProbeToolsExistWhileTrafficIsRecorded(t *testing.T) {
+	t.Parallel()
 	names := func(ctx context.Context) (out []string) {
 		for _, c := range withWireTools(ctx, NewToolSet(nil, "worker"), nil) {
 			schema, err := json.Marshal(c.InputSchema())
@@ -699,6 +709,7 @@ func (c shrinkingScope) Value(key any) any {
 }
 
 func TestProbesAreCheckedOneByOne(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	ctx := shrinkingScope{s.ctx, wireTestContext("7", []string{"192.0.2.0/24"}, s.tr), s.values}
 	in := s.get("/text?v=Gifts")
@@ -713,6 +724,7 @@ func TestProbesAreCheckedOneByOne(t *testing.T) {
 // Post-mutation safety checks refuse logout, method-override, and unconsented
 // mutations even when the original request was a safe read.
 func TestProbesRecheckSafetyAfterMutation(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	set := NewToolSet(nil, "worker")
 	for _, c := range []struct {
@@ -843,6 +855,7 @@ func TestProbesRecheckSafetyAfterMutation(t *testing.T) {
 
 // Recorded cookie and credential header values never appear in probe tool output.
 func TestProbeRedactsRecordedCredentials(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	set := NewToolSet(nil, "worker")
 
@@ -927,6 +940,7 @@ func TestProbeRedactsRecordedCredentials(t *testing.T) {
 }
 
 func TestBatchProbeRejectsUnusableDeepJSON(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	in := s.get("/deepjson?v=ok")
 	in["probes"] = []any{map[string]any{"value": "deep"}, map[string]any{"value": "ok2"}}
@@ -939,6 +953,7 @@ func TestBatchProbeRejectsUnusableDeepJSON(t *testing.T) {
 
 // A 400 validation error on a balanced quote does not count as an error-based repair.
 func TestVerifySQLiRejectsStatus400AsRepair(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	var out probeVerdict
 	text := s.call(NewToolSet(nil, "worker").verifySQLiTool(), s.ctx, s.get("/err400?v=Gifts"), &out)
@@ -949,6 +964,7 @@ func TestVerifySQLiRejectsStatus400AsRepair(t *testing.T) {
 
 // When the lazy second baseline is rate-limited, no further probe is sent.
 func TestVerifySQLiStopsOnLazyBaselineRateLimit(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	var out probeVerdict
 	text := s.call(NewToolSet(nil, "worker").verifySQLiTool(), s.ctx, s.get("/lazy429?v=a"), &out)
@@ -968,6 +984,7 @@ func TestVerifySQLiStopsOnLazyBaselineRateLimit(t *testing.T) {
 
 // verify_timing reports filtered on WAF 403 responses and inconclusive on incomplete responses.
 func TestVerifyTimingRejectsBlockedAndIncompleteAnswers(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	tool := NewToolSet(nil, "worker").verifyTimingTool()
 
@@ -993,6 +1010,7 @@ func TestVerifyTimingRejectsBlockedAndIncompleteAnswers(t *testing.T) {
 
 // batch_probe treats incomplete answers (Whole=false) as an error, never as same.
 func TestBatchProbeRejectsIncompleteAnswers(t *testing.T) {
+	t.Parallel()
 	s := newProbeShop(t)
 	in := s.get("/emptytrunc?v=ok")
 	in["probes"] = []any{map[string]any{"value": "bad"}, map[string]any{"value": "ok2"}}
@@ -1004,6 +1022,7 @@ func TestBatchProbeRejectsIncompleteAnswers(t *testing.T) {
 }
 
 func TestBatchProbeRedactsLoginSecretFields(t *testing.T) {
+	t.Parallel()
 	s := &probeShop{matrixRun: newMatrixRun(t)}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)

@@ -137,6 +137,7 @@ func (f *fakeSourceIngestBackend) RecordFacts(facts []factItem) (int, int, []str
 }
 
 func TestNormalizeSourceTarget(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw     string
 		wantURL string
@@ -167,6 +168,7 @@ func TestNormalizeSourceTarget(t *testing.T) {
 }
 
 func TestSourceSurfaceCellsMappingAndCap(t *testing.T) {
+	t.Parallel()
 	surf := &sourceintel.Surface{
 		Schema: sourceintel.SchemaVersion,
 		Routes: []sourceintel.SourceRoute{
@@ -253,6 +255,7 @@ func TestSourceSurfaceCellsMappingAndCap(t *testing.T) {
 }
 
 func TestSourceHashesForFactCappedRules(t *testing.T) {
+	t.Parallel()
 	sh, fh := sourceHashesForFact(true, false, "surfhash", "fronthash")
 	if sh != "surfhash" || fh != "fronthash" {
 		t.Fatalf("uncapped seeded = (%q, %q), want (surfhash, fronthash)", sh, fh)
@@ -649,6 +652,7 @@ func f() { http.HandleFunc("/escaped", h) }
 }
 
 func TestIngestSourceSurfaceToolRegistration(t *testing.T) {
+	t.Parallel()
 	ts := NewToolSet(nil, "")
 	if !toolNameSet(ts.WorkerTools())["ingest_source_surface"] {
 		t.Fatal("WorkerTools missing ingest_source_surface")

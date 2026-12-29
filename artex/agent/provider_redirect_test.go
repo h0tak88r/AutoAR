@@ -20,6 +20,7 @@ func redirectReq(t *testing.T, raw string) *http.Request {
 // caller supplies none: a 30x may not move the request (and its credential
 // headers or keyed body) to another scheme or host.
 func TestSameOriginRedirect(t *testing.T) {
+	t.Parallel()
 	origin := redirectReq(t, "https://api.example.com/v1/messages")
 
 	allowed := []string{

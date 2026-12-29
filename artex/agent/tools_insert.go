@@ -135,6 +135,49 @@ func insertAssetsRuleLoadFailure(err error) (actool.Result, bool) {
 	return actool.Errorf("asset intercept rules are unavailable; insertion refused"), true
 }
 
+// assetPlaceholderCandidates returns the raw domain and URL fields carried on
+// item for placeholder-domain checking. Unlike assetInterceptCandidates, it
+// keeps item.URL intact instead of also emitting its extracted hostname bare,
+// so URL-specific allow rules (exact_url / fuzzy_url) can still match while
+// item.Domain and item.BoundDomains remain checked independently.
+func assetPlaceholderCandidates(item assetInputItem) []string {
+	var out []string
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	add(item.Domain)
+	for _, d := range item.BoundDomains {
+		add(d)
+	}
+	add(item.URL)
+	return out
+}
+
+// checkAssetPlaceholderDomains checks the explicit domain fields (Domain,
+// BoundDomains) and URL of an asset item for RFC 2606 placeholder example
+// domains that are outside the task's declared scope. Non-placeholder
+// candidates never touch the store.
+func checkAssetPlaceholderDomains(checker placeholderDomainChecker, taskID int64, item assetInputItem) (string, error) {
+	if checker == nil || taskID <= 0 {
+		return "", nil
+	}
+	for _, cand := range assetPlaceholderCandidates(item) {
+		if !db.IsPlaceholderExampleDomain(cand) {
+			continue
+		}
+		reject, err := checker.ShouldRejectPlaceholderDomain(taskID, cand)
+		if err != nil {
+			return "", err
+		}
+		if reject {
+			return db.NormalizePlaceholderHost(cand), nil
+		}
+	}
+	return "", nil
+}
+
 // triggerEnrichment hands one freshly inserted asset to the async enrichment
 // engine: a domain gets a DNS resolve, an HTTP service gets a probe. Only the
 // types the engine can act on are triggered — an IP, app, endpoint or non-HTTP
@@ -315,6 +358,27 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 					})
 					continue
 				}
+				// Guard against hallucinated RFC 2606 example domains copied from
+				// prompts or skill docs when the task has real declared scope that
+				// does not include them (#1583).
+				if taskID > 0 {
+					rejectedHost, scopeErr := checkAssetPlaceholderDomains(t.as, taskID, item)
+					if scopeErr != nil {
+						slog.Warn("[insert_assets] task scope unavailable for placeholder domain check", "task_id", taskID, "err", scopeErr)
+						errs = append(errs, errEntry{
+							Index: i,
+							Error: "task scope is unavailable; insertion refused",
+						})
+						continue
+					}
+					if rejectedHost != "" {
+						errs = append(errs, errEntry{
+							Index: i,
+							Error: fmt.Sprintf("asset %s uses RFC 2606 placeholder example domain %q, which is not in this task's declared scope; substitute the actual target host instead of copying prompt or documentation examples", assetInputLabel(item), rejectedHost),
+						})
+						continue
+					}
+				}
 
 				typ := strings.TrimSpace(item.Type)
 				var id int64
@@ -450,13 +514,17 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				// boundary (the filter basis for list/query); the coverage switch only
 				// decides whether to use it as the denominator for metrics, not whether
 				// to accumulate the scope itself.
+				// The row's reason names this asset and, for a worker, its intent. This
+				// registration alone writes the row, so without a reason nothing on it
+				// says where it came from (#1583).
 				{
 					svcIP := item.ServiceIP
 					if svcIP == "" {
 						svcIP = item.IP
 					}
-					_ = t.as.AddAutoScope(taskID, typ, notSandboxProxy(taskID, item.Domain),
-						notSandboxProxy(taskID, item.URL), notSandboxProxy(taskID, svcIP))
+					_ = t.as.AddAutoScopeWithReason(taskID, typ, notSandboxProxy(taskID, item.Domain),
+						notSandboxProxy(taskID, item.URL), notSandboxProxy(taskID, svcIP),
+						insertAssetsScopeReason(typ, id, t.ownerNode))
 					if taskID > 0 && !t.coverageDisabled {
 						frontierAssetIDs = append(frontierAssetIDs, id)
 					}
@@ -591,7 +659,28 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 					errs[strconv.Itoa(i)] = e.Value + " is a configured ADB platform endpoint, not a target"
 					continue
 				}
-				ts, err := t.as.AddAgentScope(t.taskID, strings.TrimSpace(e.Kind), e.Value, a.Reason, "agent")
+				kind := strings.TrimSpace(e.Kind)
+				if kind == "root_domain" || kind == "subdomain" || kind == "exact_host" {
+					checkVal := e.Value
+					if norm, normErr := db.NormalizeTaskScopeDomain(kind, e.Value); normErr == nil {
+						if db.IsPlaceholderExampleDomain(norm) || !db.IsPlaceholderExampleDomain(e.Value) {
+							checkVal = norm
+						}
+					}
+					if db.IsPlaceholderExampleDomain(checkVal) {
+						reject, checkErr := t.as.ShouldRejectPlaceholderDomain(t.taskID, checkVal)
+						if checkErr != nil {
+							slog.Warn("[add_task_scope] task scope unavailable for placeholder domain check", "task_id", t.taskID, "err", checkErr)
+							errs[strconv.Itoa(i)] = "task scope is unavailable; scope addition refused"
+							continue
+						}
+						if reject {
+							errs[strconv.Itoa(i)] = fmt.Sprintf("%q is an RFC 2606 placeholder example domain not in this task's declared scope; substitute the actual target host instead of copying prompt or documentation examples", db.NormalizePlaceholderHost(checkVal))
+							continue
+						}
+					}
+				}
+				ts, err := t.as.AddAgentScope(t.taskID, kind, e.Value, a.Reason, "agent")
 				if err != nil {
 					errs[strconv.Itoa(i)] = err.Error()
 					continue

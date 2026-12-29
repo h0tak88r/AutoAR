@@ -223,6 +223,7 @@ func TestEnrichDNSStoredExemptionOnAnyPortResolves(t *testing.T) {
 // any port: not a subdomain, a parent or a longer name, and a block rule on the
 // name still wins. A derived exemption does not approve a lookup.
 func TestLookupAllowedStoredExemptionOnAnyPort(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		exempt  []db.TargetExemption
@@ -284,6 +285,7 @@ func TestEnrichDNSStoredExemptionOvermatchQueriesNoResolver(t *testing.T) {
 // The exemption list refuses port 0, so no stored exemption carries the port of
 // a lookup: that is why the lookup takes an exemption on any port of the name.
 func TestSetExemptionsRefusesPortZero(t *testing.T) {
+	t.Parallel()
 	ic := intercept.New(nil) // refused before anything is stored
 	if _, _, err := ic.SetExemptions([]db.TargetExemption{{Host: "pkg.example.com", Port: 0}}, "test"); !errors.Is(err, intercept.ErrInvalidExemption) {
 		t.Fatalf("SetExemptions(pkg.example.com:0) = %v, want it refused", err)

@@ -3,6 +3,7 @@ package db
 import "testing"
 
 func TestTemplatePath(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"":          "/",
 		"/user/123": "/user/{id}",

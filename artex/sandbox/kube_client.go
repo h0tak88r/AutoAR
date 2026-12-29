@@ -226,6 +226,10 @@ type kubePod struct {
 		SecurityContext kubeSecurityContext `json:"securityContext"`
 		Containers      []struct {
 			SecurityContext kubeSecurityContext `json:"securityContext"`
+			Resources       struct {
+				Requests map[string]string `json:"requests"`
+				Limits   map[string]string `json:"limits"`
+			} `json:"resources"`
 		} `json:"containers"`
 	} `json:"spec"`
 	Status struct {
@@ -243,6 +247,26 @@ type kubePod struct {
 			} `json:"state"`
 		} `json:"containerStatuses"`
 	} `json:"status"`
+}
+
+// Pin the admitted heavy resources to this pod generation. A runner restart
+// can adopt an older valid pair even if the operator has since changed limits.
+type kubeWorkerMemory struct {
+	profile              WorkerMemoryProfile
+	requestMiB, limitMiB int64
+}
+
+func (p *kubePod) workerMemory() kubeWorkerMemory {
+	label, ok := p.Metadata.Labels[LabelWorkerMemoryProfile]
+	if !ok {
+		return kubeWorkerMemory{profile: WorkerMemoryProfileStandard}
+	}
+	m := kubeWorkerMemory{profile: WorkerMemoryProfile(label)}
+	if m.profile == WorkerMemoryProfileHeavy && len(p.Spec.Containers) == 1 {
+		r := p.Spec.Containers[0].Resources
+		m.requestMiB, m.limitMiB = kubeMemoryMiB(r.Requests["memory"]), kubeMemoryMiB(r.Limits["memory"])
+	}
+	return m
 }
 
 // runsAtSELinuxLevel reports whether every container of the pod is configured

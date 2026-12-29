@@ -490,6 +490,10 @@ func signalDecoder(body io.Reader, enc string) io.Reader {
 		}
 	case "br":
 		return brotli.NewReader(body)
+	case "zstd":
+		if r, err := newZstdReader(body); err == nil {
+			return r
+		}
 	}
 	return nil
 }

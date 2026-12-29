@@ -9,6 +9,7 @@ import (
 )
 
 func TestRenderNoiseProfileOff(t *testing.T) {
+	t.Parallel()
 	for _, p := range []egress.Profile{{}, {Name: "off"}, {Name: "off", RPS: 5}} {
 		if got := renderNoiseProfile(p); got != "" {
 			t.Errorf("renderNoiseProfile(%+v) = %q, want empty", p, got)
@@ -17,6 +18,7 @@ func TestRenderNoiseProfileOff(t *testing.T) {
 }
 
 func TestRenderNoiseProfileTable(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name    string
 		rps     int

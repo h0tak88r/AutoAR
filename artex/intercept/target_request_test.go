@@ -15,6 +15,7 @@ import (
 )
 
 func TestPendingWakesAllWaiters(t *testing.T) {
+	t.Parallel()
 	p := newPendingManager()
 	a, b, gone := p.add(1), p.add(1), p.add(1)
 	other := p.add(2)
@@ -1084,6 +1085,7 @@ func TestSeveralTargetsNeedEveryApproval(t *testing.T) {
 // A scope that names no task and no conversation, or a task id that is not a
 // number, never reaches the store.
 func TestRequestTargetsRejectsBadScope(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	for name, scope := range map[string]TargetScope{
 		"empty":        {WaitBound: time.Minute},

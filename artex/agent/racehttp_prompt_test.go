@@ -6,6 +6,7 @@ import (
 )
 
 func TestWirePromptsRequireRaceHTTPWithExample(t *testing.T) {
+	t.Parallel()
 	seeds := BuiltinPromptSeeds()
 	planner := seeds["planner"]
 	for _, want := range []string{
@@ -39,6 +40,7 @@ func TestWirePromptsRequireRaceHTTPWithExample(t *testing.T) {
 }
 
 func TestCausalSignalsAndWireBridgePrompts(t *testing.T) {
+	t.Parallel()
 	seeds := BuiltinPromptSeeds()
 	planner := seeds["planner"]
 	for _, want := range []string{

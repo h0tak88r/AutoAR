@@ -12,6 +12,7 @@ import (
 )
 
 func TestRepairBaseline(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	ctx := context.Background()
 	ids := map[string]string{}
@@ -206,6 +207,7 @@ func TestRepairBaseline(t *testing.T) {
 }
 
 func TestLoginHelpers(t *testing.T) {
+	t.Parallel()
 	to := func(status int, target string) AccessAnswer {
 		return answer(status, "", HARHeader{"Location", target})
 	}
@@ -258,6 +260,7 @@ func sentText(values []SentValue) string {
 }
 
 func TestSentValues(t *testing.T) {
+	t.Parallel()
 	jwt := accessJWT("alice", "c2ln")
 	const form = "application/x-www-form-urlencoded"
 	for _, c := range []struct {
@@ -336,6 +339,7 @@ func TestSentValues(t *testing.T) {
 }
 
 func TestAnswerSecrets(t *testing.T) {
+	t.Parallel()
 	page := `<input type="hidden" name="csrf_token" value="t1"><META content='t2' name='csrf-token'><input name=q value=x><input name=_token value=t3><input id="password"><p value="t4" name="token"><input id=pin value=t5><input id=f1 name=otp value=t6>`
 	got := sentText(AnswerSecrets(answer(200, page, HARHeader{"Set-Cookie", "sid=s1; Path=/; Secure=1"}, HARHeader{"X-A", "b"})))
 	if want := "header:Set-Cookie=sid=s1; Path=/; Secure=1! cookie:sid=s1! form:csrf_token=t1! form:csrf-token=t2! form:_token=t3! form:token=t4! form:pin=t5! form:otp=t6!"; got != want {
@@ -360,6 +364,7 @@ func TestAnswerSecrets(t *testing.T) {
 }
 
 func TestNormalAnswer(t *testing.T) {
+	t.Parallel()
 	const token = "Zq7Lm2Xc9Vb4NkTr"
 	page := func(value, token string) string {
 		return "<h1>Search</h1>\n<p>for " + value + "</p>\n<input name=csrf value=" + token + ">"
@@ -401,6 +406,7 @@ func TestNormalAnswer(t *testing.T) {
 }
 
 func TestRefusesToken(t *testing.T) {
+	t.Parallel()
 	for body, want := range map[string]bool{
 		"<p>Invalid CSRF token</p>": true, "<p>The authenticity token is wrong</p>": true, "<p>Page expired</p>": true, "<h1>The change you wanted was rejected.</h1>": true, "<p>bad request</p>": false,
 		`<input name="csrf_token" value="x"><p>Amount is wrong</p>`: false,
@@ -414,6 +420,7 @@ func TestRefusesToken(t *testing.T) {
 }
 
 func TestRefusesRequest(t *testing.T) {
+	t.Parallel()
 	for body, want := range map[string]bool{
 		"<p>Hello</p>": false, "": false, `{"items":[{"id":7}]}`: false,
 		`<input type="password">`: true, `{"code":401,"msg":"please login first"}`: true, `{"error":"missing parameter 'q'"}`: true, "<p>Access denied</p>": true,
@@ -425,6 +432,7 @@ func TestRefusesRequest(t *testing.T) {
 }
 
 func TestMaskNamed(t *testing.T) {
+	t.Parallel()
 	const token = "Zq7Lm2Xc9Vb4NkTr5Yw8"
 	for text, want := range map[string]string{
 		"nothing to hide":                                 "nothing to hide",
@@ -483,6 +491,7 @@ func TestMaskNamed(t *testing.T) {
 }
 
 func TestRequestText(t *testing.T) {
+	t.Parallel()
 	jwt := accessJWT("alice", "c2ln")
 	show := func(name, value string) string {
 		if name == "hide" || strings.Contains(value, "SECRET") || strings.Contains(value, "CLASSIFIED") {

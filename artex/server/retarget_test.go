@@ -206,3 +206,69 @@ func TestRetargetTaskStopsOnlyIntentsNamingTheWholeOldHost(t *testing.T) {
 		})
 	}
 }
+
+// The task has more finished intents than one page of the list, and all of
+// them are newer than the active ones.
+func TestRetargetTaskStopsActiveIntentsBehindNewerOnes(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+
+	task, err := m.CreateTaskWithOptions("retarget-many", "Test old.example.test", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+
+	intents := []struct {
+		summary, state, want string
+		id                   int64
+	}{
+		{summary: "Poll https://old.example.test/a", state: "open", want: "stopped"},
+		{summary: "Poll https://old.example.test/b", state: "running", want: "stopped"},
+		{summary: "Poll https://old.example.test/c", state: "paused", want: "stopped"},
+		{summary: "Poll https://old.example.test/d", state: "done", want: "done"},
+		{summary: "Poll https://old.example.test/e", state: "blocked", want: "blocked"},
+		{summary: "Poll https://keep.example.test/a", state: "open", want: "open"},
+		{summary: "Poll https://keep.example.test/b", state: "paused", want: "paused"},
+	}
+	for i := range intents {
+		in := &intents[i]
+		if in.id, err = task.Store.AddIntent(map[string]any{"summary": in.summary}, 0, nil, "planner"); err != nil {
+			t.Fatal(err)
+		}
+		if err := task.Store.SetIntentState(in.id, in.state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.pg.Exec(`INSERT INTO exploration_nodes(exploration_id,kind,state,origin,payload)
+		SELECT $1,'intent','done','planner','{"summary":"Poll https://old.example.test/done"}' FROM generate_series(1,501)`, task.Store.ID()); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stopped, err := s.RetargetTask(ctx, task.ID, "old.example.test", "https://new.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stopped != 3 {
+		t.Errorf("stopped %d intents, want 3", stopped)
+	}
+	for _, in := range intents {
+		node, err := task.Store.GetNode(in.id)
+		if err != nil || node == nil {
+			t.Fatalf("intent %d: %v", in.id, err)
+		}
+		if node.State != in.want {
+			t.Errorf("%s intent %q is %s, want %s", in.state, in.summary, node.State, in.want)
+		}
+	}
+}

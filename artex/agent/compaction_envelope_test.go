@@ -29,6 +29,7 @@ func (p *captureCompactionProvider) Complete(_ context.Context, req llm.Completi
 }
 
 func TestCompactorCompressFramesInputWithPerCallDataEnvelope(t *testing.T) {
+	t.Parallel()
 	prov := &captureCompactionProvider{}
 	c := NewCompactor(prov, "test-model")
 
@@ -138,6 +139,7 @@ func TestCompactorCompressFramesInputWithPerCallDataEnvelope(t *testing.T) {
 }
 
 func TestCompactorCompressMarkerFloodingStaysBoundedAndClosed(t *testing.T) {
+	t.Parallel()
 	flood := strings.Repeat("ARTEX_DATA ", 400)
 
 	cases := []struct {

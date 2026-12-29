@@ -379,6 +379,7 @@ func TestSeedGraceTaskPauseLosesNothing(t *testing.T) {
 }
 
 func TestSeedGraceWindow(t *testing.T) {
+	t.Parallel()
 	var wakes atomic.Int64
 	wake := func() { wakes.Add(1) }
 	expect := func(what string, want int64) {

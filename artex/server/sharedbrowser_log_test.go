@@ -46,6 +46,7 @@ func TestDrainBrowserLogSkipsDBusNoise(t *testing.T) {
 }
 
 func TestIsBrowserStderrNoiseMatchesOnlyChromiumDBusSubsystem(t *testing.T) {
+	t.Parallel()
 	cases := map[string]bool{
 		"[20186:20215:1226/085642.341278:ERROR:dbus/bus.cc:405] Failed to connect to the bus: socket missing":                      true,
 		"[20186:20186:1226/085642.347129:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.NameHasOwner": true,

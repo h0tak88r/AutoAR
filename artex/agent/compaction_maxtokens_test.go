@@ -15,6 +15,7 @@ import (
 // Regression for #1413: the compaction summary's output cap follows a larger
 // profile cap, so thinking that counts against max_tokens leaves room for it.
 func TestCompactorCompressMaxTokensFollowsLargerProfileCap(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		profile func() int

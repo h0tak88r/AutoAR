@@ -15,6 +15,7 @@ import (
 // An OpenAI-compatible gateway (OpenRouter, LiteLLM, vLLM) reports a failure
 // after the 200 as an error frame in the stream.
 func TestOpenAIInStreamError(t *testing.T) {
+	t.Parallel()
 	for name, body := range map[string]string{
 		"after partial text": "data: {\"choices\":[{\"delta\":{\"content\":\"I will now\"}}]}\n\n" +
 			"data: {\"error\":{\"message\":\"upstream overloaded\",\"code\":502}}\n\ndata: [DONE]\n\n",
@@ -65,6 +66,7 @@ func TestOpenAIInStreamError(t *testing.T) {
 }
 
 func TestOpenAIStreamErrorIgnoresOrdinaryFrames(t *testing.T) {
+	t.Parallel()
 	for _, frame := range []string{
 		"data: [DONE]\n",
 		`data: {"choices":[{"delta":{"content":"{\"error\":1}"}}]}` + "\n",

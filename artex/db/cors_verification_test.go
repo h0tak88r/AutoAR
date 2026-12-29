@@ -7,6 +7,7 @@ import (
 )
 
 func TestValidateBrowserOrigin(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		origin string
@@ -59,6 +60,7 @@ func TestValidateBrowserOrigin(t *testing.T) {
 }
 
 func TestValidateCORSProof(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		origin     string
@@ -102,6 +104,7 @@ func TestValidateCORSProof(t *testing.T) {
 }
 
 func TestValidateCORSProofHeads(t *testing.T) {
+	t.Parallel()
 	err := ValidateCORSProofHeads(
 		"GET / HTTP/1.1\nOrigin: https://evil.com\n",
 		"HTTP/1.1 200 OK\nAccess-Control-Allow-Origin: https://evil.com\nAccess-Control-Allow-Credentials: true\n",
@@ -120,6 +123,7 @@ func TestValidateCORSProofHeads(t *testing.T) {
 }
 
 func TestIsCORSFinding(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		class string
 		want  bool

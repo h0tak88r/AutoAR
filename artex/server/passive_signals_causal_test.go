@@ -46,6 +46,7 @@ func appendCausalWireActivity(t *testing.T, s *Server, expID int64, seq *int, to
 }
 
 func TestApplyDirtyCoverageStatusUnknownAndCovered(t *testing.T) {
+	t.Parallel()
 	sig := agent.PassiveSignalSummary{
 		Host: "app.example.test:443", Severity: "high", Kind: "DIRTY_STATE_MUTATION",
 		Method: "GET", Template: "/profile",

@@ -4,11 +4,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -31,7 +33,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(run())
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	cleanupCachedWrapper()
+	os.Exit(code)
 }
 
 // stopAtStart sends this process a SIGTERM as soon as it has a child. cmd.Start
@@ -52,6 +56,7 @@ func stopAtStart() {
 // write outside it fails with EACCES. It uses /dev/shm because it is writable
 // for the test user but neither writable nor executable in the worker policy.
 func TestExecModeAppliesWorkerPolicy(t *testing.T) {
+	t.Parallel()
 	requireLandlock(t)
 	shm := writableDevShmCanary(t)
 	out := runWrapped(t, landlockEnforce, `
@@ -69,6 +74,7 @@ func TestExecModeAppliesWorkerPolicy(t *testing.T) {
 // TestExecModeRequiredEnforces pins the strict mode: required denies the same
 // write, so an operator who asks for the policy gets the same domain.
 func TestExecModeRequiredEnforces(t *testing.T) {
+	t.Parallel()
 	requireLandlock(t)
 	shm := writableDevShmCanary(t)
 	out := runWrapped(t, landlockRequired, `if echo probe > "$SHM"; then echo SHM_WRITE_OK; else echo SHM_WRITE_DENIED; fi`, map[string]string{"SHM": shm})
@@ -81,6 +87,7 @@ func TestExecModeRequiredEnforces(t *testing.T) {
 // an invocation without the flag (an administrator's older MCP image, a
 // hand-run wrapper) behaves exactly like the pre-Landlock wrapper.
 func TestExecModeWithoutFlagKeepsLegacyBehaviour(t *testing.T) {
+	t.Parallel()
 	requireLandlock(t)
 	shm := writableDevShmCanary(t)
 	out := runWrapped(t, "", `echo probe > "$SHM" && echo SHM_WRITE_OK`, map[string]string{"SHM": shm})
@@ -92,6 +99,7 @@ func TestExecModeWithoutFlagKeepsLegacyBehaviour(t *testing.T) {
 // TestExecModeOffSkipsThePolicy pins the operator escape hatch: with off, the
 // same write succeeds, so the flag is wired and not silently ignored.
 func TestExecModeOffSkipsThePolicy(t *testing.T) {
+	t.Parallel()
 	requireLandlock(t)
 	shm := writableDevShmCanary(t)
 	out := runWrapped(t, landlockOff, `echo probe > "$SHM" && echo SHM_WRITE_OK`, map[string]string{"SHM": shm})
@@ -105,6 +113,7 @@ func TestExecModeOffSkipsThePolicy(t *testing.T) {
 // keeps the domain. A retry cannot widen it because the restriction is part of
 // the process, not of the wrapper.
 func TestExecModePolicyIsInheritedByDetachedChild(t *testing.T) {
+	t.Parallel()
 	requireLandlock(t)
 	shm := writableDevShmCanary(t)
 	result := writableTmpCanary(t)
@@ -180,43 +189,80 @@ func writableTmpCanary(t *testing.T) string {
 	return filepath.Join(dir, "canary")
 }
 
+var (
+	cachedWrapperOnce sync.Once
+	cachedWrapperPath string
+	cachedWrapperSkip string
+	cachedWrapperErr  error
+)
+
+func cleanupCachedWrapper() {
+	if cachedWrapperPath != "" {
+		_ = os.Remove(cachedWrapperPath)
+	}
+}
+
 // copyWrapper copies the test binary under /tmp (which the worker policy lets
-// execute) and returns the path.
+// execute) once per test process and returns the path.
 func copyWrapper(t *testing.T) string {
 	t.Helper()
-	src, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.CreateTemp("/tmp", "artex-exec-wrap-test")
-	if err != nil {
-		skipOrFail(t, "cannot place the wrapper under /tmp: %v", err)
-	}
-	self.Close()
-	t.Cleanup(func() { os.Remove(self.Name()) })
-	binary, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(self.Name(), binary, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// WriteFile keeps the 0600 mode of the file CreateTemp made.
-	if err := os.Chmod(self.Name(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// A noexec /tmp would fail the supervisor itself before any policy is
-	// involved; detect that once so the failure is not blamed on the policy.
-	probe := exec.Command(self.Name(), "--landlock=off", "5000", "--", "true")
-	probe.Dir = "/tmp"
-	probe.Env = append(os.Environ(), testMainEnv+"=1")
-	if out, err := probe.CombinedOutput(); err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			skipOrFail(t, "/tmp is not executable for the wrapper fixture: %v", err)
+	cachedWrapperOnce.Do(func() {
+		src, err := os.Executable()
+		if err != nil {
+			cachedWrapperErr = err
+			return
 		}
-		t.Fatalf("wrapper fixture probe failed: %v\n%s", err, out)
+		self, err := os.CreateTemp("/tmp", "artex-exec-wrap-test")
+		if err != nil {
+			cachedWrapperSkip = fmt.Sprintf("cannot place the wrapper under /tmp: %v", err)
+			return
+		}
+		path := self.Name()
+		if err := self.Close(); err != nil {
+			_ = os.Remove(path)
+			cachedWrapperErr = err
+			return
+		}
+		binary, err := os.ReadFile(src)
+		if err != nil {
+			_ = os.Remove(path)
+			cachedWrapperErr = err
+			return
+		}
+		if err := os.WriteFile(path, binary, 0o755); err != nil {
+			_ = os.Remove(path)
+			cachedWrapperErr = err
+			return
+		}
+		// WriteFile keeps the 0600 mode of the file CreateTemp made.
+		if err := os.Chmod(path, 0o755); err != nil {
+			_ = os.Remove(path)
+			cachedWrapperErr = err
+			return
+		}
+		// A noexec /tmp would fail the supervisor itself before any policy is
+		// involved; detect that once so the failure is not blamed on the policy.
+		probe := exec.Command(path, "--landlock=off", "5000", "--", "true")
+		probe.Dir = "/tmp"
+		probe.Env = append(os.Environ(), testMainEnv+"=1")
+		if out, err := probe.CombinedOutput(); err != nil {
+			_ = os.Remove(path)
+			if errors.Is(err, os.ErrPermission) {
+				cachedWrapperSkip = fmt.Sprintf("/tmp is not executable for the wrapper fixture: %v", err)
+				return
+			}
+			cachedWrapperErr = fmt.Errorf("wrapper fixture probe failed: %v\n%s", err, out)
+			return
+		}
+		cachedWrapperPath = path
+	})
+	if cachedWrapperSkip != "" {
+		skipOrFail(t, "%s", cachedWrapperSkip)
 	}
-	return self.Name()
+	if cachedWrapperErr != nil {
+		t.Fatal(cachedWrapperErr)
+	}
+	return cachedWrapperPath
 }
 
 // runWrappedPrepared runs the wrapper copy with args and env.
@@ -280,6 +326,7 @@ func runWrappedRaw(t *testing.T, args []string) (string, int) {
 }
 
 func TestNoArgsPrintsUsage(t *testing.T) {
+	t.Parallel()
 	out, code := runWrappedRaw(t, nil)
 	if code != 2 || !strings.Contains(out, "usage: artex-exec-wrap") || strings.Contains(out, "panic:") {
 		t.Fatalf("no arguments: exit %d\n%s", code, out)
@@ -287,6 +334,7 @@ func TestNoArgsPrintsUsage(t *testing.T) {
 }
 
 func TestInvalidDirectoryGrantFailsClosed(t *testing.T) {
+	t.Parallel()
 	requireLandlock(t)
 	// TMPDIR can be under a reserved root, which fails argument parsing first.
 	dir, err := os.MkdirTemp("/tmp", "artex-grant-")
@@ -302,31 +350,44 @@ func TestInvalidDirectoryGrantFailsClosed(t *testing.T) {
 	if err := os.Symlink("/proc", link); err != nil {
 		t.Fatal(err)
 	}
-	paths := []string{file, filepath.Join(file, "child"), link, filepath.Join(link, "sys")}
+	cases := []struct {
+		name string
+		path string
+	}{
+		{"file", file},
+		{"file_child", filepath.Join(file, "child")},
+		{"symlink", link},
+		{"symlink_child", filepath.Join(link, "sys")},
+	}
 	for _, mode := range []string{"enforce", "required"} {
-		for _, path := range paths {
-			out, code := runWrappedRaw(t, []string{"--landlock=" + mode, "--allow-read=" + path, "5000", "--", "true"})
-			if code != 126 || !strings.Contains(out, "refusing to run the command: invalid filesystem grant") {
-				t.Errorf("%s with %s: exit %d\n%s", mode, path, code, out)
-			}
+		for _, tc := range cases {
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				out, code := runWrappedRaw(t, []string{"--landlock=" + mode, "--allow-read=" + tc.path, "5000", "--", "true"})
+				if code != 126 || !strings.Contains(out, "refusing to run the command: invalid filesystem grant") {
+					t.Errorf("%s with %s: exit %d\n%s", mode, tc.path, code, out)
+				}
+			})
 		}
 	}
 }
 
 func TestAbsentGrantPreservesConfinement(t *testing.T) {
+	t.Parallel()
 	requireLandlock(t)
-	dir, err := os.MkdirTemp("/var/tmp", "grant-fixture-")
-	if err != nil {
-		skipOrFail(t, "cannot create private fixture: %v", err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	allowed := filepath.Join(dir, "allowed")
-	if err := os.Mkdir(allowed, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	missing := filepath.Join(dir, "absent")
 	for _, mode := range []string{"enforce", "required"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			dir, err := os.MkdirTemp("/var/tmp", "grant-fixture-")
+			if err != nil {
+				skipOrFail(t, "cannot create private fixture: %v", err)
+			}
+			t.Cleanup(func() { os.RemoveAll(dir) })
+			allowed := filepath.Join(dir, "allowed")
+			if err := os.Mkdir(allowed, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			missing := filepath.Join(dir, "absent")
 			// An absent child must never result in a grant on its parent.
 			flags := []string{"--landlock=" + mode, "--allow-write=" + missing, "--allow-write=" + allowed}
 			out := runWrappedArgs(t, flags, 5000, `printf ok > "$DIR/allowed/check" && ! printf no > "$DIR/denied"`, map[string]string{"DIR": dir})
@@ -343,35 +404,55 @@ func TestAbsentGrantPreservesConfinement(t *testing.T) {
 // /var/tmp is writable by ordinary users but read-only under the base policy.
 // A default t.TempDir under /tmp would already be writable under both policies.
 func TestExecModeGrantOpensAPath(t *testing.T) {
+	t.Parallel()
 	requireLandlock(t)
-	dir, err := os.MkdirTemp("/var/tmp", "artex-grant-test-")
-	if err != nil {
-		skipOrFail(t, "cannot create private grant fixture: %v", err)
+	const script = `printf granted > "$FILE" || echo WRITE_DENIED`
+	newGrantDir := func(t *testing.T) (string, string, map[string]string) {
+		t.Helper()
+		dir, err := os.MkdirTemp("/var/tmp", "artex-grant-test-")
+		if err != nil {
+			skipOrFail(t, "cannot create private grant fixture: %v", err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		file := filepath.Join(dir, "data.txt")
+		return dir, file, map[string]string{"FILE": file}
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	file := filepath.Join(dir, "data.txt")
-	script := `printf granted > "$FILE" || echo WRITE_DENIED`
-	env := map[string]string{"FILE": file}
-	without := runWrapped(t, landlockRequired, script, env)
-	if _, err := os.Stat(file); !os.IsNotExist(err) || !strings.Contains(without, "WRITE_DENIED") {
-		t.Fatalf("expected denied write without a grant: %v\n%s", err, without)
-	}
-	readOnly := runWrappedArgs(t, []string{"--landlock=required", "--allow-read=" + dir}, 30000, script, env)
-	if _, err := os.Stat(file); !os.IsNotExist(err) || !strings.Contains(readOnly, "WRITE_DENIED") {
-		t.Fatalf("expected denied write with a read-only grant: %v\n%s", err, readOnly)
-	}
-	with := runWrappedArgs(t, []string{"--landlock=required", "--allow-write=" + dir}, 30000, script, env)
-	if data, err := os.ReadFile(file); err != nil || string(data) != "granted" {
-		t.Fatalf("expected write with a directory grant: %v\n%s", err, with)
-	}
-	// A refused path is a runner bug, refused before the policy is built.
-	out, code := runWrappedRaw(t, []string{"--landlock=" + landlockEnforce, "--allow-read=/data/panel", "30000", "--", "true"})
-	if code != 2 || !strings.Contains(out, "may not be granted") {
-		t.Fatalf("refused grant: exit %d\n%s", code, out)
-	}
+	t.Run("without_grant", func(t *testing.T) {
+		t.Parallel()
+		_, file, env := newGrantDir(t)
+		without := runWrapped(t, landlockRequired, script, env)
+		if _, err := os.Stat(file); !os.IsNotExist(err) || !strings.Contains(without, "WRITE_DENIED") {
+			t.Fatalf("expected denied write without a grant: %v\n%s", err, without)
+		}
+	})
+	t.Run("read_only_grant", func(t *testing.T) {
+		t.Parallel()
+		dir, file, env := newGrantDir(t)
+		readOnly := runWrappedArgs(t, []string{"--landlock=required", "--allow-read=" + dir}, 30000, script, env)
+		if _, err := os.Stat(file); !os.IsNotExist(err) || !strings.Contains(readOnly, "WRITE_DENIED") {
+			t.Fatalf("expected denied write with a read-only grant: %v\n%s", err, readOnly)
+		}
+	})
+	t.Run("write_grant", func(t *testing.T) {
+		t.Parallel()
+		dir, file, env := newGrantDir(t)
+		with := runWrappedArgs(t, []string{"--landlock=required", "--allow-write=" + dir}, 30000, script, env)
+		if data, err := os.ReadFile(file); err != nil || string(data) != "granted" {
+			t.Fatalf("expected write with a directory grant: %v\n%s", err, with)
+		}
+	})
+	t.Run("refused_grant", func(t *testing.T) {
+		t.Parallel()
+		// A refused path is a runner bug, refused before the policy is built.
+		out, code := runWrappedRaw(t, []string{"--landlock=" + landlockEnforce, "--allow-read=/data/panel", "30000", "--", "true"})
+		if code != 2 || !strings.Contains(out, "may not be granted") {
+			t.Fatalf("refused grant: exit %d\n%s", code, out)
+		}
+	})
 }
 
 func TestKillExecStopsOnlyTargetCommandAndLeavesSiblingAlive(t *testing.T) {
+	t.Parallel()
 	self := copyWrapper(t)
 	const idA = "11111111111111112222222222222222"
 	const idB = "33333333333333334444444444444444"
@@ -444,20 +525,24 @@ func TestKillExecStopsOnlyTargetCommandAndLeavesSiblingAlive(t *testing.T) {
 // A stop that arrives while the command is starting must end the command too,
 // not only the launcher: nothing else would stop it afterwards.
 func TestStopDuringTheStartEndsTheCommand(t *testing.T) {
+	t.Parallel()
 	self := copyWrapper(t)
 	for i := range 3 {
-		marker := filepath.Join(t.TempDir(), "survived")
-		cmd := exec.Command(self, "--landlock=off", "30000", "--", "sh", "-c", `sleep 0.5; : > "$M"; sleep 30`)
-		cmd.Dir = "/tmp"
-		cmd.Env = append(os.Environ(), testMainEnv+"=1", stopAtStartEnv+"=1", "M="+marker)
-		err := cmd.Run()
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 143 {
-			t.Errorf("run %d: launcher ended with %v, want exit status 143", i, err)
-		}
-		time.Sleep(time.Second)
-		if _, err := os.Stat(marker); err == nil {
-			t.Fatalf("run %d: the command went on after its launcher was stopped", i)
-		}
+		t.Run(fmt.Sprintf("run_%d", i), func(t *testing.T) {
+			t.Parallel()
+			marker := filepath.Join(t.TempDir(), "survived")
+			cmd := exec.Command(self, "--landlock=off", "30000", "--", "sh", "-c", `sleep 0.5; : > "$M"; sleep 30`)
+			cmd.Dir = "/tmp"
+			cmd.Env = append(os.Environ(), testMainEnv+"=1", stopAtStartEnv+"=1", "M="+marker)
+			err := cmd.Run()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 143 {
+				t.Errorf("run %d: launcher ended with %v, want exit status 143", i, err)
+			}
+			time.Sleep(time.Second)
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatalf("run %d: the command went on after its launcher was stopped", i)
+			}
+		})
 	}
 }

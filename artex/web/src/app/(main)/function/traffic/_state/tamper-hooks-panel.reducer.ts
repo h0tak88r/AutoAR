@@ -1,10 +1,4 @@
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
+import { rebaseDraft } from "@/lib/reducers/draft";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type {
   TamperDryRunResult,
@@ -32,6 +26,7 @@ export interface EditorState {
   respHeaders: string;
   respBodyRegex: string;
   source: string;
+  definitionEdited?: boolean;
 }
 
 export interface DryRunTarget {
@@ -45,24 +40,10 @@ export interface DryRunTarget {
   };
 }
 
-export type HooksList = {
-  hooks: TamperHook[];
-  enabledByEnv: boolean;
-  loading: boolean;
-  error: string | null;
-  /** Hook whose enabled switch is mid-request. */
-  togglingId: number | null;
-};
-
-/** Busy flags for the editor's save (with its error), the delete confirmation and the rollback confirmation. */
-export type HookRequestKey = "save" | "delete" | "rollback";
-
 /** Versions sheet and its rollback confirmation. */
 export type HookVersions = {
   /** Hook whose history is shown; null = sheet closed. */
   hook: TamperHook | null;
-  items: TamperHookVersion[];
-  loading: boolean;
   /** Version whose source is expanded. */
   expanded: number | null;
   rollbackTarget: TamperHookVersion | null;
@@ -93,33 +74,22 @@ export type HookDryRun = {
 };
 
 export type TamperHooksPanelState = {
-  list: HooksList;
   /** Create / edit dialog form; null = dialog closed. */
   editor: EditorState | null;
   /** Hook awaiting delete confirmation; null = confirmation closed. */
   deleteTarget: TamperHook | null;
   versionHistory: HookVersions;
   dryRun: HookDryRun;
-  requests: Requests<HookRequestKey>;
 };
 
 export type TamperHooksPanelAction =
-  | RequestAction<HookRequestKey>
-  | { type: "hooksLoadStarted" }
-  | { type: "hooksLoaded"; hooks: TamperHook[]; enabledByEnv: boolean }
-  | { type: "hooksLoadFailed"; error: string }
-  | { type: "hooksLoadFinished" }
-  | { type: "toggleStarted"; id: number }
-  | { type: "hookUpdated"; hook: TamperHook }
-  | { type: "toggleFinished" }
   | { type: "editorOpened"; form: EditorState }
   | { type: "editorFieldsChanged"; patch: Partial<EditorState> }
+  | { type: "editorRebased"; base: EditorState; next: EditorState }
   | { type: "editorClosed" }
   | { type: "deleteRequested"; hook: TamperHook }
   | { type: "deleteDialogClosed" }
   | { type: "versionsOpened"; hook: TamperHook }
-  | { type: "versionsLoaded"; versions: TamperHookVersion[] }
-  | { type: "versionsLoadFinished" }
   | { type: "versionHistoryChanged"; patch: Partial<HookVersions> }
   | { type: "rolledBack"; hook: TamperHook }
   | { type: "dryRunOpened"; target: DryRunTarget }
@@ -135,10 +105,9 @@ export type TamperHooksPanelAction =
   | { type: "dryRunFinished" };
 
 export const initialTamperHooksPanelState: TamperHooksPanelState = {
-  list: { hooks: [], enabledByEnv: true, loading: true, error: null, togglingId: null },
   editor: null,
   deleteTarget: null,
-  versionHistory: { hook: null, items: [], loading: false, expanded: null, rollbackTarget: null },
+  versionHistory: { hook: null, expanded: null, rollbackTarget: null },
   dryRun: {
     target: null,
     inputMode: "synthetic",
@@ -158,46 +127,48 @@ export const initialTamperHooksPanelState: TamperHooksPanelState = {
     error: null,
     result: null,
   },
-  requests: createRequests<HookRequestKey>(["save", "delete", "rollback"]),
 };
 
-// Opening or closing the editor drops the last save error.
-function withoutSaveError(state: TamperHooksPanelState): Requests<HookRequestKey> {
-  return requestReducer<HookRequestKey>(state.requests, { type: "request/errorCleared", key: "save" });
+const HOOK_DEFINITION = [
+  "phase",
+  "methods",
+  "host",
+  "urlRegex",
+  "headers",
+  "bodyRegex",
+  "status",
+  "respHeaders",
+  "respBodyRegex",
+  "source",
+] as const;
+
+function rebaseEditor(draft: EditorState, base: EditorState, next: EditorState): EditorState {
+  const definition = Object.fromEntries(HOOK_DEFINITION.map((key) => [key, draft[key]]));
+  return { ...rebaseDraft(draft, base, next), ...(draft.definitionEdited && definition) };
 }
 
 export function tamperHooksPanelReducer(
   state: TamperHooksPanelState,
   action: TamperHooksPanelAction,
 ): TamperHooksPanelState {
-  if (isRequestAction<HookRequestKey>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
-    case "hooksLoadStarted":
-      return { ...state, list: { ...state.list, loading: true, error: null } };
-    case "hooksLoaded":
-      return { ...state, list: { ...state.list, hooks: action.hooks, enabledByEnv: action.enabledByEnv } };
-    case "hooksLoadFailed":
-      return { ...state, list: { ...state.list, error: action.error } };
-    case "hooksLoadFinished":
-      return { ...state, list: { ...state.list, loading: false } };
-    case "toggleStarted":
-      return { ...state, list: { ...state.list, togglingId: action.id } };
-    case "hookUpdated":
-      return {
-        ...state,
-        list: { ...state.list, hooks: state.list.hooks.map((h) => (h.id === action.hook.id ? action.hook : h)) },
-      };
-    case "toggleFinished":
-      return { ...state, list: { ...state.list, togglingId: null } };
     case "editorOpened":
-      return { ...state, editor: action.form, requests: withoutSaveError(state) };
+      return { ...state, editor: action.form };
     case "editorFieldsChanged":
       if (!state.editor) return state;
-      return { ...state, editor: { ...state.editor, ...action.patch } };
+      return {
+        ...state,
+        editor: {
+          ...state.editor,
+          ...action.patch,
+          definitionEdited: HOOK_DEFINITION.some((key) => key in action.patch) ? true : state.editor.definitionEdited,
+        },
+      };
+    case "editorRebased":
+      if (!state.editor) return state;
+      return setSlice(state, "editor", rebaseEditor(state.editor, action.base, action.next));
     case "editorClosed":
-      return { ...state, editor: null, requests: withoutSaveError(state) };
+      return { ...state, editor: null };
     case "deleteRequested":
       return { ...state, deleteTarget: action.hook };
     case "deleteDialogClosed":
@@ -205,12 +176,8 @@ export function tamperHooksPanelReducer(
     case "versionsOpened":
       return {
         ...state,
-        versionHistory: { ...state.versionHistory, hook: action.hook, items: [], expanded: null, loading: true },
+        versionHistory: { ...state.versionHistory, hook: action.hook, expanded: null },
       };
-    case "versionsLoaded":
-      return { ...state, versionHistory: { ...state.versionHistory, items: action.versions } };
-    case "versionsLoadFinished":
-      return { ...state, versionHistory: { ...state.versionHistory, loading: false } };
     case "versionHistoryChanged":
       return setSlice(state, "versionHistory", mergePatch(state.versionHistory, action.patch));
     case "rolledBack":

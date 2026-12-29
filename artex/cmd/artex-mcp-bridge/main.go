@@ -21,7 +21,11 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-const socket = "/tmp/artex-mcp.sock"
+var socket = "/tmp/artex-mcp.sock"
+
+// clientGrace lets the server's reply arrive after it enforces TimeoutMS itself;
+// the runner's exec timeout is TimeoutMS plus 10s.
+const clientGrace = 2 * time.Second
 
 func main() {
 	args := os.Args[1:]
@@ -58,12 +62,13 @@ func call(encoded string) error {
 	if req.TimeoutMS < 1 || req.TimeoutMS > sandbox.MaxTimeoutMS {
 		return errors.New("invalid timeout")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(req.TimeoutMS)*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(req.TimeoutMS)*time.Millisecond+clientGrace)
 	defer cancel()
+	path := socket
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		// Startup is bounded by the caller's deadline, not an unbounded daemon retry.
 		for {
-			c, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			c, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
 			if err == nil {
 				return c, nil
 			}
@@ -134,6 +139,7 @@ func serve(name, encoded string) error {
 
 func bridgeHandler(name string, descriptors []sandbox.MCPTool, lookup map[string]actool.CoreTool, probe func(context.Context) error) http.Handler {
 	gate := make(chan struct{}, 1)
+	busy := sandbox.MCPResponse{Error: "MCP bridge busy: timed out waiting for session slot"}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/rpc" {
 			http.NotFound(w, r)
@@ -150,9 +156,11 @@ func bridgeHandler(name string, descriptors []sandbox.MCPTool, lookup map[string
 		case gate <- struct{}{}:
 			defer func() { <-gate }()
 		case <-callCtx.Done():
-			b, _ := json.Marshal(sandbox.MCPResponse{Error: "MCP bridge busy: timed out waiting for session slot", Reset: false})
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(b)
+			writeMCPResponse(w, busy)
+			return
+		}
+		if callCtx.Err() != nil {
+			writeMCPResponse(w, busy)
 			return
 		}
 		var out sandbox.MCPResponse
@@ -185,12 +193,16 @@ func bridgeHandler(name string, descriptors []sandbox.MCPTool, lookup map[string
 		if callCtx.Err() != nil {
 			out = sandbox.MCPResponse{Error: "MCP deadline or cancellation; session was reset", Reset: true}
 		}
-		b, err := json.Marshal(out)
-		if err != nil || len(b) > sandbox.MCPMaxBytes {
-			http.Error(w, "MCP response exceeds limit", 502)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(b)
+		writeMCPResponse(w, out)
 	})
+}
+
+func writeMCPResponse(w http.ResponseWriter, out sandbox.MCPResponse) {
+	b, err := json.Marshal(out)
+	if err != nil || len(b) > sandbox.MCPMaxBytes {
+		http.Error(w, "MCP response exceeds limit", 502)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(b)
 }

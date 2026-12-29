@@ -36,6 +36,7 @@ func credentialShapes() map[string]string {
 // source, or scanner output; the raw value must not survive and the marker must
 // be present.
 func TestRedactSecretsCoversEveryCredentialShape(t *testing.T) {
+	t.Parallel()
 	s := credentialShapes()
 	cases := []struct {
 		name string
@@ -64,6 +65,7 @@ func TestRedactSecretsCoversEveryCredentialShape(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := RedactSecrets(c.in)
 			if strings.Contains(out, c.raw) {
 				t.Fatalf("credential survived redaction\n input: %s\noutput: %s", c.in, out)
@@ -79,6 +81,7 @@ func TestRedactSecretsCoversEveryCredentialShape(t *testing.T) {
 // re-rendered, a snippet is re-bounded, a prompt is rebuilt. A second pass must
 // be a no-op rather than mangling the marker or re-exposing neighbours.
 func TestRedactSecretsIsIdempotent(t *testing.T) {
+	t.Parallel()
 	s := credentialShapes()
 	inputs := []string{
 		"Authorization: Bearer " + s["session"],
@@ -98,6 +101,7 @@ func TestRedactSecretsIsIdempotent(t *testing.T) {
 // A snippet is redacted before it is bounded, so a credential that straddles
 // the cut can never leave a readable prefix of itself in the emitted snippet.
 func TestBoundSnippetNeverLeavesACredentialPrefix(t *testing.T) {
+	t.Parallel()
 	secret := credentialShapes()["openai"]
 	// Place the secret so the rune bound lands inside it.
 	in := strings.Repeat("a", 40) + " " + secret
@@ -114,6 +118,7 @@ func TestBoundSnippetNeverLeavesACredentialPrefix(t *testing.T) {
 // Ordinary prose and credential-free URLs must survive untouched, otherwise the
 // scrubber mangles every fact it touches.
 func TestRedactSecretsLeavesOrdinaryTextAlone(t *testing.T) {
+	t.Parallel()
 	inputs := []string{
 		"the password policy is documented at /docs/security",
 		"GET /api/v1/items?page=2&limit=50 HTTP/1.1",
@@ -136,6 +141,7 @@ func TestRedactSecretsLeavesOrdinaryTextAlone(t *testing.T) {
 // (the actual credential) survived that way, and a quoted key inside a Token
 // scheme was consumed as the scheme's value before the quoted pass could see it.
 func TestRedactSecretsStructuredAuthorizationAndQuotedKeys(t *testing.T) {
+	t.Parallel()
 	response := assembled(strings.Repeat("0123456789abcdef", 2))
 	quoted := assembled(strings.Repeat("9f2a", 8))
 	cases := []struct {
@@ -161,6 +167,7 @@ func TestRedactSecretsStructuredAuthorizationAndQuotedKeys(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			out := RedactSecrets(c.in)
 			if strings.Contains(out, c.raw) {
 				t.Fatalf("credential survived redaction\n input: %s\noutput: %s", c.in, out)
@@ -177,6 +184,7 @@ func TestRedactSecretsStructuredAuthorizationAndQuotedKeys(t *testing.T) {
 // everywhere cut the value at the comma, and the prefix was too short to look
 // like a credential, so the password stayed.
 func TestRedactSecretsCommaInsideAQueryOrFormValue(t *testing.T) {
+	t.Parallel()
 	secret := "abc,def" + assembled("1234567890")
 	cases := []string{
 		"GET /?password=" + secret + " HTTP/1.1",
@@ -200,6 +208,7 @@ func TestRedactSecretsCommaInsideAQueryOrFormValue(t *testing.T) {
 // documented rule is six bytes with a symbol, and the symbol set left out the
 // punctuation a password actually carries.
 func TestRedactSecretsSymbolOnlyPassword(t *testing.T) {
+	t.Parallel()
 	for _, in := range []string{
 		"password=Abcdef!",
 		"password=Abcdef@",
@@ -221,6 +230,7 @@ func TestRedactSecretsSymbolOnlyPassword(t *testing.T) {
 // its parameter list: the password after a curl -H argument is ordinary query
 // text, where a comma belongs to the value.
 func TestRedactSecretsAuthorizationContextStopsAtTheHeaderValue(t *testing.T) {
+	t.Parallel()
 	const secret = "ab,cd12345"
 	for _, in := range []string{
 		`curl -H "Authorization: Bearer abc" "https://h/p?password=` + secret + `"`,
@@ -256,6 +266,7 @@ func TestRedactSecretsAuthorizationContextStopsAtTheHeaderValue(t *testing.T) {
 // A key has to end with the credential word: tokenizer is an ordinary query
 // key, while token and access_token are not.
 func TestRedactSecretsTokenKeyMustEndWithTheWord(t *testing.T) {
+	t.Parallel()
 	if got := RedactSecrets(`GET /?tokenizer=cl100k_base HTTP/1.1`); got != `GET /?tokenizer=cl100k_base HTTP/1.1` {
 		t.Errorf("ordinary tokenizer key rewritten: %q", got)
 	}
@@ -275,6 +286,7 @@ func TestRedactSecretsTokenKeyMustEndWithTheWord(t *testing.T) {
 // of assignments is classified from a cache rather than by rescanning its
 // prefix for each one.
 func TestRedactSecretsAuthorizationContextIsPerLine(t *testing.T) {
+	t.Parallel()
 	in := "Authorization: Bearer abcd1234\nGET /?password=ab,cd12345 HTTP/1.1"
 	if got := RedactSecrets(in); strings.Contains(got, "ab,cd12345") {
 		t.Errorf("a password on the next line was treated as a header parameter: %q", got)
@@ -293,6 +305,7 @@ func TestRedactSecretsAuthorizationContextIsPerLine(t *testing.T) {
 // A camelCase or numbered credential name is still a credential name: only the
 // few ordinary keys that begin with a credential word are left alone.
 func TestRedactSecretsCamelCaseCredentialNames(t *testing.T) {
+	t.Parallel()
 	for _, in := range []string{
 		"secretKey=abcd1234",
 		"secretAccessKey=abcd1234",
@@ -311,6 +324,7 @@ func TestRedactSecretsCamelCaseCredentialNames(t *testing.T) {
 // Public build metadata that merely names a signature must survive: main
 // preserved it, and redacting it corrupts package manifests and SBOM output.
 func TestRedactSecretsKeepsPublicSignatureMetadata(t *testing.T) {
+	t.Parallel()
 	digest := assembled("SHA256:", "abc123deadbeef")
 	for _, in := range []string{
 		"package_signature=" + digest,
@@ -325,6 +339,7 @@ func TestRedactSecretsKeepsPublicSignatureMetadata(t *testing.T) {
 // A Token header carries a parameter list, so its whole value is one credential:
 // the marker must appear once, not once per pass.
 func TestRedactSecretsCollapsesTokenHeaderMarkers(t *testing.T) {
+	t.Parallel()
 	secret := assembled(strings.Repeat("s3cr3t", 4))
 	in := `Authorization: Token api_key="` + secret + `"`
 	got := RedactSecrets(in)
@@ -341,6 +356,7 @@ func TestRedactSecretsCollapsesTokenHeaderMarkers(t *testing.T) {
 // key pattern. Leaving it in the clear is the same leak this scrubber exists to
 // stop.
 func TestRedactSecretsRedactsPresignedURLSignature(t *testing.T) {
+	t.Parallel()
 	sig := assembled(strings.Repeat("a1b2c3d4", 8))
 	for _, in := range []string{
 		"https://bucket.s3.example/key?X-Amz-Credential=AK/2024&X-Amz-Signature=" + sig + "&X-Amz-Expires=60",

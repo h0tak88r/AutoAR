@@ -11,6 +11,7 @@ import (
 // With no configuration at all, the resolved result must be all zeros — i.e. the
 // built-in defaults of the SDK and task_llm, byte-for-byte identical to before the "configurable retries" feature landed.
 func TestResolveRetryUnconfigured(t *testing.T) {
+	t.Parallel()
 	got := resolveRetry(db.RetryOverride{}, db.LLMRetryPolicy{})
 	if got != (agent.RetryConfig{}) {
 		t.Fatalf("resolveRetry=%+v, want zero", got)
@@ -26,6 +27,7 @@ func TestResolveRetryUnconfigured(t *testing.T) {
 
 // The global policy applies to a profile that overrides nothing.
 func TestResolveRetryFromGlobal(t *testing.T) {
+	t.Parallel()
 	pol := db.LLMRetryPolicy{
 		Connect: db.RetryRule{Attempts: 5, IntervalMS: 2000},
 		Empty:   db.RetryRule{Attempts: -1},
@@ -54,6 +56,7 @@ func TestResolveRetryFromGlobal(t *testing.T) {
 // A profile override wins field by field: the pinned count replaces the global
 // one, while the interval it left alone still comes from the global policy.
 func TestResolveRetryProfileOverridesPerField(t *testing.T) {
+	t.Parallel()
 	pol := db.LLMRetryPolicy{
 		Connect: db.RetryRule{Attempts: 5, IntervalMS: 2000},
 		Stream:  db.RetryRule{Attempts: 4, IntervalMS: 1500},
@@ -74,6 +77,7 @@ func TestResolveRetryProfileOverridesPerField(t *testing.T) {
 // -1 turns the same-provider layer off entirely (0 retries), rather than being
 // mistaken for "unset".
 func TestSameProviderRetryDisabled(t *testing.T) {
+	t.Parallel()
 	retries, _ := sameProviderRetryPolicy(agent.RetryConfig{StreamAttempts: -1})
 	if retries != 0 {
 		t.Fatalf("retries=%d, want 0 (disabled)", retries)
@@ -83,6 +87,7 @@ func TestSameProviderRetryDisabled(t *testing.T) {
 // Values beyond the sane range are clamped on the way into the DB, so a hostile
 // or fat-fingered payload can't park a worker for a day.
 func TestRetryRuleClamp(t *testing.T) {
+	t.Parallel()
 	pol := db.LLMRetryPolicy{
 		Connect: db.RetryRule{Attempts: -50, IntervalMS: -1},
 		Stream:  db.RetryRule{Attempts: 9999, IntervalMS: 99_999_999},

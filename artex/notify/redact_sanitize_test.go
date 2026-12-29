@@ -10,6 +10,7 @@ import (
 // not. The unsanitized render is asserted too, so the test fails if the leak
 // ever stops being real and the scrub becomes dead weight.
 func TestSanitizeKeepsCredentialsOutOfRenderedChannels(t *testing.T) {
+	t.Parallel()
 	// Assembled at runtime: a literal token in a test file is still a token to a
 	// secret scanner, and the alert it files lands on the commit.
 	session := strings.Repeat("9f2a", 8)
@@ -55,6 +56,7 @@ func TestSanitizeKeepsCredentialsOutOfRenderedChannels(t *testing.T) {
 // label, so it reaches both the Markdown title and the webhook payload as
 // written. A credential there has to be scrubbed like any other finding text.
 func TestSanitizeKeepsCredentialsOutOfTheSeverityLabel(t *testing.T) {
+	t.Parallel()
 	session := strings.Repeat("9f2a", 8)
 	msg := Message{Items: []Item{{
 		FindingID: 21,
@@ -86,6 +88,7 @@ func TestSanitizeKeepsCredentialsOutOfTheSeverityLabel(t *testing.T) {
 
 // The scrub must not touch the parts of a message that carry no target text.
 func TestSanitizeKeepsTheMessageShape(t *testing.T) {
+	t.Parallel()
 	msg := Message{Items: []Item{{
 		FindingID: 11,
 		Name:      "Reflected XSS in search",

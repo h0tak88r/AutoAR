@@ -13,6 +13,7 @@ import (
 )
 
 func TestProxyTransportErrorsReachTransportObserverBeforeForget(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	got := make(chan Observed, 4)
@@ -76,6 +77,7 @@ type probeTransportRemoteConn struct {
 func (c probeTransportRemoteConn) RemoteAddr() net.Addr { return c.remote }
 
 func TestProxyTransportErrorsFilterClientIOAndReport407(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	got := make(chan Observed, 4)

@@ -10,6 +10,7 @@ import (
 // back into an error is free to use any case. The address, and any credential
 // inside it, must not reach a channel because the text said HTTP://.
 func TestRedactURLsInTextMatchesAnySchemeCase(t *testing.T) {
+	t.Parallel()
 	const secret = "s3cr3tValue9"
 	cases := []string{
 		`Get "HTTP://user:` + secret + `@hooks.example.test/path": dial tcp: timeout`,
@@ -34,6 +35,7 @@ func TestRedactURLsInTextMatchesAnySchemeCase(t *testing.T) {
 // The transport-error path uses the same text fallback for errors that are not
 // a *url.Error, so it inherits the fix.
 func TestRedactTransportErrorMatchesAnySchemeCase(t *testing.T) {
+	t.Parallel()
 	const secret = "s3cr3tValue9"
 	err := errors.New(`redirect policy rejected "HTTP://user:` + secret + `@hooks.example.test/x"`)
 	if out := redactTransportError(err); strings.Contains(out, secret) {

@@ -13,6 +13,7 @@ import (
 // dispatch MCP / deferred tools and background commands, so leaving them out let
 // those calls bypass every rule.
 func TestDefaultEnabledToolsCoverExecutors(t *testing.T) {
+	t.Parallel()
 	got := map[string]bool{}
 	for _, name := range defaultEnabledTools {
 		got[name] = true
@@ -32,6 +33,7 @@ func TestDefaultEnabledToolsCoverExecutors(t *testing.T) {
 // TestEnabledToolsFromSettingNeverDisablesTheGate: an unset or malformed setting
 // must keep the defaults, not turn the rule system off.
 func TestEnabledToolsFromSettingNeverDisablesTheGate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		val  string
@@ -142,6 +144,7 @@ func TestBuiltinRulesReadPyExecCode(t *testing.T) {
 // newline-separated statements preserve word boundaries for deny/ask rules, and
 // an allow rule keeps to the input as written.
 func TestPyExecCodeAsCommand(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	rule := func(pattern, action string) []db.InterceptRule {
 		return []db.InterceptRule{{ID: 1, Name: "r", Enabled: true, Priority: 1, MatchTarget: "tool_input", MatchType: "regex",

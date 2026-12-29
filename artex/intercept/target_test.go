@@ -9,6 +9,7 @@ import (
 )
 
 func TestNormalizeTarget(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		raw  string
@@ -83,6 +84,7 @@ func TestNormalizeTarget(t *testing.T) {
 // A client given no scheme parses the host as a URL host: the short, octal,
 // decimal and hex forms of an IPv4 address reach the address they name.
 func TestExtractTargetsSchemelessIPv4Forms(t *testing.T) {
+	t.Parallel()
 	loop := func(port int) []Target { return []Target{{TargetIP, "127.0.0.1", port}} }
 	cases := []struct {
 		cmd  string
@@ -140,6 +142,7 @@ func TestExtractTargetsSchemelessIPv4Forms(t *testing.T) {
 // protocol-relative URL. A single slash is a path, and a name-version token is
 // not an address.
 func TestExtractTargetsSchemelessIPv4Contexts(t *testing.T) {
+	t.Parallel()
 	loop := func(port int) []Target { return []Target{{TargetIP, "127.0.0.1", port}} }
 	cases := []struct {
 		cmd  string
@@ -182,6 +185,7 @@ func wantTargets(t *testing.T, what string, got []Target, want ...Target) {
 }
 
 func TestExtractTargets(t *testing.T) {
+	t.Parallel()
 	app := Target{TargetDomain, "app.example.com", 443}
 
 	// WebFetch names its target exactly.
@@ -318,6 +322,7 @@ func TestExtractTargets(t *testing.T) {
 }
 
 func TestExtractTargetsVersionTokensAndBoundaries(t *testing.T) {
+	t.Parallel()
 	app := Target{TargetDomain, "app.example.com", 443}
 	cases := []struct {
 		name string
@@ -470,6 +475,7 @@ func TestExtractTargetsVersionTokensAndBoundaries(t *testing.T) {
 // the literal targets of the code are found, also in a repeated key. The last two
 // cases document what is not seen: a bare host name, and a name built when it runs.
 func TestExtractPyExecTargets(t *testing.T) {
+	t.Parallel()
 	code := func(c string) []Target { return targetsOf("py_exec", map[string]string{"code": c}) }
 	wantTargets(t, "url", code(`requests.get("https://app.example.com/x")`), Target{TargetDomain, "app.example.com", 443})
 	wantTargets(t, "address", code(`s.connect(("203.0.113.7", 8080))`), Target{TargetIP, "203.0.113.7", 0})
@@ -483,6 +489,7 @@ func TestExtractPyExecTargets(t *testing.T) {
 // Every MCP tool and every deferred custom tool is called through
 // ExecuteExtraTool: the gate reads the inner tool name and its parameters.
 func TestExtractUnwrapsExecuteExtraTool(t *testing.T) {
+	t.Parallel()
 	app := Target{TargetDomain, "app.example.com", 443}
 	call := func(tool string, params any) []Target {
 		return targetsOf("ExecuteExtraTool", map[string]any{"tool_name": tool, "params": params})
@@ -500,6 +507,7 @@ func TestExtractUnwrapsExecuteExtraTool(t *testing.T) {
 }
 
 func TestExtractSkipsNoTargetTools(t *testing.T) {
+	t.Parallel()
 	input := map[string]any{
 		"query": "site:app.example.com 203.0.113.7", "file_path": "/tmp/203.0.113.7.txt", "content": "curl https://app.example.com/",
 		"url": "https://app.example.com/", "command": "nmap 203.0.113.7", "items": []any{map[string]any{"url": "https://app.example.com:8443/"}},
@@ -517,6 +525,7 @@ func TestExtractSkipsNoTargetTools(t *testing.T) {
 // A tool the gate does not know is scanned, not skipped: a tool added later is
 // gated by default.
 func TestExtractUnknownToolScansStringLeaves(t *testing.T) {
+	t.Parallel()
 	input := map[string]any{
 		"target":  "203.0.113.7",
 		"options": map[string]any{"proxy": "http://127.0.0.1:8080", "ports": []any{"443", 8443}, "deep": true},
@@ -537,6 +546,7 @@ func TestExtractUnknownToolScansStringLeaves(t *testing.T) {
 // A bare name is not a target in a command: a file name is a valid host name,
 // so reading bare names would ask on every script run.
 func TestExtractDoesNotTreatFileNamesAsHosts(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []string{
 		"python3 x.py", "node server.js --watch", "cat notes.txt README.md", "bash ./run.sh && go test ./...",
 		"tar czf out.tar.gz data.json", "ls app.example.com.har", "vim config.yaml", "./exploit.py --out result.io",
@@ -551,12 +561,14 @@ func TestExtractDoesNotTreatFileNamesAsHosts(t *testing.T) {
 // change only if that decision changes.
 
 func TestBypass_BareHostnameNotExtracted(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []string{"nmap app.example.com", "ping -c1 app.example.com", "curl app.example.com/login", "ssh root@app.example.com", "nc db 5432"} {
 		wantTargets(t, cmd, targetsOf("Bash", command(cmd)))
 	}
 }
 
 func TestBypass_EncodedCommandHidesTarget(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []string{
 		"echo Y3VybCBodHRwczovL2FwcC5leGFtcGxlLmNvbS8= | base64 -d | sh",
 		`python3 -c "import urllib.request as u; u.urlopen('https:/'+'/app.example'+'.com/')"`,
@@ -569,6 +581,7 @@ func TestBypass_EncodedCommandHidesTarget(t *testing.T) {
 }
 
 func TestBypass_ScriptFileHidesTarget(t *testing.T) {
+	t.Parallel()
 	// The target is in the file, or in a list the tool reads.
 	for _, cmd := range []string{"python3 exploit.py", "bash scan.sh", "nmap -iL targets.txt", "nuclei -l hosts.txt"} {
 		wantTargets(t, cmd, targetsOf("Bash", command(cmd)))
@@ -576,6 +589,7 @@ func TestBypass_ScriptFileHidesTarget(t *testing.T) {
 }
 
 func TestBypass_SplitKeystrokesHideTarget(t *testing.T) {
+	t.Parallel()
 	// One address typed into an interactive shell in pieces: no call names it.
 	for _, text := range []string{"nc 203.0.", "113.7 44", "44\n"} {
 		wantTargets(t, text, targetsOf("shell_send", map[string]string{"text": text}))
@@ -583,12 +597,14 @@ func TestBypass_SplitKeystrokesHideTarget(t *testing.T) {
 }
 
 func TestBypass_CustomScriptCodeNotScanned(t *testing.T) {
+	t.Parallel()
 	// A custom script tool is called with its parameters only; the target is in
 	// the stored code, which the hook never sees.
 	wantTargets(t, "custom script tool", targetsOf("my_script_tool", map[string]any{"path": "/login", "retries": 3}))
 }
 
 func TestExtractTargetsAndroidURIsAndCustomSchemes(t *testing.T) {
+	t.Parallel()
 	// Android app URIs and dotless custom deep links without a port produce no targets.
 	for _, cmd := range []string{
 		"adb shell content query --uri content://com.app.provider/users",
@@ -773,6 +789,7 @@ func TestExtractTargetsAndroidURIsAndCustomSchemes(t *testing.T) {
 }
 
 func TestExtractTargetsZeroNetDevTCPAndBareIPv4Forms(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		cmd  string
 		want []Target
@@ -841,6 +858,7 @@ func TestExtractTargetsZeroNetDevTCPAndBareIPv4Forms(t *testing.T) {
 }
 
 func TestExtractTargetsCompoundDockerExecAndEmbeddedNumericPaths(t *testing.T) {
+	t.Parallel()
 	zero8787 := []Target{{TargetIP, "0.0.0.0", 8787}}
 	loop := []Target{{TargetIP, "127.0.0.1", 0}}
 

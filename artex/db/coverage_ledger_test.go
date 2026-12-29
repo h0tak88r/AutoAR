@@ -12,6 +12,7 @@ import (
 )
 
 func TestBuildCoverageLedgerGaps(t *testing.T) {
+	t.Parallel()
 	e := func(surface, risk, outcome, evidence, reason string) CoverageEntry {
 		return CoverageEntry{Surface: surface, RiskArea: risk, Outcome: outcome, Evidence: evidence, Reason: reason}
 	}
@@ -62,6 +63,7 @@ func TestBuildCoverageLedgerGaps(t *testing.T) {
 }
 
 func TestCoverageCompletenessFor(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		status               string
 		paused, budget, past bool
@@ -86,6 +88,7 @@ func TestCoverageCompletenessFor(t *testing.T) {
 
 // The GET coverage document carries entries, gaps and completeness at top level.
 func TestCoverageJSONCarriesLedger(t *testing.T) {
+	t.Parallel()
 	l := BuildCoverageLedger(nil, []string{"sqli"}, CoverageCompletenessFor("timeout", false, false, true))
 	b, _ := json.Marshal(&Coverage{Enabled: true, ByType: []CoverageByType{}, CoverageLedger: l})
 	var m map[string]json.RawMessage
@@ -252,6 +255,7 @@ SELECT $1, '/s' || g, 'xss', 'needs_follow_up' FROM generate_series(1, $2::int) 
 // Every agent-reported field is folded to one line and length-checked before any
 // write; an over-long field is refused, never truncated.
 func TestNormalizeCoverageEntry(t *testing.T) {
+	t.Parallel()
 	entries, err := normalizeCoverageEntries(CoverageEntry{
 		Surface: " /a\r\n\n\t[[x]]\x00\x7f\u0085 b  ", RiskArea: " SQLi\n", Outcome: OutcomeNoIssueFound,
 		Evidence: "fact\n\n12", Reason: "\tr\x1b[31m",

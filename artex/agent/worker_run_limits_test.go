@@ -8,6 +8,7 @@ import (
 )
 
 func TestWorkerRunLimitsLine(t *testing.T) {
+	t.Parallel()
 	if got := workerRunLimitsLine(context.Background(), 0, 0); got != "" {
 		t.Fatalf("expected empty limits line when unbounded, got %q", got)
 	}

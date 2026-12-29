@@ -15,6 +15,7 @@ import (
 )
 
 func TestDelegateToTaskEnforcesCallerTaskScope(t *testing.T) {
+	t.Parallel()
 	t1 := &Task{ID: "1"}
 	t2 := &Task{ID: "2"}
 	t3 := &Task{ID: "3", SourceTaskIDs: []int64{1}}

@@ -13,6 +13,7 @@ import (
 )
 
 func TestCreateGoalsNilTask(t *testing.T) {
+	t.Parallel()
 	got, err := (&Server{}).createGoals(context.Background(), nil, nil)
 	if err == nil || len(got) != 0 {
 		t.Fatalf("nil task must return an error and no goals: got=%+v err=%v", got, err)

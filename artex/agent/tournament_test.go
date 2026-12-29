@@ -23,6 +23,7 @@ import (
 )
 
 func TestBranchAngle(t *testing.T) {
+	t.Parallel()
 	intent := func(origin, payload string) *db.Node {
 		return &db.Node{ID: 5, Kind: db.KindIntent, Origin: origin, Payload: json.RawMessage(payload)}
 	}
@@ -77,6 +78,7 @@ func TestBranchAngle(t *testing.T) {
 }
 
 func TestPlannerSeesBranches(t *testing.T) {
+	t.Parallel()
 	row := func(origin, payload string) map[string]any {
 		return compactIntents([]*db.Node{{ID: 5, Kind: db.KindIntent, State: "open", Origin: origin, Payload: json.RawMessage(payload)}}, nil, nil)[0]
 	}
@@ -452,7 +454,7 @@ func newBranchLab(t *testing.T) *branchLab {
 		_, _ = d.DeleteFindingsByTask(task.ID)
 		_ = d.DeleteTask(task.ID)
 	})
-	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

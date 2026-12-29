@@ -213,6 +213,11 @@ func ValidateExecRequest(req *ExecRequest) error {
 			return fmt.Errorf("%w: argv[%d] contains NUL byte", ErrBadRequest, i)
 		}
 	}
+	profile, err := NormalizeWorkerMemoryProfile(string(req.WorkerMemoryProfile))
+	if err != nil {
+		return err
+	}
+	req.WorkerMemoryProfile = profile
 	if req.TimeoutMS < 0 || req.TimeoutMS > MaxTimeoutMS {
 		return fmt.Errorf("%w: timeout_ms must be between 0 and %d", ErrBadRequest, MaxTimeoutMS)
 	}

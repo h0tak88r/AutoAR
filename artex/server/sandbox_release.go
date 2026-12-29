@@ -466,6 +466,12 @@ func (s *Server) deleteReapableSandbox(ctx context.Context, taskID string) {
 		log.Printf("[sandbox] reap task %s failed: %v", taskID, err)
 		return
 	}
+	// The sandbox lock still excludes revival of the deleted worker.
+	if s.m != nil {
+		if t, ok := s.m.Task(taskID); ok {
+			t.terminalStopPending.Store(false)
+		}
+	}
 	if token, pending := s.pendingReaps.Load(taskID); pending {
 		s.finishPendingReap(ctx, taskID, token)
 	}

@@ -63,6 +63,7 @@ func quoteJSON(s string) string {
 }
 
 func TestStreamMessagesGiveLeads(t *testing.T) {
+	t.Parallel()
 	const aws = "AKIAIOSFODNN7EXAMPLE"
 	trace := "Error: boom\n\tat run (/srv/app.js:10:5)"
 	java := "java.lang.IllegalStateException\n\tat com.app.Pay(Pay.java:42)"
@@ -121,6 +122,7 @@ func TestStreamMessagesGiveLeads(t *testing.T) {
 
 // The lead names the newest message that shows it.
 func TestStreamLeadNamesItsMessage(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	_, send := openWS(t, tr, "seq.test", "/live")
 	send("s2c hello", "s2c AKIAIOSFODNN7EXAMPLE", "c2s ok", "s2c AKIAIOSFODNN7EXAMPLE", "s2c bye")
@@ -131,6 +133,7 @@ func TestStreamLeadNamesItsMessage(t *testing.T) {
 }
 
 func TestStreamAPILead(t *testing.T) {
+	t.Parallel()
 	const rpcLead, graphqlLead = "stream_api json-rpc websocket", "stream_api graphql websocket"
 	many := []string{}
 	for i := range 12 {
@@ -194,6 +197,7 @@ func TestStreamAPILead(t *testing.T) {
 }
 
 func TestStreamSignalsBounds(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	id, send := openWS(t, tr, "bounds.test", "/live")
 	read := func(ctx context.Context, budget *int) (int, error) {
@@ -258,6 +262,7 @@ func TestStreamSignalsBounds(t *testing.T) {
 
 // Binary messages are neither read nor paid for.
 func TestStreamSignalsSkipBinary(t *testing.T) {
+	t.Parallel()
 	tr, s, f := unitStream(t, "bin.test")
 	addWS(f, false, websocket.BinaryMessage, []byte("AKIAIOSFODNN7EXAMPLE"))
 	addWS(f, false, websocket.BinaryMessage, bytes.Repeat([]byte("AKIAIOSFODNN7EXAMPLE "), 1000))
@@ -279,6 +284,7 @@ func scanCounter(tr *Traffic) *int {
 // A message on an open stream adds no exchange. The report of its host is read
 // again, and that of every other host stays cached.
 func TestStreamMessagesRefreshOnlyTheirHost(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	scans := scanCounter(tr)
 	_, busy := openWS(t, tr, "busy.test", "/live")
@@ -306,6 +312,7 @@ func TestStreamMessagesRefreshOnlyTheirHost(t *testing.T) {
 }
 
 func TestStreamScanBounds(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	scans := scanCounter(tr)
 	const host = "many.test"
@@ -344,6 +351,7 @@ func TestStreamScanBounds(t *testing.T) {
 // A lost message ends neither the scan nor the reading of the other streams.
 // The report is not cached, so the message is read once it is back.
 func TestStreamScanSurvivesALostMessage(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "lost.test"
 	_, older := openWS(t, tr, host, "/older")
@@ -375,6 +383,7 @@ func TestStreamScanSurvivesALostMessage(t *testing.T) {
 // Marks come from the same scan as the leads. Streams must neither change them
 // nor keep them from being known.
 func TestSuspectedDecoysWithStreams(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	marks := func(streams bool) (decoyScan, SignalReport) {
 		tr, _ := openTraffic(t)

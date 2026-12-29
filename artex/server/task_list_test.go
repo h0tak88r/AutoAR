@@ -16,6 +16,7 @@ import (
 )
 
 func TestExcerptGoal(t *testing.T) {
+	t.Parallel()
 	short := strings.Repeat("é", goalExcerptRunes)
 	dto := TaskDTO{Goal: short}
 	excerptGoal(&dto)

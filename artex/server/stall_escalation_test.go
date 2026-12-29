@@ -711,6 +711,7 @@ func TestStallEscalationStream(t *testing.T) {
 // taskLLMError so the engine does not replay the worker run, without touching the task's
 // profile chain. An uncommitted quota error still falls back cleanly to the normal profile.
 func TestStallEscalationStreamCommittedQuotaNoReplay(t *testing.T) {
+	t.Parallel()
 	quota := errors.New("openai: status 402: insufficient_quota")
 
 	t.Run("committed quota disables escalation and skips worker replay", func(t *testing.T) {

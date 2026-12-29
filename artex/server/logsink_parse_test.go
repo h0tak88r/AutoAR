@@ -4,6 +4,7 @@ import "testing"
 
 // The line as the default slog handler writes it through the standard logger.
 func TestParseLogSlogWarnLineKeepsTagAndLevel(t *testing.T) {
+	t.Parallel()
 	line := "2026/11/23 13:48:50 WARN [traffic] MITM failed, falling back to passthrough host=example.com ttl=1m0s err=boom"
 	got := parseLog(line)
 	if got.Tag != "traffic" {
@@ -19,6 +20,7 @@ func TestParseLogSlogWarnLineKeepsTagAndLevel(t *testing.T) {
 }
 
 func TestParseLogSlogLevelWords(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"2026/11/23 13:48:50 INFO [egress] noise profile active profile=balanced": "info",
 		"2026/11/23 13:48:50 DEBUG [enrich] probe":                                "info",
@@ -33,6 +35,7 @@ func TestParseLogSlogLevelWords(t *testing.T) {
 
 // Lines without a level word keep the keyword guess and the leading-tag rule.
 func TestParseLogWithoutLevelWordKeepsRules(t *testing.T) {
+	t.Parallel()
 	got := parseLog("2026/11/23 13:48:50 [pg] connection refused")
 	if got.Tag != "pg" || got.Level != "error" {
 		t.Fatalf("tag/level = %q/%q, want pg/error", got.Tag, got.Level)

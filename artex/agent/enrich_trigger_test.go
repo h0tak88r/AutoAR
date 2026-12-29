@@ -29,6 +29,7 @@ func (f *fakeEnrich) ProbeSite(ctx context.Context, id int64, url string) {
 // async auto-completion job: a domain resolves, an HTTP service is probed, and
 // everything the engine cannot act on is left alone.
 func TestInsertAssetsTriggersEnrichment(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		typ        string
@@ -88,6 +89,7 @@ func TestInsertAssetsTriggersEnrichment(t *testing.T) {
 // TestEnrichmentTriggerWithoutEngineIsNoop pins that the trigger is optional:
 // tool sets built outside a worker run carry no engine, and that must not panic.
 func TestEnrichmentTriggerWithoutEngineIsNoop(t *testing.T) {
+	t.Parallel()
 	ts := NewToolSet(nil, "worker")
 	ts.triggerEnrichment(context.Background(), "root_domain", 1, assetInputItem{Domain: "example.com"})
 	ts.triggerEnrichment(context.Background(), "service", 2, assetInputItem{URL: "https://example.com/"})

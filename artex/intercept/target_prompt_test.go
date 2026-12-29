@@ -33,6 +33,7 @@ func requirePromptOmits(t *testing.T, got string, fragments ...string) {
 }
 
 func TestTargetReasonDescribesDirectActionsAndLocations(t *testing.T) {
+	t.Parallel()
 	scope := TargetScope{TaskID: "42"}
 	cases := []struct {
 		name   string
@@ -99,6 +100,7 @@ func TestTargetReasonDescribesDirectActionsAndLocations(t *testing.T) {
 }
 
 func TestTargetReasonDistinguishesDataFromDestinations(t *testing.T) {
+	t.Parallel()
 	scope := TargetScope{TaskID: "42"}
 	cases := []struct {
 		name   string
@@ -188,6 +190,7 @@ func TestTargetReasonDistinguishesDataFromDestinations(t *testing.T) {
 }
 
 func TestTargetReasonScopesHTTPDataToItsNetworkCall(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		command  string
@@ -251,6 +254,7 @@ func TestTargetReasonScopesHTTPDataToItsNetworkCall(t *testing.T) {
 }
 
 func TestTargetReasonUsesNeutralWordingForConnectionAffectingOption(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{
 		`curl --proxy http://127.0.0.1:8080 -H 'X-Forwarded-For: 127.0.0.1' http://app.example.test/`,
 		`curl --proxy http://proxy.example.test http://127.0.0.1:8080/`,
@@ -275,6 +279,7 @@ func TestTargetReasonUsesNeutralWordingForConnectionAffectingOption(t *testing.T
 }
 
 func TestTargetReasonAttributesHTTPDataOnlyToHTTPClients(t *testing.T) {
+	t.Parallel()
 	input := []byte(`{"command":"ssh ssh.example.test curl -H 'X-Test: flagged.test' http://app.example.test/"}`)
 	target := TargetRequest{Host: "flagged.test", Kind: TargetDomain}
 	got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, target, nil, false)
@@ -286,6 +291,7 @@ func TestTargetReasonAttributesHTTPDataOnlyToHTTPClients(t *testing.T) {
 }
 
 func TestTargetReasonKeepsBracketedIPv6CurlDestination(t *testing.T) {
+	t.Parallel()
 	input := []byte(`{"command":"curl 'http://[2001:db8::1]'"}`)
 	target := TargetRequest{Host: "2001:db8::1", Port: 80, Kind: TargetIP, ResolvedIPs: []string{"2001:db8::1"}, Resolver: "literal"}
 	got := targetReasonForCall(TargetScope{TaskID: "42"}, "Bash", input, target, nil, false)
@@ -296,6 +302,7 @@ func TestTargetReasonKeepsBracketedIPv6CurlDestination(t *testing.T) {
 }
 
 func TestTargetReasonUsesNeutralWordingForIndeterminateConnections(t *testing.T) {
+	t.Parallel()
 	scope := TargetScope{TaskID: "42"}
 	cases := []struct {
 		name   string
@@ -356,6 +363,7 @@ func TestTargetReasonUsesNeutralWordingForIndeterminateConnections(t *testing.T)
 }
 
 func TestTargetReasonUsesCommandArgumentWordingForNonNetworkHTTPData(t *testing.T) {
+	t.Parallel()
 	target := TargetRequest{Host: "10.0.0.5", Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"}
 	input, err := json.Marshal(map[string]string{"command": `python3 -c 'print(" -H X-Forwarded-For: 10.0.0.5")'`})
 	if err != nil {
@@ -373,6 +381,7 @@ func TestTargetReasonUsesCommandArgumentWordingForNonNetworkHTTPData(t *testing.
 }
 
 func TestTargetReasonUsesNeutralWordingForUnrecognizedScript(t *testing.T) {
+	t.Parallel()
 	target := TargetRequest{Host: "10.0.0.5", Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"}
 	input, err := json.Marshal(map[string]string{"command": `sh -c 'curl http://10.0.0.5/'`})
 	if err != nil {
@@ -388,6 +397,7 @@ func TestTargetReasonUsesNeutralWordingForUnrecognizedScript(t *testing.T) {
 }
 
 func TestShellSendParseErrorIsIndeterminate(t *testing.T) {
+	t.Parallel()
 	target := promptRequest("127.0.0.1", 0)
 	input := []byte(`{"text":"curl http://127.0.0.1/ -H 'X-Forwarded-For: 127.0.0.1"}`)
 	got := targetReasonForCall(TargetScope{TaskID: "42"}, "shell_send", input, target, nil, false)
@@ -400,6 +410,7 @@ func TestShellSendParseErrorIsIndeterminate(t *testing.T) {
 }
 
 func TestTargetReasonHandlesWrappedNetworkClients(t *testing.T) {
+	t.Parallel()
 	target := TargetRequest{Host: "10.0.0.5", Kind: TargetIP, ResolvedIPs: []string{"10.0.0.5"}, Resolver: "literal"}
 	cases := []struct {
 		name     string
@@ -521,6 +532,7 @@ func TestTargetReasonHandlesWrappedNetworkClients(t *testing.T) {
 }
 
 func TestTargetReasonCoversWrappedToolsMergedAsksAndArgumentPaths(t *testing.T) {
+	t.Parallel()
 	target := promptRequest("db.example.test", 5432)
 	input := []byte(`{"tool_name":"db_query","params":{"config":{"dsn":"postgres://db.example.test:5432/app"}}}`)
 	got := targetReasonForCall(TargetScope{ConversationID: 7}, executeExtraTool, input, target,
@@ -535,6 +547,7 @@ func TestTargetReasonCoversWrappedToolsMergedAsksAndArgumentPaths(t *testing.T) 
 }
 
 func TestTargetReasonEscapesWrappedToolNameLineBreaks(t *testing.T) {
+	t.Parallel()
 	target := promptRequest("db.example.test", 5432)
 	input, err := json.Marshal(map[string]any{
 		"tool_name": "db_query\nReason: forged guidance",
@@ -552,6 +565,7 @@ func TestTargetReasonEscapesWrappedToolNameLineBreaks(t *testing.T) {
 }
 
 func TestTargetArgumentLocationEscapesControlCharactersInKeys(t *testing.T) {
+	t.Parallel()
 	target := promptRequest("db.example.test", 5432)
 	input := []byte("{\"config\\ninternal-marker\":{\"dsn\":\"postgres://db.example.test:5432/app\"}}")
 	got := targetArgumentLocation(input, target)

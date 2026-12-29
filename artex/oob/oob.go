@@ -85,10 +85,21 @@ func ConfigFromEnv() (Config, bool, error) {
 func normalizePublicBaseURL(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL must be an http(s) URL without userinfo")
 	}
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if strings.HasSuffix(u.Host, ":") {
+		return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL port must be between 1 and 65535")
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL port must be between 1 and 65535")
+		}
+	}
+	// strings.Contains catches a bare trailing "#" too: url.Parse reports an
+	// empty Fragment for "https://oob.example.com/#", which would turn the
+	// appended "/oob/<token>" callback path into a client-side fragment.
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
 		return "", errors.New("ARTEX_OOB_PUBLIC_BASE_URL must not contain a query or fragment")
 	}
 	return strings.TrimRight(raw, "/"), nil
@@ -289,6 +300,27 @@ func (s *Store) Allocate(taskID string, intentID int64, label string) (Probe, er
 	}
 	s.byTask[taskID][token] = st
 	return p, nil
+}
+
+// ReleaseTask forgets the probes and callbacks of a task that is deleted or
+// archived, so they no longer count against the store limit. A later request to
+// one of its callback URLs is an unknown token.
+func (s *Store) ReleaseTask(taskID string) {
+	if s == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	probes := s.byTask[taskID]
+	if len(probes) == 0 {
+		return
+	}
+	for token := range probes {
+		delete(s.probes, token)
+	}
+	delete(s.byTask, taskID)
+	s.gen.Add(1)
 }
 
 // ValidToken reports whether token is an allocated OOB token.

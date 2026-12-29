@@ -295,6 +295,7 @@ func runPrincipalTable(t *testing.T, f *principalFixture) {
 // No header, cookie, query parameter or body field sets or changes the
 // principal: it comes from the bearer token only.
 func TestPrincipalNotSetByRequest(t *testing.T) {
+	t.Parallel()
 	f := memPrincipalFixture(t)
 	s := f.s
 	aliceTok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), f.alice, 3)
@@ -377,6 +378,7 @@ func TestPrincipalNotSetByRequest(t *testing.T) {
 // session cache is keyed by session and user, and nothing is shared between
 // requests.
 func TestPrincipalPerRequestConcurrent(t *testing.T) {
+	t.Parallel()
 	f := memPrincipalFixture(t)
 	s := f.s
 	h := s.Handler()
@@ -414,6 +416,7 @@ func TestPrincipalPerRequestConcurrent(t *testing.T) {
 // revocation of another session in this process keeps it out of the cache,
 // and every later store read fails.
 func TestRequirePermDoesNotCheckAgain(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -459,6 +462,7 @@ func TestRequirePermDoesNotCheckAgain(t *testing.T) {
 // exempts (/api/auth/...) gets its principal from requirePerm, with the same
 // 401 and 503 answers.
 func TestRequirePermResolvesExemptPath(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)

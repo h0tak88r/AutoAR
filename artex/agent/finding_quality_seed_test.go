@@ -10,6 +10,7 @@ import (
 // seeds. Methodology adapted from VulnHunter (Apache-2.0) and
 // bug-bounty-hunting-prompts (MIT).
 func TestPromptSeedsCarryFindingQualityGates(t *testing.T) {
+	t.Parallel()
 	for name, tmpl := range BuiltinPromptSeeds() {
 		switch name {
 		case "worker", "pentest":
@@ -37,6 +38,7 @@ func TestPromptSeedsCarryFindingQualityGates(t *testing.T) {
 }
 
 func TestReporterSeedEditorialGuidance(t *testing.T) {
+	t.Parallel()
 	body, err := renderTmpl(ReporterDefaultPrompt, nil)
 	if err != nil {
 		t.Fatal(err)

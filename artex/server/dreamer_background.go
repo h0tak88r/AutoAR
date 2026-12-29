@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -218,22 +219,36 @@ func dreamerProjectActivityText(detail string, secrets []string) string {
 // profile output cap is kept. For OpenAI Chat Completions profiles that
 // configure reasoning effort (or disable thinking) without explicitly enabling
 // thinking, this pass requests thinking disabled and clears reasoning effort so
-// hidden reasoning cannot consume the JSON answer's budget. The bool reports
-// whether this pass newly added the thinking field (the caller can fall back to
-// the profile's original settings when a gateway rejects that field). A profile
-// that already disables thinking does not need the compatibility fallback.
+// hidden reasoning cannot consume the JSON answer's budget. The same applies to
+// a DeepSeek API profile that leaves both settings unset, because that API
+// thinks by default. The bool reports whether this pass newly added the thinking
+// field (the caller can fall back to the profile's original settings when a
+// gateway rejects that field). A profile that already disables thinking does not
+// need the compatibility fallback.
 func dreamerRequestConfig(cfg agent.Config) (agent.Config, bool) {
 	if cfg.MaxTokens < dreamerMinOutputTokens {
 		cfg.MaxTokens = dreamerMinOutputTokens
 	}
 	thinkingAdded := false
 	if cfg.Format == llm.FormatOpenAI && cfg.ThinkingType != "enabled" &&
-		(cfg.ReasoningEffort != "" || cfg.ThinkingType == "disabled") {
+		(cfg.ReasoningEffort != "" || cfg.ThinkingType == "disabled" || dreamerThinksByDefault(cfg)) {
 		thinkingAdded = cfg.ThinkingType != "disabled"
 		cfg.ThinkingType = "disabled"
 		cfg.ReasoningEffort = ""
 	}
 	return cfg, thinkingAdded
+}
+
+// dreamerThinksByDefault reports whether an OpenAI Chat Completions profile
+// without thinking settings still gets hidden reasoning. The DeepSeek API enables
+// thinking unless the request turns it off and counts it against max_tokens.
+// Other endpoints keep their request shape, also when they serve a DeepSeek model.
+func dreamerThinksByDefault(cfg agent.Config) bool {
+	if cfg.ThinkingType != "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(cfg.Model)), "deepseek-") {
+		return false
+	}
+	u, err := url.Parse(llm.Config{Format: cfg.Format, BaseURL: cfg.BaseURL}.ResolvedBaseURL())
+	return err == nil && strings.EqualFold(u.Hostname(), "api.deepseek.com")
 }
 
 var dreamerThinkingFieldRejectionRE = regexp.MustCompile(`(?i)(?:(?:unknown|unexpected|unsupported|unrecognized|invalid|extra|no\s+such|bad)\s+(?:(?:request|input|body|json|api|extra|top[- ]level)\s+)*(?:(?:keyword\s+)?(?:field|parameter|param|property|key|argument|option|member|value))?s?\s*(?:name\s*)?[:=]?\s*['"\x60]?thinking(?:\.type)?['"\x60]?(?:$|[^a-z0-9_-])|(?:^|[^a-z0-9_-])['"\x60]?thinking(?:\.type)?['"\x60]?(?:\s*[:=]\s*[^;.,\n]{0,80}?)?\s+(?:is\s+|are\s+|was\s+)?(?:not\s+supported|not\s+allowed|not\s+permitted|unsupported|invalid|unknown|unexpected|unrecognized|disallowed|not\s+recognized))`)

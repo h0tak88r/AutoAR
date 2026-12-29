@@ -34,6 +34,7 @@ func (f *fakeDebriefRecorder) TrafficExistsForTask(_ context.Context, taskID int
 }
 
 func TestParseDebriefSections(t *testing.T) {
+	t.Parallel()
 	text := `Finished the intent.
 
 DEBRIEF
@@ -68,6 +69,7 @@ ADJACENT_PIVOTS:
 }
 
 func TestParseDebriefToleratesEmptyAndNoHTTP(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		text string
@@ -99,6 +101,7 @@ func TestParseDebriefToleratesEmptyAndNoHTTP(t *testing.T) {
 }
 
 func TestVerifyDebriefTrafficFiltersMissingForeignAndNoHTTP(t *testing.T) {
+	t.Parallel()
 	rec := &fakeDebriefRecorder{
 		allowed: map[string]bool{"1700000000-0001": true, "1700000000-0003": true},
 		task:    7,
@@ -142,6 +145,7 @@ ADJACENT_PIVOTS:
 }
 
 func TestVerifyDebriefExcludesInvalidTokenWithoutStoringIt(t *testing.T) {
+	t.Parallel()
 	rec := &fakeDebriefRecorder{allowed: map[string]bool{"1700000000-0001": true}, task: 7}
 	text := `DEBRIEF
 FALSIFIED_CLAIMS:
@@ -159,6 +163,7 @@ FALSIFIED_CLAIMS:
 }
 
 func TestDebriefRedactsSecrets(t *testing.T) {
+	t.Parallel()
 	text := `DEBRIEF
 FALSIFIED_CLAIMS:
 - claim: Authorization: Bearer SECRETBEARER123456 rejected | evidence: password=SECRETPASS77 token=SECRETTOKEN99 | exchange_ids: 1700000000-0001
@@ -203,6 +208,7 @@ OBSERVED_DELTAS:
 }
 
 func TestRenderTriggersUsesOneCombinedWorkerResultLookup(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	look := triggerLookup{
 		intentSummary: func(int64) string { return "intent summary" },
@@ -256,6 +262,7 @@ func TestRenderTriggersUsesOneCombinedWorkerResultLookup(t *testing.T) {
 }
 
 func TestAttachDebriefMetadataAndWorkerOutputMap(t *testing.T) {
+	t.Parallel()
 	rec := &fakeDebriefRecorder{allowed: map[string]bool{"1700000000-0001": true}, task: 7}
 	act := db.Activity{
 		Kind: "result",
@@ -315,6 +322,7 @@ ADJACENT_PIVOTS:
 }
 
 func TestFrameWorkerDebriefStaysInDataEnvelope(t *testing.T) {
+	t.Parallel()
 	if frameWorkerDebrief(newDataEnvelope(), "") != "" {
 		t.Fatal("empty debrief should render nothing")
 	}
@@ -350,6 +358,7 @@ func TestFrameWorkerDebriefStaysInDataEnvelope(t *testing.T) {
 }
 
 func TestWorkerAndPlannerPromptsCarryFalsificationAndDebrief(t *testing.T) {
+	t.Parallel()
 	seeds := BuiltinPromptSeeds()
 	worker := seeds["worker"]
 	for _, marker := range []string{
@@ -393,6 +402,7 @@ func TestWorkerAndPlannerPromptsCarryFalsificationAndDebrief(t *testing.T) {
 }
 
 func TestParseDebriefResetsSectionOnUnknownHeader(t *testing.T) {
+	t.Parallel()
 	d, found := ParseDebrief(`DEBRIEF
 FALSIFIED_CLAIMS:
 - claim: kept claim
@@ -408,6 +418,7 @@ FALSIFIED_CLAIMS:
 }
 
 func TestVerifyDebriefCountsAllCitedIDsOfDroppedEntry(t *testing.T) {
+	t.Parallel()
 	rec := &fakeDebriefRecorder{allowed: map[string]bool{"1234567890-0001": true, "1234567890-0002": true}, task: 7}
 	d, _ := ParseDebrief(`DEBRIEF
 FALSIFIED_CLAIMS:
@@ -423,6 +434,7 @@ FALSIFIED_CLAIMS:
 }
 
 func TestParseDebriefRejectsTruncatedCitationOverflow(t *testing.T) {
+	t.Parallel()
 	var b strings.Builder
 	b.WriteString("DEBRIEF\nFALSIFIED_CLAIMS:\n- claim: many ids | exchange_ids: ")
 	for i := 1; i <= debriefMaxIDs+1; i++ {
@@ -443,6 +455,7 @@ func TestParseDebriefRejectsTruncatedCitationOverflow(t *testing.T) {
 }
 
 func TestParseDebriefAuditsOverbroadFalsifiedClaims(t *testing.T) {
+	t.Parallel()
 	text := `Finished testing.
 
 DEBRIEF

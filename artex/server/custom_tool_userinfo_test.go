@@ -11,6 +11,7 @@ import (
 // it in clear, and https://api.example.com@evil.example resolved to
 // evil.example while reading like the host it is not.
 func TestCustomHTTPToolRefusesCredentialInURL(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		exec       map[string]any
 		saysHeader bool
@@ -55,6 +56,7 @@ func TestCustomHTTPToolRefusesCredentialInURL(t *testing.T) {
 // The same url is a stored secret for a row saved before the refusal, so the
 // fixed-origin rule applies to it.
 func TestCustomHTTPToolUserinfoCountsAsAStoredSecret(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		"https://user:S3CRETVALUE9@api.example.com/x",
 		"http{s}://svc:S3CRETVALUE9@{host}/c",
@@ -75,6 +77,7 @@ func TestCustomHTTPToolUserinfoCountsAsAStoredSecret(t *testing.T) {
 
 // The console never shows the password of a row stored before the refusal.
 func TestMaskToolExecHidesTheURLPassword(t *testing.T) {
+	t.Parallel()
 	raw, err := json.Marshal(map[string]any{
 		"url":    "https://svc:S3CRETVALUE9@api.example.com/v1",
 		"method": "GET",
@@ -103,6 +106,7 @@ func TestMaskToolExecHidesTheURLPassword(t *testing.T) {
 // the password stayed readable in the tools list, and the url the editor handed
 // back no longer substituted {id}.
 func TestMaskURLUserinfoPasswordKeepsTheTemplateIntact(t *testing.T) {
+	t.Parallel()
 	const secret = "S3CRETVALUE9"
 	cases := []struct {
 		name string
@@ -184,6 +188,7 @@ func TestMaskURLUserinfoPasswordKeepsTheTemplateIntact(t *testing.T) {
 }
 
 func TestMaskURLQuerySecretsAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	raw, err := json.Marshal(map[string]any{
 		"method": "GET",
 		"url":    "https://api.example.com/v1/{id}?api_key=LITERAL_SECRET_99&token={token}&mode=fast#frag",

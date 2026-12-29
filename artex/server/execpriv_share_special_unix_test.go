@@ -113,6 +113,7 @@ func TestShareWithExecGroupSkipsSpecialRoot(t *testing.T) {
 // of it that reports a changed tree (the file became a FIFO or vanished before it
 // was opened) must not fail the start, as for a directory; other errors still do.
 func TestPermissionCacheFileRootToleratesChangedTree(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "notes.txt")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {

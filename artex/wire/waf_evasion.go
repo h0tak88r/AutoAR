@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"mime"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -661,18 +662,19 @@ func quoteMediaTypeValue(v string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v)
 }
 
+var boundaryParamRE = regexp.MustCompile(`(?i)boundary=`)
+
 func wafMultipartBoundary(contentType string) string {
 	if _, params, err := mime.ParseMediaType(contentType); err == nil {
 		if b := strings.TrimSpace(params["boundary"]); b != "" {
 			return b
 		}
 	}
-	lower := strings.ToLower(contentType)
-	idx := strings.Index(lower, "boundary=")
-	if idx < 0 {
+	loc := boundaryParamRE.FindStringIndex(contentType)
+	if loc == nil {
 		return ""
 	}
-	v := strings.TrimSpace(contentType[idx+len("boundary="):])
+	v := strings.TrimSpace(contentType[loc[1]:])
 	if i := strings.IndexByte(v, ';'); i >= 0 {
 		v = strings.TrimSpace(v[:i])
 	}

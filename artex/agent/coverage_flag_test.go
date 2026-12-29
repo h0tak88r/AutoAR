@@ -88,9 +88,9 @@ func TestCoverageReadFailureKeepsToolsAndWritesAutoScope(t *testing.T) {
 	}
 
 	keptOff := fmt.Sprintf("off-%d.invalid", time.Now().UnixNano())
-	writeIntentAutoScope(live, task.ID, []*db.Asset{{Type: "root_domain", Domain: keptOff}}, false)
+	writeIntentAutoScope(live, task.ID, 0, []*db.Asset{{Type: "root_domain", Domain: keptOff}}, false)
 	wrote := fmt.Sprintf("outage-%d.invalid", time.Now().UnixNano())
-	writeIntentAutoScope(live, task.ID, []*db.Asset{{Type: "root_domain", Domain: wrote}}, coverageOn(broken.Assets(), task.ID))
+	writeIntentAutoScope(live, task.ID, 0, []*db.Asset{{Type: "root_domain", Domain: wrote}}, coverageOn(broken.Assets(), task.ID))
 	scope, err := live.ListTaskScope(task.ID)
 	if err != nil {
 		t.Fatal(err)

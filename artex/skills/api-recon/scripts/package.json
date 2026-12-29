@@ -4,6 +4,6 @@
   "private": true,
   "description": "Headless runtime API harvester for the api-recon skill",
   "dependencies": {
-    "puppeteer-core": "^26.0.0"
+    "puppeteer-core": "^26.3.0"
   }
 }

@@ -10,6 +10,7 @@ import (
 )
 
 func TestCredDomainMatches(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		entry  string
 		filter string
@@ -50,6 +51,7 @@ func TestCredDomainMatches(t *testing.T) {
 }
 
 func TestListTaskCredentialsSchemaAndDomainBindingGuidance(t *testing.T) {
+	t.Parallel()
 	ts := NewToolSet(nil, "worker")
 	listTool := ts.listTaskCredentials()
 	if !strings.Contains(listTool.Description(), "NEVER send") {

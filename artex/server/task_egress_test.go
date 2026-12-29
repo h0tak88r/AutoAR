@@ -64,6 +64,7 @@ func decodeTaskEgress(t *testing.T, rec *httptest.ResponseRecorder) taskEgressRe
 }
 
 func TestTaskEgressNoScope(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	resp := decodeTaskEgress(t, callTaskEgress(newEgressTestServer(dir), "7"))
 	if resp.SandboxMode != "required" {
@@ -106,6 +107,7 @@ func TestTaskEgressScopeErrorGeneric(t *testing.T) {
 }
 
 func TestTaskEgressEntries(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	p := writeEgressLog(t, dir, "7", []string{egressLine(1), egressLine(2), egressLine(3)})
 	fi, err := os.Stat(p)
@@ -136,6 +138,7 @@ func TestTaskEgressEntries(t *testing.T) {
 }
 
 func TestTaskEgressTruncatesTail(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	const n = 2000 // comfortably past both 100 entries and 256 KiB
 	lines := make([]string, n)
@@ -160,6 +163,7 @@ func TestTaskEgressTruncatesTail(t *testing.T) {
 }
 
 func TestTaskEgressRejectsSymlink(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	target := filepath.Join(dir, "tasks", "7", "worker-written.jsonl")
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -182,6 +186,7 @@ func TestTaskEgressRejectsSymlink(t *testing.T) {
 }
 
 func TestTaskEgressCanonicalTaskID(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeEgressLog(t, dir, "7", []string{egressLine(1)})
 	s := newEgressTestServer(dir)
@@ -193,6 +198,7 @@ func TestTaskEgressCanonicalTaskID(t *testing.T) {
 }
 
 func TestTaskEgressBadID(t *testing.T) {
+	t.Parallel()
 	s := newEgressTestServer(t.TempDir())
 	for _, id := range []string{"abc", "0", "-3", ""} {
 		if rec := callTaskEgress(s, id); rec.Code != http.StatusBadRequest {
@@ -202,6 +208,7 @@ func TestTaskEgressBadID(t *testing.T) {
 }
 
 func TestTaskEgressUnknownTask(t *testing.T) {
+	t.Parallel()
 	if rec := callTaskEgress(newEgressTestServer(t.TempDir()), "8"); rec.Code != http.StatusNotFound {
 		t.Errorf("status=%d, want 404", rec.Code)
 	}

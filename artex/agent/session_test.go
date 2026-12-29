@@ -124,6 +124,7 @@ var damageCases = []struct {
 }{{"corrupt", false}, {"unreadable-directory", true}}
 
 func TestChatSessionIdentityWithoutTranscript(t *testing.T) {
+	t.Parallel()
 	p := &sessionProbe{}
 	workDir := t.TempDir()
 	c := NewChatAgent(p, "test-model", workDir, nil, 100000)
@@ -141,6 +142,7 @@ func TestChatSessionIdentityWithoutTranscript(t *testing.T) {
 }
 
 func TestChatMissingTranscriptStartsFresh(t *testing.T) {
+	t.Parallel()
 	store := transcript.NewStore(t.TempDir())
 	p := &sessionProbe{}
 	c := NewChatAgent(p, "test-model", t.TempDir(), store, 100000)
@@ -157,6 +159,7 @@ func TestChatMissingTranscriptStartsFresh(t *testing.T) {
 }
 
 func TestChatRefusesDamagedTranscript(t *testing.T) {
+	t.Parallel()
 	for _, tc := range damageCases {
 		t.Run(tc.name, func(t *testing.T) {
 			store := transcript.NewStore(t.TempDir())
@@ -171,6 +174,7 @@ func TestChatRefusesDamagedTranscript(t *testing.T) {
 }
 
 func TestChatResumesSignedThinkingHistory(t *testing.T) {
+	t.Parallel()
 	store := transcript.NewStore(t.TempDir())
 	w := store.NewWriter("conv-signed", "")
 	w.RecordMessage(llm.UserText("earlier question"), llm.Usage{})

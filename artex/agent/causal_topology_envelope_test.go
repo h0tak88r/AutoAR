@@ -9,6 +9,7 @@ import (
 )
 
 func TestRenderProxyStacksFramesAndNeutralizesAdversarialTargetData(t *testing.T) {
+	t.Parallel()
 	stacks := []traffic.ProxyStack{{
 		Asset: "app.example.test",
 		Banners: []string{
@@ -40,6 +41,7 @@ func TestRenderProxyStacksFramesAndNeutralizesAdversarialTargetData(t *testing.T
 }
 
 func TestRenderProxyStacksRedactsBeforeTruncation(t *testing.T) {
+	t.Parallel()
 	token := "sk_live_abcdefghijkl"
 	vhost := strings.Repeat("a", 114) + "." + token // token crosses rune 128
 	out := RenderProxyStacks([]traffic.ProxyStack{{
@@ -55,6 +57,7 @@ func TestRenderProxyStacksRedactsBeforeTruncation(t *testing.T) {
 }
 
 func TestPlannerProxyStacksBlockDedupeAndUpdates(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	p := &Planner{}
 	stacks := []traffic.ProxyStack{{
@@ -87,6 +90,7 @@ func TestPlannerProxyStacksBlockDedupeAndUpdates(t *testing.T) {
 }
 
 func TestPlannerProxyStacksOmittedStacksEligibleOnNextRound(t *testing.T) {
+	t.Parallel()
 	p := &Planner{}
 	stacks := make([]traffic.ProxyStack, 0, plannerMaxPassiveSignals+1)
 	for i := 0; i < plannerMaxPassiveSignals+1; i++ {

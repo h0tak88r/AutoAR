@@ -24,7 +24,7 @@ var backoff = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute}
 // State is one profile's circuit-breaker state.
 type State struct {
 	Fails     int       // consecutive failures; reset by a success
-	Trips     int       // total trips, indexes the backoff ladder
+	Trips     int       // cooldowns started since the last success, indexes the backoff ladder
 	OpenUntil time.Time // zero / past = closed (usable)
 	LastError string
 	LastAt    time.Time
@@ -136,6 +136,12 @@ func (r *Registry) Pass(id int64) {
 // invalid key, missing model) which opens the breaker immediately; hard=false is a
 // transient one (429 / 5xx / network) that needs softTripAfter in a row. Returns
 // true when this call is what opened the breaker, so the caller can log it once.
+//
+// While the breaker is open a failure only updates the error on record. It comes
+// from a call that was already running when the breaker opened, or from the probe
+// of a chain with no usable profile left. Counting it would let one outage climb
+// the ladder: three workers that hit the same 402 at once would bench the profile
+// for half an hour instead of a minute.
 func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -144,15 +150,17 @@ func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 		st = &State{}
 		r.m[id] = st
 	}
-	st.Fails++
 	st.LastError = errMsg
 	st.LastAt = time.Now()
-	softTrip := r.tripAfter()
-	if hard || (softTrip > 0 && st.Fails >= softTrip) {
-		st.Trips++
-		st.OpenUntil = time.Now().Add(r.coolFor(st.Trips))
-		st.Fails = 0 // counted into this trip; start fresh for the half-open probe
-		tripped = true
+	if !st.Open() {
+		st.Fails++
+		softTrip := r.tripAfter()
+		if hard || (softTrip > 0 && st.Fails >= softTrip) {
+			st.Trips++
+			st.OpenUntil = time.Now().Add(r.coolFor(st.Trips))
+			st.Fails = 0 // counted into this trip; start fresh for the half-open probe
+			tripped = true
+		}
 	}
 	if r.persist != nil {
 		r.persist(id, *st)

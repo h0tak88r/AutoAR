@@ -3270,5 +3270,6 @@
   "While it does not answer, the automatic model works in its place.": "Enquanto não responde, o modelo automático trabalha no lugar dele.",
   "{name} (no key yet)": "{name} (ainda sem chave)",
   "Save model": "Salvar modelo",
-  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "Lê as notas de uma tarefa em segundo plano e acrescenta fatos e questões em aberto. É ativado dentro da tarefa."
+  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "Lê as notas de uma tarefa em segundo plano e acrescenta fatos e questões em aberto. É ativado dentro da tarefa.",
+  "Enter it as KEY=VALUE": "Informe no formato KEY=VALUE"
 }

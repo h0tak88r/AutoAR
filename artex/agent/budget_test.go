@@ -22,6 +22,7 @@ func finishWorker(l *BudgetLedger, n int) {
 }
 
 func TestEffectiveBudgetNeverExceedsParent(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ own, parent, want Budget }{
 		{NewBudget(50, 5), NewBudget(100, 10), NewBudget(50, 5)},
 		{NewBudget(200, 20), NewBudget(100, 10), NewBudget(100, 10)},
@@ -53,6 +54,7 @@ func TestEffectiveBudgetNeverExceedsParent(t *testing.T) {
 }
 
 func TestWrapupMarginTriggersOnceAndStopsDispatch(t *testing.T) {
+	t.Parallel()
 	if a, b := WrapupMargin(NewBudget(1_000_000, 100)), WrapupMargin(NewBudget(100_000, 10)); a != (Budget{Tokens: 50_000, Turns: 5}) || b != (Budget{Tokens: 20_000, Turns: 2}) {
 		t.Fatalf("margins %+v %+v, want 5%% then the floors", a, b)
 	}
@@ -86,6 +88,7 @@ func TestWrapupMarginTriggersOnceAndStopsDispatch(t *testing.T) {
 }
 
 func TestDispatchStopsUnderOneWorkerEstimate(t *testing.T) {
+	t.Parallel()
 	// No worker finished yet: the default estimate applies.
 	l := NewBudgetLedger(NewBudget(200_000, 0), NewBudget(0, 0))
 	spend(l, 200_000-DefaultWorkerEstimateTokens)
@@ -134,6 +137,7 @@ func TestBudgetUnsetIsPassthrough(t *testing.T) {
 }
 
 func TestBudgetCountsMatchUsageFixture(t *testing.T) {
+	t.Parallel()
 	// One entry per llm_usage row; InputTokens already includes the cache buckets.
 	planner := []llm.Usage{
 		{InputTokens: 12_000, OutputTokens: 800, CacheReadTokens: 9_000},
@@ -156,6 +160,7 @@ func TestBudgetCountsMatchUsageFixture(t *testing.T) {
 }
 
 func TestRestoreSpendCountsTowardCap(t *testing.T) {
+	t.Parallel()
 	l := NewBudgetLedger(NewBudget(100, 10), NewBudget(0, 0))
 	l.RestoreSpend(Spend{Tokens: 40, Turns: 4})
 	st := l.State()
@@ -167,6 +172,7 @@ func TestRestoreSpendCountsTowardCap(t *testing.T) {
 }
 
 func TestBudgetMeterFinishIsTerminalAndIdempotent(t *testing.T) {
+	t.Parallel()
 	l := NewBudgetLedger(NewBudget(145_000, 0), NewBudget(0, 0))
 	l.StartIntent().Finish() // cancelled before any metered call
 	if got := l.State().Estimate.Tokens; got != DefaultWorkerEstimateTokens {
@@ -204,6 +210,7 @@ func TestBudgetMeterFinishIsTerminalAndIdempotent(t *testing.T) {
 }
 
 func TestBudgetEarlyWrapupConsumesReserveOnce(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name string
 		task Budget
@@ -238,6 +245,7 @@ func TestBudgetEarlyWrapupConsumesReserveOnce(t *testing.T) {
 }
 
 func TestPlannerRoundReservationAndMetering(t *testing.T) {
+	t.Parallel()
 	// Exact config from #705: task 250k / 150 turns, intent 30k / 10 turns.
 	// Wrap-up reserve is max(5% = 12.5k, 20k) = 20k tokens, max(5% = 7, 2) = 7 turns.
 	l := NewBudgetLedger(NewBudget(250_000, 150), NewBudget(30_000, 10))
@@ -309,6 +317,7 @@ func TestPlannerRoundReservationAndMetering(t *testing.T) {
 }
 
 func TestPlannerBudgetHooksAndTurnCap(t *testing.T) {
+	t.Parallel()
 	// Without a budget on ctx, turnCap and hooks are passthrough.
 	p := &Planner{maxTurns: 25}
 	if got := p.turnCap(context.Background()); got != 25 {
@@ -382,6 +391,7 @@ func (p *budgetCountingProvider) Stream(context.Context, llm.CompletionRequest) 
 }
 
 func TestPlanningProviderHardExhaustedRefusesBeforeTransport(t *testing.T) {
+	t.Parallel()
 	l := NewBudgetLedger(NewBudget(100_000, 0), NewBudget(0, 0))
 	pm := l.StartPlannerRound(false)
 	inner := &budgetCountingProvider{}
@@ -413,6 +423,7 @@ func TestPlanningProviderHardExhaustedRefusesBeforeTransport(t *testing.T) {
 }
 
 func TestParseCostMicros(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want int64
@@ -504,6 +515,7 @@ func TestBudgetsFromEnvCostAndAliases(t *testing.T) {
 }
 
 func TestCostBudgetHierarchyMarginWrapupAndLine(t *testing.T) {
+	t.Parallel()
 	// WrapupMargin: 5% above floor, floor 0.02, clamped to half for tiny budgets.
 	if got := WrapupMargin(NewBudgetWithCost(0, 0, 5_000_000)).CostMicros; got != 250_000 {
 		t.Fatalf("margin(5.00) = %d, want 250000", got)
@@ -620,6 +632,7 @@ func TestCostBudgetHierarchyMarginWrapupAndLine(t *testing.T) {
 }
 
 func TestMeterAddCostMicrosReconcilesBeforeAndAfterFinish(t *testing.T) {
+	t.Parallel()
 	l := NewBudgetLedger(NewBudgetWithCost(0, 0, 1_000_000), NewBudgetWithCost(0, 0, 500_000))
 
 	im := l.StartIntent()
@@ -675,6 +688,7 @@ func TestBudgetCacheFactorFromEnv(t *testing.T) {
 }
 
 func TestBudgetLedgerCacheFactorAccounting(t *testing.T) {
+	t.Parallel()
 	// Default (1.0) preserves 1:1 full-price accounting.
 	def := NewBudgetLedger(NewBudget(100_000, 0), NewBudget(0, 0))
 	if def.CacheFactor() != 1.0 {

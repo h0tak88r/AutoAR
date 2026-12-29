@@ -461,6 +461,7 @@ func TestListCompanies(t *testing.T) {
 }
 
 func TestMalformedIPAssetWarningTextCountsOmitted(t *testing.T) {
+	t.Parallel()
 	samples := []string{"#1 a", "#2 b", "#3 c", "#4 d", "#5 e"}
 	// The suffix must count the assets left out, not repeat the total, otherwise
 	// the operator is told about more bad rows than exist.

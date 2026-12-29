@@ -7,6 +7,7 @@ import (
 )
 
 func TestQuotedTaskLogEscapesNewlines(t *testing.T) {
+	t.Parallel()
 	desc := "legit\n[auth] forged log line"
 	goal := "find flags\r\nFAKE"
 	line := fmt.Sprintf("[task] created task #%s %q goal: %q", "42", desc, goal)

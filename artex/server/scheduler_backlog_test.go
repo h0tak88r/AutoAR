@@ -141,6 +141,7 @@ func (r *fakeSchedRows) Next(dest []driver.Value) error {
 // findings. The scheduler here has no Server, so any attempt to fire a run
 // would panic; consuming silently is the only correct outcome.
 func TestSchedulerStepConsumesFindingsWithNoTriggersEnabled(t *testing.T) {
+	t.Parallel()
 	store := &fakeSchedStore{
 		state:    map[string]string{schedKeyLastFinding: "40"},
 		findings: []int64{41, 42},
@@ -176,6 +177,7 @@ func TestSchedulerStepConsumesFindingsWithNoTriggersEnabled(t *testing.T) {
 // scheduler here has no Server, so any attempt to fire a run would panic. The
 // watermark must still advance so the task is consumed, not reconsidered.
 func TestSchedulerTaskCreateExcludesPreActivationTask(t *testing.T) {
+	t.Parallel()
 	activatedAt := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	store := &fakeSchedStore{
 		state: map[string]string{schedKeyLastTaskCreate: "40"},
@@ -203,6 +205,7 @@ func TestSchedulerTaskCreateExcludesPreActivationTask(t *testing.T) {
 // activation fires, an earlier event does not, and a trigger with no recorded
 // activation (enabled before activation stamps existed) keeps firing.
 func TestActivatedTriggersBound(t *testing.T) {
+	t.Parallel()
 	activatedAt := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
 	stamped := &db.AgentTrigger{ID: 1, TaskCreateEnabledAt: &activatedAt}
 	legacy := &db.AgentTrigger{ID: 2}

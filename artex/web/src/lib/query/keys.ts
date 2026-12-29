@@ -32,6 +32,7 @@ export const queryKeys = {
     page: number,
     size: number,
     q?: {
+      taskId?: string;
       host: string;
       method: string;
       q: string;
@@ -48,7 +49,10 @@ export const queryKeys = {
       company?: number | null;
     },
   ) => ["traffic", page, size, q] as const,
+  trafficHosts: () => ["trafficHosts"] as const,
   trafficExchange: (id: string | null) => ["trafficExchange", id] as const,
+  trafficHooks: () => ["trafficHooks"] as const,
+  trafficHookVersions: (id: number) => ["trafficHookVersions", id] as const,
   tools: () => ["tools"] as const,
   skills: () => ["skills"] as const,
   getAgent: (key: string) => ["getAgent", key] as const,

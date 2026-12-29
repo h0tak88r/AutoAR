@@ -414,7 +414,7 @@ WHERE id=$1 RETURNING state`, id).Scan(&state); err != nil || state != NotifySta
 			}
 			// Both claims now refer to the same ID in sending state. Only the
 			// new lease may finalize it, regardless of the late result.
-			if err := d.CompleteDeliveries(ctx, []int64{id}, finalLease, 1); err != nil {
+			if err := d.CompleteDeliveries(ctx, []int64{id}, finalLease, 1, ""); err != nil {
 				t.Fatal(err)
 			}
 			if err := d.RescheduleDeliveries(ctx, []int64{id}, finalLease, time.Hour, "late retry"); err != nil {
@@ -453,7 +453,7 @@ func TestDigestFinalAttemptDefersUnsentTail(t *testing.T) {
 	}
 	// Use message order, even if it differs from delivery ID order.
 	ids := []int64{batch[1].ID, batch[0].ID}
-	if err := d.CompleteDeliveries(ctx, ids, batch[0].NextAttemptAt, 1); err != nil {
+	if err := d.CompleteDeliveries(ctx, ids, batch[0].NextAttemptAt, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	var sent bool
@@ -773,7 +773,7 @@ func TestDeliveryStateTransitions(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Fatalf("claim after manual retry: %v (%d)", err, len(got))
 	}
-	if err := d.CompleteDeliveries(ctx, []int64{id}, got[0].NextAttemptAt, 1); err != nil {
+	if err := d.CompleteDeliveries(ctx, []int64{id}, got[0].NextAttemptAt, 1, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.RetryNotificationDelivery(ctx, id); err == nil {

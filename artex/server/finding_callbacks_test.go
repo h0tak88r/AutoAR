@@ -25,6 +25,7 @@ func callbackExchange(id, rawURL, body string, headers ...string) traffic.Access
 }
 
 func TestFindingCallbacksOfTheListener(t *testing.T) {
+	t.Parallel()
 	store, err := oob.NewStore("https://callback.test/base")
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +139,7 @@ func TestFindingCallbacksOfDNSLogPG(t *testing.T) {
 }
 
 func TestTaskFindingRecorderKnowsTheListener(t *testing.T) {
+	t.Parallel()
 	store, err := oob.NewStore("https://callback.test")
 	if err != nil {
 		t.Fatal(err)

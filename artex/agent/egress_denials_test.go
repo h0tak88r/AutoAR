@@ -6,6 +6,7 @@ import (
 )
 
 func TestRenderEgressDenialsApprovedFirstAndFramed(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	out := renderEgressDenials([]EgressDeniedHost{
 		{Host: "dns.google", LastDeny: "2026-12-11T02:12:00Z"},
@@ -25,6 +26,7 @@ func TestRenderEgressDenialsApprovedFirstAndFramed(t *testing.T) {
 }
 
 func TestRenderEgressDenialsEmptyAndCapped(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	if got := renderEgressDenials(nil, env); got != "" {
 		t.Fatalf("no denials must render nothing, got %q", got)
@@ -43,6 +45,7 @@ func TestRenderEgressDenialsEmptyAndCapped(t *testing.T) {
 }
 
 func TestPlannerEgressDenialsBlockOffWithoutSource(t *testing.T) {
+	t.Parallel()
 	p := &Planner{}
 	if got := p.egressDenialsBlock(41, newDataEnvelope()); got != "" {
 		t.Fatalf("nil source must render nothing, got %q", got)

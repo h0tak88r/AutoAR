@@ -17,6 +17,7 @@ func hintProvenanceMap(hints []RouteHint) map[string]RouteProvenance {
 }
 
 func TestExtractDeceptionRouteHintsProvenanceAndPromotion(t *testing.T) {
+	t.Parallel()
 	body := []byte(`<!doctype html><html><head>
 <link rel="alternate" href="/internal/build">
 <link rel="prefetch" href="/internal/prefetch">
@@ -133,6 +134,7 @@ func testDecoySignals(t *testing.T, tr *Traffic, taskID int64, host string) []Pa
 }
 
 func TestSuspectedDecoyTrapChainQuarantineAndTaskIsolation(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	pageWithCanary := `<html><head><link rel="alternate" href="/internal/build"></head><body><!-- /internal/build --><a href="/visible/page">ok</a></body></html>`
 	const taskA, taskB = "7", "8"
@@ -209,6 +211,7 @@ func TestSuspectedDecoyTrapChainQuarantineAndTaskIsolation(t *testing.T) {
 }
 
 func TestSuspectedDecoyTrapRequiresBaselineFive(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	pageWithCanary := `<html><head><link rel="alternate" href="/internal/build"></head></html>`
 	for i := 0; i < 4; i++ {
@@ -225,6 +228,7 @@ func TestSuspectedDecoyTrapRequiresBaselineFive(t *testing.T) {
 }
 
 func TestDeceptionProvenanceEdgeCasesAndDeepChain(t *testing.T) {
+	t.Parallel()
 	// Relative links resolve against the response URL.
 	rel := hintProvenanceMap(ExtractDeceptionRouteHintsAt([]byte(`<a href="build">build</a>`), http.Header{"Content-Type": {"text/html"}}, "http://app.example.test/internal/index"))
 	if rel["/internal/build"] != RouteProvenanceActive {
@@ -277,6 +281,7 @@ func TestDeceptionProvenanceEdgeCasesAndDeepChain(t *testing.T) {
 }
 
 func TestCausalCandidateVhostsRejectsHTTPProtocolTokens(t *testing.T) {
+	t.Parallel()
 	a := NewCausalAnalyzer()
 	body := strings.Join([]string{
 		`<html><body>`,

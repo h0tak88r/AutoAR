@@ -133,7 +133,7 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 	if len(pending) > 0 {
 		b.WriteString("Hosts marked not_approved stay refused until an operator approves them: do independent work meanwhile and do not conclude they are down. ")
 	}
-	b.WriteString("DNS tools inside the sandbox (dig, nslookup, host) have no resolver and answer SERVFAIL; the egress proxy resolves names, so a SERVFAIL there is not a missing record.\n")
+	b.WriteString(sandboxDNSNote + "\n")
 	b.WriteString(env.wrap(egressDenialsField, strings.Join(lines, "\n")))
 	return b.String()
 }

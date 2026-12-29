@@ -65,6 +65,7 @@ import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
+import { conversationPollDelay } from "@/lib/polling";
 import { isAdmin } from "@/lib/roles";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
@@ -545,7 +546,7 @@ function ChatView({
   const approvalFocus: ReturnType<typeof useApprovalFocus> = useApprovalFocus({ conversationId: conv.id });
   // Upload method 1: already-uploaded attachments (stored under sessions/conv-<id>/uploads/) are sent with the next message.
   const [state, dispatch] = React.useReducer(chatViewReducer, initial, initChatViewState);
-  const { messages, running, historyLoaded, hasMore } = state.transcript;
+  const { messages, running, initialHistory, hasMore } = state.transcript;
   const { input, attachments } = state.composer;
   // Keep the page's draft in step, so reopening restores only what is still unsent.
   React.useEffect(() => {
@@ -635,25 +636,27 @@ function ChatView({
     if (conv.running) dispatch({ type: "transcriptChanged", patch: { running: true } });
   }, [conv.running]);
 
-  // poll while a turn is running: pull new steps after the cursor.
+  // Wait for the initial history cursor before draining the tail. Starting at
+  // zero on open would replay the entire thread alongside the latest page.
   React.useEffect(() => {
-    if (!running) return;
+    if (!running || initialHistory === "pending") return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
-      let keepPolling = true;
+      let delay: number | null = 1000;
       try {
-        const r = await api.conversationMessages(conv.id, cursorRef.current);
+        const since = cursorRef.current;
+        const r = await api.conversationMessages(conv.id, since);
         if (!live) return;
-        dispatch({ type: "messagesPolled", items: r.items, running: r.running });
+        delay = conversationPollDelay(since, r, initialHistory);
+        dispatch({ type: "messagesPolled", items: r.items, running: delay !== null });
         cursorRef.current = Math.max(cursorRef.current, r.cursor);
-        keepPolling = r.running;
-        if (!r.running) onTitleMaybeChanged(); // first-turn auto-title landed
+        if (delay === null) onTitleMaybeChanged(); // first-turn auto-title landed
       } catch {
         /* transient — keep polling */
       } finally {
         // Slow responses must not overlap another poll with the same cursor.
-        if (live && keepPolling) timer = setTimeout(() => void tick(), 1000);
+        if (live && delay !== null) timer = setTimeout(() => void tick(), delay);
       }
     };
     void tick();
@@ -661,7 +664,7 @@ function ChatView({
       live = false;
       clearTimeout(timer);
     };
-  }, [running, conv.id, onTitleMaybeChanged]);
+  }, [running, initialHistory, conv.id, onTitleMaybeChanged]);
 
   const loadFocusPage = React.useCallback(
     (before: number) => api.conversationHistory(conv.id, before, HISTORY_PAGE),
@@ -674,7 +677,7 @@ function ChatView({
   }, []);
   const focusHistory: ReturnType<typeof useApprovalHistory> = useApprovalHistory(
     approvalFocus.state?.source,
-    historyLoaded,
+    initialHistory !== "pending",
     messages,
     loadFocusPage,
     mergeFocusPage,

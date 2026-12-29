@@ -82,9 +82,11 @@ const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a bala
 // tools, not domain tools, so they are assembled per run instead of living in
 // the domain tool catalog.
 func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) []actool.CoreTool {
-	if WireRecorderFrom(ctx) == nil {
+	rec := WireRecorderFrom(ctx)
+	if rec == nil {
 		return tools
 	}
+	// AutoAR: without the tool browser_sessions. It lists what the original's extension sends, which AutoAR does not have.
 	// The five others send one request at a time through authMatrixSender.deliver, which asks the guard.
 	return append(tools, guardedWire{tsx.rawHTTPTool()}, guardedWire{tsx.raceHTTPTool()}, guardedProbe{tsx.authMatrixTool()},
 		guardedProbe{tsx.verifySQLiTool()}, guardedProbe{tsx.verifyTimingTool()}, guardedProbe{tsx.batchProbeTool()}, guardedProbe{tsx.probeBodyContractTool()})

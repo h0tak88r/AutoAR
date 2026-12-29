@@ -30,6 +30,7 @@ func seedAISurfaceExchange(t *testing.T, tr *Traffic, method, rawURL string, req
 }
 
 func TestAISurfaceDetectsChatRAGToolsAndMCP(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	authHdr := http.Header{"Authorization": {"Bearer super-secret-operator-key"}}
 
@@ -86,6 +87,7 @@ func TestAISurfaceDetectsChatRAGToolsAndMCP(t *testing.T) {
 // before, and the report then listed prompt-injection checks for a quiz, a
 // recruiting tool, a mailbox and a document store.
 func TestAISurfaceIgnoresLookalikes(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	for _, x := range []struct{ method, url, req, resp string }{
 		{"GET", "https://app.plain.test/quiz/7", ``, `{"question":"2+2","choices":["3","4"]}`},
@@ -118,6 +120,7 @@ func TestAISurfaceIgnoresLookalikes(t *testing.T) {
 // A generic path is a lead on a host that does expose an LLM API: there the
 // document store may well feed retrieval. It is listed, marked as weak.
 func TestAISurfaceWeakPathNeedsSureSignOnHost(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	seedAISurfaceExchange(t, tr, "POST", "https://api.mixed.test/api/documents", nil, []byte(`{"title":"lease.pdf"}`), 200, nil, []byte(`{"id":4}`))
 	rep, err := tr.AISurface(context.Background(), "mixed.test", 50)
@@ -155,6 +158,7 @@ func TestAISurfaceWeakPathNeedsSureSignOnHost(t *testing.T) {
 // What the agent is told to try names no paper and asks for a crossed
 // boundary, not for a way past a filter.
 func TestAISurfaceTestVectorsWording(t *testing.T) {
+	t.Parallel()
 	all := strings.Join(buildAITestVectors(map[string]bool{"llm_chat": true, "rag_ingest": true, "agent_tools": true, "mcp_server": true}), "\n")
 	for _, word := range []string{"bypass", "ASPIRE", "PI-Hunter", "DREAM", "STAC", "arXiv"} {
 		if strings.Contains(all, word) {
@@ -164,6 +168,7 @@ func TestAISurfaceTestVectorsWording(t *testing.T) {
 }
 
 func TestAISurfacePortFiltering(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	chatReq := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`)
 	chatResp := []byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
@@ -194,6 +199,7 @@ func TestAISurfacePortFiltering(t *testing.T) {
 }
 
 func TestAISurfaceToolContract(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var found bool
 	for _, tool := range tr.Tools() {

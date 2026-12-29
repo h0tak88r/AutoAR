@@ -263,6 +263,7 @@ const (
 )
 
 func TestBannedHostGetsNoNewIntent(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
 	f.d.assets[5], f.d.assets[6] = banApp+"/shop", "app.example.test"
 	f.intent(1, 9, "Check the login at "+banApp+"/login")
@@ -293,6 +294,7 @@ func TestBannedHostGetsNoNewIntent(t *testing.T) {
 
 // A name without a port is free as long as one of its ports answers.
 func TestBanOfOnePort(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test the shop")
 	f.get("http://app.example.test:8080/", 200, nil)
 	f.ban(banApp, 2400)
@@ -308,6 +310,7 @@ func TestBanOfOnePort(t *testing.T) {
 
 // More held intents than one page of the frontier do not hide the others.
 func TestHeldIntentsDoNotHideTheOthers(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
 	for i := range int64(banFrontier + 5) {
 		f.intent(i+1, 9, "Check "+banApp)
@@ -321,6 +324,7 @@ func TestHeldIntentsDoNotHideTheOthers(t *testing.T) {
 
 // Planning hold and ban pause inspect past the first page of held intents.
 func TestBanChecksCompleteFrontier(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	for i := range int64(banFrontier + 5) {
 		f.intent(i+1, 9, "Check "+banApp)
@@ -357,6 +361,7 @@ func TestBanChecksCompleteFrontier(t *testing.T) {
 // A BanCheckDue queued before a task pause must not dial once the task is paused,
 // and must keep the ban due so resuming sends the check.
 func TestCheckTargetBanSkipsPausedTaskAndKeepsBanDue(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	asked := 0
 	f.s.targetBanCheck = func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck {
@@ -393,6 +398,7 @@ func TestCheckTargetBanSkipsPausedTaskAndKeepsBanDue(t *testing.T) {
 
 // GET requests carrying a request body are excluded from plain-read ban evidence.
 func TestObservedGETWithBodyDoesNotTriggerBan(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	routes := []string{"/", "/login", "/shop/items", "/shop/cart", "/help"}
 	for _, route := range routes {
@@ -415,6 +421,7 @@ func TestObservedGETWithBodyDoesNotTriggerBan(t *testing.T) {
 
 // Reconciling deferred LLM cost after a run finishes updates the same hosts' spend.
 func TestHostBudgetReconcilesDeferredCost(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
 	pricingErr := errors.New("db unavailable")
 	f.e.priceListFn = func() ([]*db.LLMProfile, error) {
@@ -474,6 +481,7 @@ func TestHostBudgetReconcilesDeferredCost(t *testing.T) {
 }
 
 func TestBanInPlay(t *testing.T) {
+	t.Parallel()
 	root := db.TaskScope{Kind: "root_domain", Domain: "example.test", Source: "user"}
 	for _, tc := range []struct {
 		name    string
@@ -544,6 +552,7 @@ func TestBanInPlay(t *testing.T) {
 }
 
 func TestBareHosts(t *testing.T) {
+	t.Parallel()
 	got := bareHosts("Test App.Example.test, shop.example.test:8080 and api.example.test. Not http://url.example.test/a.b/index.php, me@mail.example.test, login.php, v1.2, e.g. node.js or 10.0.0.5; xn--caf-dma.xn--p1ai")
 	want := []string{"app.example.test", "shop.example.test", "api.example.test", "xn--caf-dma.xn--p1ai"}
 	if !reflect.DeepEqual(got, want) {
@@ -554,6 +563,7 @@ func TestBareHosts(t *testing.T) {
 // The planner reads the notice of the ban and every new result, and nothing else is
 // spent while all hosts are banned.
 func TestBanHoldsPlanning(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
 	f.intent(1, 5, "Check "+banApp)
 	f.ban(banApp, 2400)
@@ -630,6 +640,7 @@ func TestPlannerLoopRunsNoRoundInABan(t *testing.T) {
 }
 
 func TestBanPausesTheTask(t *testing.T) {
+	t.Parallel()
 	const day = 24 * 3600
 	for _, tc := range []struct {
 		name     string
@@ -688,6 +699,7 @@ func TestBanPausesTheTask(t *testing.T) {
 
 // A pause that was decided and is out of date when it is applied does nothing.
 func TestStaleBanPause(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(f *banFixture){
 		"the host answers again":    func(f *banFixture) { f.get(banApp+"/", 200, nil); f.l.wait(); f.task.drainTriggers() },
 		"the operator paused it":    func(f *banFixture) { f.e.paused.Store("7", true) },
@@ -728,6 +740,7 @@ func TestStaleBanPause(t *testing.T) {
 // A BanPauseDue queued before an operator resume must not pause the task even
 // if it runs before the next scanBans tick.
 func TestQueuedBanPauseIgnoredAfterResume(t *testing.T) {
+	t.Parallel()
 	t.Run("via ResumePlanning before scanBans", func(t *testing.T) {
 		f := newBanFixture(t, "Test "+banApp)
 		f.ban(banApp, 24*3600)
@@ -784,6 +797,7 @@ func TestQueuedBanPauseIgnoredAfterResume(t *testing.T) {
 // The operator resumes the task during a ban: the host is asked at once, the task is
 // not paused again, and it goes on when the host answers.
 func TestResumeAsksTheHostAtOnce(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	f.intent(1, 5, "Check "+banApp)
 	var asked []traffic.TargetHealthEvent
@@ -839,6 +853,7 @@ func TestResumeAsksTheHostAtOnce(t *testing.T) {
 }
 
 func TestBanWarnsTheRunsOnce(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	f.e.registerWorkForTask("7", 41, func(error) {})
 	f.ban(banApp, 2400)
@@ -876,6 +891,7 @@ func dialPlain(ctx context.Context, h string, p int) (net.Conn, error) {
 }
 
 func TestBanCheckSendsOneLightRequest(t *testing.T) {
+	t.Parallel()
 	for _, useTLS := range []bool{false, true} {
 		var got []string
 		addr, scheme := banCheckTarget(t, func(w http.ResponseWriter, r *http.Request) {
@@ -897,6 +913,7 @@ func TestBanCheckSendsOneLightRequest(t *testing.T) {
 }
 
 func TestBanCheckHostAndFailures(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ target, scheme, host string }{
 		{"app.example.test:80", "http", "app.example.test"},
 		{"app.example.test:443", "http", "app.example.test:443"},
@@ -935,6 +952,7 @@ func TestBanCheckHostAndFailures(t *testing.T) {
 }
 
 func TestHostBudgetOfRuns(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
 	id := int64(100)
 	run := func(base string, tokens int, wrote agent.WriteCounts) {
@@ -1003,6 +1021,7 @@ func TestHostBudgetOfRuns(t *testing.T) {
 // Equal-priority intents on a high-pressure host defer to equal-priority intents
 // on other hosts across page boundaries while keeping higher priorities first.
 func TestHostBudgetTieBreakAcrossPages(t *testing.T) {
+	t.Parallel()
 	setupPressure := func(f *banFixture) {
 		id := int64(5000)
 		run := func(base string, tokens int, wrote agent.WriteCounts) {
@@ -1096,6 +1115,7 @@ func (p *banUsageProvider) Complete(context.Context, llm.CompletionRequest) (llm
 
 // The steps of a ban race with requests, the operator and the engine.
 func TestBanConcurrentUse(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	f.intent(1, 5, "Check "+banApp)
 	f.s.targetBanCheck = func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck {
@@ -1126,6 +1146,7 @@ func TestBanConcurrentUse(t *testing.T) {
 
 // The link looks at the bans by itself.
 func TestAuditLoopChecksBans(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	asked := make(chan struct{}, 10)
 	f.s.targetBanCheck = func(context.Context, traffic.TargetHealthEvent) traffic.BanCheck {

@@ -56,6 +56,7 @@ func pageURLs(t *testing.T, tr *Traffic, f PageQuery) []string {
 }
 
 func TestPageFiltersMatchUnderscoreAndPercentLiterally(t *testing.T) {
+	t.Parallel()
 	tr := openLikeLiteralStore(t)
 	seedLikeLiteralRows(t, tr, [][2]string{
 		{"dev_api.internal", "http://dev_api.internal/user_profile"},
@@ -86,6 +87,7 @@ func TestPageFiltersMatchUnderscoreAndPercentLiterally(t *testing.T) {
 }
 
 func TestDeleteHostMatchesUnderscoreLiterally(t *testing.T) {
+	t.Parallel()
 	tr := openLikeLiteralStore(t)
 	seedLikeLiteralRows(t, tr, [][2]string{
 		{"dev_api.internal", "http://dev_api.internal/"},
@@ -108,6 +110,7 @@ func TestDeleteHostMatchesUnderscoreLiterally(t *testing.T) {
 }
 
 func TestSearchContainsMatchesPercentLiterally(t *testing.T) {
+	t.Parallel()
 	tr := openLikeLiteralStore(t)
 	seedLikeLiteralRows(t, tr, [][2]string{
 		{"files.test", "http://files.test/static/%2e%2e/etc"},

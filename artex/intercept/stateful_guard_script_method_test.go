@@ -16,6 +16,7 @@ import (
 // it could run beside another intent's mutation of the same stateful host
 // and be recorded as that host's read-only baseline.
 func TestClassifyHTTPActionScriptPositionalMethodMutations(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		command string
@@ -193,6 +194,7 @@ func TestClassifyHTTPActionScriptPositionalMethodMutations(t *testing.T) {
 // hide the body argument from the scan. A data= inside the quoted URL
 // and a printed example stay reads under the same decoding.
 func TestClassifyHTTPActionShellEscapedFallback(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		command string

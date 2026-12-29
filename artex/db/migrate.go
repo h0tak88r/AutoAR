@@ -10,8 +10,10 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Versioned migrations, applied by Open after schema.sql (rules in the package
@@ -26,13 +28,64 @@ const (
 	llmUsageMigration   = "0002_llm_usage.sql"
 )
 
+// embeddedMigrationsFS wraps the immutable embedded migrations directory so
+// loadMigrations can recognize it and reuse the parsed/checksummed plan while
+// preserving fs.ReadDirFS and fs.ReadFileFS fast paths.
+type embeddedMigrationsFS struct {
+	fs.FS
+}
+
+func (e embeddedMigrationsFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	return fs.ReadDir(e.FS, name)
+}
+
+func (e embeddedMigrationsFS) ReadFile(name string) ([]byte, error) {
+	return fs.ReadFile(e.FS, name)
+}
+
+var (
+	embeddedMigrationsFSOnce sync.Once
+	embeddedMigrationsSub    embeddedMigrationsFS
+
+	embeddedMigrationsOnce sync.Once
+	embeddedMigrations     []migration
+	embeddedMigrationsErr  error
+)
+
 // migrationsFS is rooted at the embedded migrations directory.
 func migrationsFS() fs.FS {
-	sub, err := fs.Sub(embeddedMigrationFiles, "migrations")
-	if err != nil {
-		panic(err) // the embed pattern guarantees the directory exists
+	embeddedMigrationsFSOnce.Do(func() {
+		sub, err := fs.Sub(embeddedMigrationFiles, "migrations")
+		if err != nil {
+			panic(err) // the embed pattern guarantees the directory exists
+		}
+		embeddedMigrationsSub = embeddedMigrationsFS{FS: sub}
+	})
+	return embeddedMigrationsSub
+}
+
+// loadEmbeddedMigrations reads, hashes, and orders the immutable embedded
+// migration files once per process, returning an isolated copy so callers
+// cannot mutate the cached slice or any migration's dependency list.
+func loadEmbeddedMigrations() ([]migration, error) {
+	embeddedMigrationsOnce.Do(func() {
+		embeddedMigrations, embeddedMigrationsErr = loadMigrationsFromFS(migrationsFS())
+	})
+	if embeddedMigrationsErr != nil {
+		return nil, embeddedMigrationsErr
 	}
-	return sub
+	return cloneMigrations(embeddedMigrations), nil
+}
+
+func cloneMigrations(src []migration) []migration {
+	out := make([]migration, len(src))
+	for i, m := range src {
+		if len(m.requires) > 0 {
+			m.requires = slices.Clone(m.requires)
+		}
+		out[i] = m
+	}
+	return out
 }
 
 const schemaMigrationsTable = `
@@ -64,6 +117,13 @@ type migration struct {
 // loadMigrations computes a fresh-install plan before running any migration.
 // fs.ReadDir supplies both numbered order and a stable tie break for names.
 func loadMigrations(fsys fs.FS) ([]migration, error) {
+	if _, ok := fsys.(embeddedMigrationsFS); ok {
+		return loadEmbeddedMigrations()
+	}
+	return loadMigrationsFromFS(fsys)
+}
+
+func loadMigrationsFromFS(fsys fs.FS) ([]migration, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, fmt.Errorf("read migrations: %w", err)
@@ -239,7 +299,15 @@ func orderMigrations(ordered, named []migration) ([]migration, error) {
 // Each migration and its history row commit together. A failure rolls that
 // one back and stops, leaving earlier migrations applied.
 func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
-	migrations, err := loadMigrations(fsys)
+	var (
+		migrations []migration
+		err        error
+	)
+	if fsys == nil {
+		migrations, err = loadEmbeddedMigrations()
+	} else {
+		migrations, err = loadMigrations(fsys)
+	}
 	if err != nil {
 		return err
 	}

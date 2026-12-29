@@ -22,12 +22,24 @@ const (
 	maxChatUpload = 512 << 20 // 512 MiB
 	// Allow multipart headers and boundaries in addition to the file data.
 	chatUploadMultipartOverhead = 1 << 20 // 1 MiB
-	chatUploadLimitMessage      = "files exceed the 512 MiB upload limit"
+	// chatUploadParseMem caps the in-memory multipart buffer before spilling to disk.
+	chatUploadParseMem     = 32 << 20 // 32 MiB
+	chatUploadLimitMessage = "files exceed the 512 MiB upload limit"
 	// maxUploadNameTries bounds the name-1, name-2, … search. A Stat error that
 	// is not "not exist" (a component the filesystem rejects) must stop the
 	// search instead of spinning.
 	maxUploadNameTries = 10000
 )
+
+func chatUploadLimitError(limit int64) string {
+	if limit == maxChatUpload {
+		return chatUploadLimitMessage
+	}
+	if limit > 0 && limit%(1<<20) == 0 {
+		return fmt.Sprintf("files exceed the %d MiB upload limit", limit>>20)
+	}
+	return fmt.Sprintf("files exceed the %d B upload limit", limit)
+}
 
 // safeChatID guards the {id} path segment against traversal — task ids are numeric,
 // session ids are alnum/_/- ; anything with "/" or ".." is rejected.
@@ -68,6 +80,10 @@ const draftsDir = "drafts"
 //	scope=staging → <workDir>/drafts/<id>/uploads/   (pre-task staging: the task has no ID yet;
 //	                files land here first and the frontend writes their abs paths into the task description)
 func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
+	s.chatUploadWithLimit(w, r, maxChatUpload, chatUploadParseMem)
+}
+
+func (s *Server) chatUploadWithLimit(w http.ResponseWriter, r *http.Request, limit, parseMem int64) {
 	var sub string
 	taskScoped := false
 	switch r.URL.Query().Get("scope") {
@@ -125,11 +141,12 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "failed to create directory: "+err.Error())
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxChatUpload+chatUploadMultipartOverhead)
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	limitMsg := chatUploadLimitError(limit)
+	r.Body = http.MaxBytesReader(w, r.Body, limit+chatUploadMultipartOverhead)
+	if err := r.ParseMultipartForm(parseMem); err != nil {
 		var sizeErr *http.MaxBytesError
 		if errors.As(err, &sizeErr) {
-			writeErr(w, http.StatusRequestEntityTooLarge, chatUploadLimitMessage)
+			writeErr(w, http.StatusRequestEntityTooLarge, limitMsg)
 			return
 		}
 		writeErr(w, 400, "failed to parse the upload: "+err.Error())
@@ -145,8 +162,8 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	for _, hdr := range files {
 		totalSize += hdr.Size
 	}
-	if totalSize > maxChatUpload {
-		writeErr(w, http.StatusRequestEntityTooLarge, chatUploadLimitMessage)
+	if totalSize > limit {
+		writeErr(w, http.StatusRequestEntityTooLarge, limitMsg)
 		return
 	}
 	out := make([]chatAttachment, 0, len(files))

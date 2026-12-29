@@ -50,6 +50,7 @@ func runCtxAfter(t *testing.T, stop string) context.Context {
 // shape as an idle turn, but rerunning it only sends the same conversation to be
 // refused again.
 func TestSteerHooksStopDoesNotRerunProviderRefusal(t *testing.T) {
+	t.Parallel()
 	refused := []llm.Message{llm.UserText("start"), {Role: llm.RoleAssistant}}
 	for _, stop := range []string{"refusal", "content_filter"} {
 		h := steerHooks{nudges: &atomic.Int64{}, limit: defaultEmptyTurnNudges, label: "worker-1 · #1"}
@@ -78,6 +79,7 @@ func assistantThinking(text string) llm.Message {
 }
 
 func TestIsThinkingOnlyTurn(t *testing.T) {
+	t.Parallel()
 	toolUse := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
 		{Type: llm.BlockThinking, Thinking: "scan ports first"},
 		{Type: llm.BlockToolUse, ID: "t1", Name: "run_nuclei"},
@@ -133,6 +135,7 @@ func (f fakeHooks) Stop(context.Context, []llm.Message) (bool, []string, string)
 }
 
 func TestSteerHooksStopNudgesEmptyTurn(t *testing.T) {
+	t.Parallel()
 	empty := []llm.Message{assistantThinking("I should enumerate subdomains first")}
 
 	t.Run("empty turn injects a continue directive", func(t *testing.T) {

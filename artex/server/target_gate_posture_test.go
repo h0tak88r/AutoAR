@@ -26,6 +26,7 @@ func postureGET(s *Server, token string) *httptest.ResponseRecorder {
 // The route must use the real mux and JWT middleware; anonymous and expired
 // sessions cannot receive either count or the time of the security observation.
 func TestTargetGatePostureRequiresCurrentSession(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef0123456789abcdef")
 	s := &Server{m: &Manager{}, jwtKey: key}
 	claims := testJWTClaims(jwtIssuer, []string{jwtAudience}, 0)

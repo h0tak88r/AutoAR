@@ -1656,6 +1656,7 @@ func TestSandboxShellEffectiveSessionInputSafetyFloor(t *testing.T) {
 }
 
 func TestSandboxShellContinuationPrefixAndPasteStateInvariants(t *testing.T) {
+	t.Parallel()
 	// Even when editor bindings are explicitly established, accepted continuation
 	// text must stay outside the editable line buffer so cursor, deletion, and
 	// line-clear operations (including raw and named Ctrl-U) only affect the
@@ -1994,6 +1995,7 @@ func (b *atomicBoolForTest) swap(v bool) bool {
 }
 
 func TestHasShellLineContinuation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		line string
@@ -2059,6 +2061,7 @@ func TestHasShellLineContinuation(t *testing.T) {
 }
 
 func TestSandboxShellTrackerUnknownDefaultsIndeterminate(t *testing.T) {
+	t.Parallel()
 	tracker := &sandboxShellSessionTracker{}
 
 	// Fresh tracker with zero prior evictions must report unknown sessions as

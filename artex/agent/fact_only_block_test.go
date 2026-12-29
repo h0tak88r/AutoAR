@@ -9,6 +9,7 @@ import (
 // Without it the counter exists and the planner never sees it. Calls without a
 // lookup (nil factOnly) must not panic and must not print the block.
 func TestPlannerSituationalCarriesFactOnlyBlock(t *testing.T) {
+	t.Parallel()
 	with := plannerSituational(nil, triggerLookup{
 		factOnly: func(dataEnvelope) string {
 			return "\n\n[Proved but not registered: 2 finished intent(s) produced facts and NO finding.]\n"
@@ -26,6 +27,7 @@ func TestPlannerSituationalCarriesFactOnlyBlock(t *testing.T) {
 
 // The lookup receives the round's envelope, so the block can frame its data with it.
 func TestFactOnlyLookupReceivesRoundEnvelope(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	var got dataEnvelope
 	look := triggerLookup{factOnly: func(e dataEnvelope) string {

@@ -41,6 +41,7 @@ func openAIContentTestRequest(t *testing.T, accept string) *http.Request {
 }
 
 func TestOpenAIContentCompatNonStreamingIgnoresSSEResponseType(t *testing.T) {
+	t.Parallel()
 	const body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}]}\n\n"
 	resp := &http.Response{
 		StatusCode:    http.StatusOK,
@@ -56,6 +57,7 @@ func TestOpenAIContentCompatNonStreamingIgnoresSSEResponseType(t *testing.T) {
 }
 
 func TestOpenAIContentCompatNonOKStatusIsNotNormalized(t *testing.T) {
+	t.Parallel()
 	const body = `{"choices":[{"index":0,"message":{"content":[{"type":"text","text":"hello"}]}}]}`
 	resp := &http.Response{
 		StatusCode: http.StatusCreated,
@@ -70,6 +72,7 @@ func TestOpenAIContentCompatNonOKStatusIsNotNormalized(t *testing.T) {
 }
 
 func TestOpenAIContentCompatMalformedChunksStayUnchanged(t *testing.T) {
+	t.Parallel()
 	bodies := []string{
 		`{"choices":[{"index":0,"message":{"content":[{"type":"text","text":42}]}}]}`,
 		`{"choices":[{"index":0,"message":{"content":[{"type":5,"text":"hi"}]}}]}`,
@@ -89,6 +92,7 @@ func TestOpenAIContentCompatMalformedChunksStayUnchanged(t *testing.T) {
 }
 
 func TestOpenAIContentCompatSSELimits(t *testing.T) {
+	t.Parallel()
 	t.Run("line limit", func(t *testing.T) {
 		body := newOpenAIContentSSEBody(io.NopCloser(strings.NewReader("data: " + strings.Repeat("x", 40) + "\n\n")))
 		body.maxLineBytes = 32
@@ -132,6 +136,7 @@ func TestOpenAIContentCompatSSELimits(t *testing.T) {
 }
 
 func TestOpenAIContentCompatSplitSSEDataLines(t *testing.T) {
+	t.Parallel()
 	const body = "event: message\n" +
 		"data: {\"choices\":[{\"index\":0,\"delta\":\n" +
 		"data: {\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]},\"finish_reason\":\"stop\"}]}\n" +

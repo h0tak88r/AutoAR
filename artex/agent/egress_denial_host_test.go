@@ -8,6 +8,7 @@ import (
 // EgressDenialHost keeps IP literals and DNS names, in one form, and refuses
 // everything else.
 func TestEgressDenialHost(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{
 		"Example.COM.":     "example.com",
 		" a-b.c_d.test ":   "a-b.c_d.test",

@@ -81,6 +81,7 @@ func (l *jepaLink) remember(task int64, host string, asset int64) {
 }
 
 func TestJepaHost(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{
 		"http://App.Example.test/x":          "app.example.test:80",
 		"https://app.example.test":           "app.example.test:443",
@@ -105,6 +106,7 @@ func TestJepaHost(t *testing.T) {
 // The hint of a signal is made of fixed words and of typed values the panel
 // checked: a signal that carries anything else raises no hint at all.
 func TestJepaHintTextHoldsTypedValuesOnly(t *testing.T) {
+	t.Parallel()
 	plain := regexp.MustCompile(`^[A-Za-z0-9 _#.,:()-]+$`)
 	good := jepa.Signal{
 		Task: 7, Asset: 42, Actor: "a-0123456789ab", Endpoint: "0123456789abcdef", Exchange: "1765756800-0042",
@@ -141,6 +143,7 @@ func TestJepaHintTextHoldsTypedValuesOnly(t *testing.T) {
 // A hold says that the call was not sent and that its repeat runs, in fixed
 // words and numbers.
 func TestJepaHoldMessage(t *testing.T) {
+	t.Parallel()
 	plain := regexp.MustCompile(`^[\[\]A-Za-z0-9 _.,:()-]+$`)
 	for code, expects := range map[string]string{
 		jepa.CodePredictedNoop:  "an answer that adds nothing",
@@ -161,6 +164,7 @@ func TestJepaHoldMessage(t *testing.T) {
 // The archive directory is owner-only whoever created it, and is never
 // reached through a link.
 func TestOpenJepaDirIsOwnerOnly(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX modes")
 	}
@@ -260,6 +264,7 @@ func TestOpenJepaDirRefusesAnotherOwner(t *testing.T) {
 // answer is a filter page. What it writes to the archive holds neither the
 // credentials nor the body.
 func TestJepaObservedFeedsTheEngine(t *testing.T) {
+	t.Parallel()
 	data := t.TempDir()
 	root, err := openJepaDir(data)
 	if err != nil {
@@ -339,6 +344,7 @@ func TestJepaObservedFeedsTheEngine(t *testing.T) {
 // task holds an asset for, and only from what the link already remembers. A
 // held call runs when it is sent again.
 func TestJepaAdviceReadsWebFetchOnly(t *testing.T) {
+	t.Parallel()
 	svc := &fakeWorldModel{score: jepa.Score{Shift: 0.02, Uncertainty: 0.1, PNoop: 0.95}}
 	l := testJepaLink(t, svc)
 	l.remember(7, "app.example.test:443", 42)

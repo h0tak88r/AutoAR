@@ -98,6 +98,7 @@ func noteTool(ran *[]string, mu *sync.Mutex) actool.CoreTool {
 }
 
 func TestCutToolCallIsNotRunAndTheModelIsTold(t *testing.T) {
+	t.Parallel()
 	long := `{"text":"` + strings.Repeat("a", 500)
 	for name, tc := range map[string]struct {
 		first  []llm.StreamEvent
@@ -163,6 +164,7 @@ func TestCutToolCallIsNotRunAndTheModelIsTold(t *testing.T) {
 // A stream that breaks inside the arguments ends the run, but Norma has already
 // started the call by then.
 func TestCallCutByABrokenStreamIsNotRun(t *testing.T) {
+	t.Parallel()
 	var ran []string
 	var mu sync.Mutex
 	p := &turnsProvider{turns: [][]llm.StreamEvent{turn("", callEvents("c1", "note", `{"text":"one"}`), callEvents("c2", "note", `{"te`))}, errs: map[int]error{0: errors.New("connection reset")}}
@@ -188,6 +190,7 @@ func TestCallCutByABrokenStreamIsNotRun(t *testing.T) {
 
 // A reply can also reach the limit in its text, or before it says anything.
 func TestCutReplyWithoutACallIsLeftAlone(t *testing.T) {
+	t.Parallel()
 	for _, first := range [][]llm.StreamEvent{turn("max_tokens"), {{Type: llm.SETextDelta, Text: "half a sen"}, {Type: llm.SEMessageDelta, StopReason: "max_tokens"}}} {
 		msg, stop, _, err := cutCallProvider{&turnsProvider{turns: [][]llm.StreamEvent{first}}}.Complete(t.Context(), llm.CompletionRequest{})
 		if err != nil || stop != "max_tokens" || len(msg.Content) > 1 || (len(msg.Content) == 1 && (msg.Content[0].Input != nil || msg.Content[0].Text != "half a sen")) {
@@ -210,6 +213,7 @@ func (h innerHooks) Stop(context.Context, []llm.Message) (bool, []string, string
 }
 
 func TestCutCallHooksKeepTheInnerHooks(t *testing.T) {
+	t.Parallel()
 	var pre, post, stop int
 	var ran []string
 	var mu sync.Mutex
@@ -229,6 +233,7 @@ func TestCutCallHooksKeepTheInnerHooks(t *testing.T) {
 }
 
 func TestCutCallMarkIsRecognisedOnlyWhole(t *testing.T) {
+	t.Parallel()
 	if cutCallOf(markCutCall([]byte(`{"a`), cutByLimit)) == nil {
 		t.Error("a mark was not recognised")
 	}
@@ -242,6 +247,7 @@ func TestCutCallMarkIsRecognisedOnlyWhole(t *testing.T) {
 // Other stream events keep their place: a signature belongs to the open call, and
 // the arguments come before what ends them.
 func TestCutCallProviderKeepsTheEventOrder(t *testing.T) {
+	t.Parallel()
 	p := &turnsProvider{turns: [][]llm.StreamEvent{{
 		{Type: llm.SEMessageStart}, {Type: llm.SETextDelta, Text: "x"},
 		{Type: llm.SEToolUseStart, ToolID: "a"}, {Type: llm.SEToolInputJSON, Text: `{"k":`}, {Type: llm.SEToolUseSignature, Text: "sig"}, {Type: llm.SEToolInputJSON, Text: `1}`},
@@ -275,6 +281,7 @@ func TestCutCallProviderKeepsTheEventOrder(t *testing.T) {
 // SEMessageDelta) must not close the open call before max_tokens arrives, and any
 // signature arriving after a held usage event must stay behind it.
 func TestCutCallProviderHoldsUsageBeforeMaxTokensAndPreservesOrder(t *testing.T) {
+	t.Parallel()
 	usage := llm.Usage{InputTokens: 10, OutputTokens: 5}
 	for name, tc := range map[string]struct {
 		events  []llm.StreamEvent
@@ -367,6 +374,7 @@ func TestCutCallProviderHoldsUsageBeforeMaxTokensAndPreservesOrder(t *testing.T)
 // A stream that ends silently (no error, no message_delta) with incomplete or
 // missing arguments must still refuse the call rather than running with "{}".
 func TestSilentEOFWithIncompleteArgsIsRefused(t *testing.T) {
+	t.Parallel()
 	for name, first := range map[string][]llm.StreamEvent{
 		"partial json silent eof": callEvents("c1", "note", `{"text":"par`),
 		"no json silent eof":      callEvents("c1", "note"),

@@ -52,6 +52,7 @@ const (
 )
 
 func TestHeaderLineQuotes(t *testing.T) {
+	t.Parallel()
 	const location = "Location: https://evil.example/cb?x=Set-Cookie: role=admin"
 	cases := []struct {
 		name, head, quote string
@@ -135,6 +136,7 @@ func TestHeaderLineQuotes(t *testing.T) {
 // The quotes of one finding may stand in the head and in the body, but the
 // lines of one quote have to stand in one head.
 func TestHeaderLineQuotesAcrossResponses(t *testing.T) {
+	t.Parallel()
 	_, first := decodeSnapshot(t, "HTTP 302\nLocation: https://evil.example/\n", nil)
 	_, second := decodeSnapshot(t, "HTTP 200\nX-Second: response\n", nil)
 	bodies := []boundBody{
@@ -156,6 +158,7 @@ func TestHeaderLineQuotesAcrossResponses(t *testing.T) {
 }
 
 func TestHeaderLineOfReceiptDoesNotVerify(t *testing.T) {
+	t.Parallel()
 	const callback, quote = "https://target.example/callback", "X-Request-Id: 4711-abc"
 	cases := []struct {
 		name, url, code, body, status string
@@ -187,6 +190,7 @@ func TestHeaderLineOfReceiptDoesNotVerify(t *testing.T) {
 
 // The note is stored in clear, unlike the head that the cookie was copied from.
 func TestNoteOfRefusedQuoteHidesCookieValue(t *testing.T) {
+	t.Parallel()
 	for _, quote := range []string{
 		"Set-Cookie: sid=abc123",
 		"HTTP 302\r\nset-cookie:sid=abc123; Path=/\r\nSet-Cookie: theme=abc123",
@@ -207,6 +211,7 @@ func TestNoteOfRefusedQuoteHidesCookieValue(t *testing.T) {
 
 // A header line proves itself: the body beside it may be binary or cut.
 func TestHeaderLineBesideUnusableBody(t *testing.T) {
+	t.Parallel()
 	const head = "HTTP 200\nX-Injected: yes please\n"
 	for name, body := range map[string]string{
 		"binary": "PNG\x00\xff",

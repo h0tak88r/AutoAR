@@ -26,6 +26,7 @@ import (
 )
 
 func TestClassifyHumanCheck(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("search result text ", 120) // > 1500 chars
 	cases := []struct {
 		name, url    string
@@ -51,6 +52,7 @@ func TestClassifyHumanCheck(t *testing.T) {
 }
 
 func TestSharedBrowserMCPArgs(t *testing.T) {
+	t.Parallel()
 	in := []string{"--headless", "--browser", "chromium", "--proxy-server", "http://127.0.0.1:8788",
 		"--isolated", "--user-data-dir=/tmp/x", "--caps", "vision", "--cdp-endpoint", "http://old", "--storage-state", "s.json"}
 	got := sharedBrowserMCPArgs(in, "ws://127.0.0.1:9222/cdp/tok/devtools/browser")
@@ -64,6 +66,7 @@ func TestSharedBrowserMCPArgs(t *testing.T) {
 }
 
 func TestBrowserMCPProxy(t *testing.T) {
+	t.Parallel()
 	p, ca := browserMCPProxy([]string{"--headless", "--proxy-server", "http://127.0.0.1:8788"}, map[string]string{"NODE_EXTRA_CA_CERTS": "/app/data/ca.pem"})
 	if p != "http://127.0.0.1:8788" || ca != "/app/data/ca.pem" {
 		t.Fatalf("capture proxy: got %q %q", p, ca)
@@ -78,6 +81,7 @@ func TestBrowserMCPProxy(t *testing.T) {
 }
 
 func TestIsSharedBrowserMCP(t *testing.T) {
+	t.Parallel()
 	row := func(name, transport, cmd string, args ...string) *db.MCPServer {
 		raw, _ := json.Marshal(args)
 		return &db.MCPServer{Name: name, Transport: transport, Command: cmd, Args: raw}
@@ -100,6 +104,7 @@ func TestIsSharedBrowserMCP(t *testing.T) {
 }
 
 func TestBrowserToolIsReadOnly(t *testing.T) {
+	t.Parallel()
 	for _, n := range []string{"mcp__browser__browser_snapshot", "browser_take_screenshot", "mcp__browser__browser_network_requests"} {
 		if !browserToolIsReadOnly(n) {
 			t.Errorf("%s should be read-only", n)
@@ -113,6 +118,7 @@ func TestBrowserToolIsReadOnly(t *testing.T) {
 }
 
 func TestNormalizeBrowserURL(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"example.com/login":      "https://example.com/login",
 		"localhost:3000":         "http://localhost:3000",
@@ -130,6 +136,7 @@ func TestNormalizeBrowserURL(t *testing.T) {
 }
 
 func TestBrowserRunHolder(t *testing.T) {
+	t.Parallel()
 	k, _ := browserRunHolder(agent.RunInfo{TaskID: 7, IntentID: 42}, "worker")
 	k2, _ := browserRunHolder(agent.RunInfo{TaskID: 7, IntentID: 42}, "pentest")
 	if k != "t7/i42" || k != k2 {
@@ -145,6 +152,7 @@ func TestBrowserRunHolder(t *testing.T) {
 // TestSharedBrowserOptInDefaultOff verifies that the shared browser is off by
 // default unless explicitly enabled.
 func TestSharedBrowserOptInDefaultOff(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	if s.sharedBrowserOn || s.browser != nil {
 		t.Fatalf("shared browser must default to off")
@@ -171,6 +179,7 @@ func TestSharedBrowserOptInDefaultOff(t *testing.T) {
 //   - --disable-blink-features=AutomationControlled and --user-agent are never emitted
 //   - Capture CA uses --ignore-certificate-errors-spki-list pinned to the CA PEM
 func TestSharedBrowserArgsHardening(t *testing.T) {
+	t.Parallel()
 	// Generate a real test CA certificate PEM and compute its SPKI pin.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -229,6 +238,7 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 }
 
 func TestSharedBrowserArgsProxyBypassListLoopback(t *testing.T) {
+	t.Parallel()
 	has := func(args []string, want string) bool {
 		for _, a := range args {
 			if a == want {
@@ -321,6 +331,7 @@ func TestSharedBrowserHeadedMode(t *testing.T) {
 // TestSharedBrowserProfileIsolation verifies per-task and per-session profile
 // directories are isolated and path traversal is neutralized.
 func TestSharedBrowserProfileIsolation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	b := newSharedBrowser(context.Background(), sharedBrowserConfig{ProfileDir: root})
 	sTask1 := browserProfileScope(agent.RunInfo{TaskID: 1, IntentID: 10})
@@ -366,6 +377,7 @@ func fakeRunningWithConfig(cfg sharedBrowserConfig) *sharedBrowser {
 // authenticated per-run WebSocket RPC over pipe transport, blocks while the
 // operator holds control, and rejects tokens immediately upon revocation.
 func TestSharedBrowserCDPIsolationAndAuth(t *testing.T) {
+	t.Parallel()
 	// Wire a real in-memory NUL-delimited --remote-debugging-pipe echo peer.
 	c2pR, c2pW := io.Pipe() // browser writes -> cdpConn reads
 	p2cR, p2cW := io.Pipe() // cdpConn writes -> fake browser reads
@@ -467,6 +479,7 @@ func TestSharedBrowserCDPIsolationAndAuth(t *testing.T) {
 // OperatorLockTimeout governs both idle operator take-over expiry and
 // ask_operator hold duration.
 func TestSharedBrowserConfigurableOperatorLockTimeout(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	b := fakeRunningWithConfig(sharedBrowserConfig{
@@ -502,6 +515,7 @@ func TestSharedBrowserConfigurableOperatorLockTimeout(t *testing.T) {
 }
 
 func TestAgentGateLeaseAndOperator(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	b := fakeRunning()
 	if r := b.AgentGate(ctx, "t1/i1", "task 1 · intent 1", "browser_click"); r != "" {
@@ -534,6 +548,7 @@ func TestAgentGateLeaseAndOperator(t *testing.T) {
 }
 
 func TestAskOperatorHoldsTheBrowser(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	b := fakeRunning()
 	_ = b.AgentGate(ctx, "t1/i1", "x", "browser_click")
@@ -551,6 +566,7 @@ func TestAskOperatorHoldsTheBrowser(t *testing.T) {
 }
 
 func TestCaptchaBlocksActingToolsUntilAsked(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	b := fakeRunning()
 	since := time.Now()
@@ -576,6 +592,7 @@ func TestCaptchaBlocksActingToolsUntilAsked(t *testing.T) {
 // chown or unlink redirection into sensitive directories like /app/keys) and
 // never walks into child directories or symlinks inside the scope.
 func TestPrepareSharedBrowserProfileDirRefusesSymlink(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	sensitive := filepath.Join(base, "fake-keys")
 	if err := os.MkdirAll(sensitive, 0o700); err != nil {

@@ -9,6 +9,7 @@ import (
 // The notification settings allow summaries of up to 4000 characters or no
 // limit at all, while WeCom takes 4096 bytes. The link must survive the cut.
 func TestMarkdownTruncationKeepsLinks(t *testing.T) {
+	t.Parallel()
 	const url = "https://artex.example/function/findings/detail?id=42"
 	for name, summary := range map[string]string{
 		"ascii": strings.Repeat("a", 5000),
@@ -39,6 +40,7 @@ func TestMarkdownTruncationKeepsLinks(t *testing.T) {
 // public_base_url may hold spaces and parentheses in its path. Verbatim, they
 // end the link destination early or stop it from being a link.
 func TestMarkdownLinkDestinationsAreEncoded(t *testing.T) {
+	t.Parallel()
 	const suffix = "/function/findings/detail?id=42"
 	for _, tc := range []struct{ name, base, want string }{
 		{"closing parenthesis", "https://artex.example/edition)2026", "https://artex.example/edition%292026"},
@@ -84,6 +86,7 @@ func TestMarkdownLinkDestinationsAreEncoded(t *testing.T) {
 }
 
 func TestMarkdownOmitsOversizedLink(t *testing.T) {
+	t.Parallel()
 	// The URL fits on its own, but not once its parentheses are encoded.
 	url := "https://artex.example/" + strings.Repeat("(x)", 600)
 	for _, m := range []Message{singleMsg(), batchMsg(20)} {
@@ -99,6 +102,7 @@ func TestMarkdownOmitsOversizedLink(t *testing.T) {
 
 // The link is only given up when the message has to be cut.
 func TestMarkdownKeepsLongLinkWhenMessageFits(t *testing.T) {
+	t.Parallel()
 	url := "https://artex.example/" + strings.Repeat("x", 3760)
 	single := Message{Items: []Item{{Severity: "high", Name: "SQL injection", Summary: "short", DetailURL: url}}}
 	batch := Message{Batch: true, HomeURL: url, Items: []Item{{Severity: "high", Name: "SQL injection"}, {Severity: "low", Name: "Banner"}}}
@@ -117,6 +121,7 @@ func TestMarkdownKeepsLongLinkWhenMessageFits(t *testing.T) {
 // Without the oversized link the digest gets the whole limit, not the limit
 // minus the reserve.
 func TestMarkdownDigestFillsLimitWithoutOversizedLink(t *testing.T) {
+	t.Parallel()
 	m := batchMsg(20)
 	m.HomeURL = ""
 	body, _ := markdownBody(m, 0)

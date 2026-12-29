@@ -14,6 +14,7 @@ import (
 )
 
 func TestStreamLogsCatchesUpAfterBurst(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		history   int
@@ -33,6 +34,7 @@ func TestStreamLogsCatchesUpAfterBurst(t *testing.T) {
 		{name: "logout on empty wake", history: 1, revoke: true, emptyWake: true, want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				sink := &logSinkT{cap: 3000}
 				add := func(n int) {
@@ -101,6 +103,7 @@ func TestStreamLogsCatchesUpAfterBurst(t *testing.T) {
 }
 
 func TestLogSinkLiveBatchAfterWrap(t *testing.T) {
+	t.Parallel()
 	s := &logSinkT{cap: 5}
 	for range 9 {
 		s.add(LogLine{})
@@ -113,6 +116,7 @@ func TestLogSinkLiveBatchAfterWrap(t *testing.T) {
 }
 
 func TestLogSinkUnsubscribeDuringAddDoesNotPanic(t *testing.T) {
+	t.Parallel()
 	s := &logSinkT{cap: 8, out: io.Discard}
 	var wg sync.WaitGroup
 	for range 32 {
@@ -127,6 +131,7 @@ func TestLogSinkUnsubscribeDuringAddDoesNotPanic(t *testing.T) {
 }
 
 func TestLogSinkRecentWindow(t *testing.T) {
+	t.Parallel()
 	s := &logSinkT{cap: 3}
 	if lines, cursor := s.recent(0, 1); lines != nil || cursor != 0 {
 		t.Fatalf("empty sink = (%v, %d)", lines, cursor)
@@ -163,6 +168,7 @@ func TestLogSinkRecentWindow(t *testing.T) {
 }
 
 func TestLogSinkConcurrentDBQueueFollowsSequence(t *testing.T) {
+	t.Parallel()
 	const producers, entries = 16, 128
 	s := &logSinkT{cap: 32, dbCh: make(chan LogLine, producers*entries)}
 	var writers sync.WaitGroup
@@ -186,6 +192,7 @@ func TestLogSinkConcurrentDBQueueFollowsSequence(t *testing.T) {
 }
 
 func TestLogSinkStampDBIDAfterEviction(t *testing.T) {
+	t.Parallel()
 	s := &logSinkT{cap: 3, dbCh: make(chan LogLine, 1)}
 	s.stampDBID(0, 5)
 	for range 4 {
@@ -204,6 +211,7 @@ func TestLogSinkStampDBIDAfterEviction(t *testing.T) {
 }
 
 func TestLogSinkWrappedWindows(t *testing.T) {
+	t.Parallel()
 	for _, capacity := range []int{0, 1, 7} {
 		s := &logSinkT{cap: capacity}
 		for i := 1; i <= 30; i++ {
@@ -234,6 +242,7 @@ func TestLogSinkWrappedWindows(t *testing.T) {
 }
 
 func TestLogSinkConcurrentSnapshots(t *testing.T) {
+	t.Parallel()
 	const n = 2048
 	s := &logSinkT{cap: 17, dbCh: make(chan LogLine, n)}
 	var wg sync.WaitGroup

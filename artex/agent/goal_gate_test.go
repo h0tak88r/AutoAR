@@ -10,6 +10,7 @@ import (
 )
 
 func TestIsCapabilityGoal(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{
 		"Achieve RCE on the host", "Get remote code execution", "Execute arbitrary OS commands on the server",
 		"getshell", "Get a shell on 10.0.0.5", "Obtain a reverse shell", "gain root", "Get root access",
@@ -39,6 +40,7 @@ func TestIsCapabilityGoal(t *testing.T) {
 }
 
 func TestIsNegativeStatement(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{
 		"No vulnerability found", "no exploitable vulnerabilities on the target", "Target is not vulnerable",
 		"The upload isn" + string(rune(0x2019)) + "t exploitable", "No entry point", "No entrypoints identified", "Unable to exploit the upload",
@@ -71,6 +73,7 @@ func TestIsNegativeStatement(t *testing.T) {
 }
 
 func TestCapabilityGoalRefusal(t *testing.T) {
+	t.Parallel()
 	goal := func(text string) *db.Node {
 		return makeTestNode(t, 7, db.KindGoal, "open", map[string]any{"text": text})
 	}

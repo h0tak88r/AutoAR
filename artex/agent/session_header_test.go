@@ -28,6 +28,7 @@ func newReq(ctx context.Context) *http.Request {
 }
 
 func TestSessionHeaderInjectedFromContext(t *testing.T) {
+	t.Parallel()
 	base := &fakeRT{}
 	rt := quotaAwareTransport{base: base, sessionHeaderKey: "x-session-id"}
 	ctx := transcript.WithSessionID(context.Background(), "conv-42")
@@ -40,6 +41,7 @@ func TestSessionHeaderInjectedFromContext(t *testing.T) {
 }
 
 func TestSessionHeaderSkippedWhenKeyEmpty(t *testing.T) {
+	t.Parallel()
 	base := &fakeRT{}
 	rt := quotaAwareTransport{base: base} // no key configured
 	ctx := transcript.WithSessionID(context.Background(), "conv-42")
@@ -54,6 +56,7 @@ func TestSessionHeaderSkippedWhenKeyEmpty(t *testing.T) {
 }
 
 func TestSessionHeaderSkippedWhenNoSessionID(t *testing.T) {
+	t.Parallel()
 	base := &fakeRT{}
 	rt := quotaAwareTransport{base: base, sessionHeaderKey: "x-session-id"}
 	// Context carries no session id (transcript persistence off).

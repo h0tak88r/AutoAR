@@ -32,6 +32,7 @@ func sampleCompactionInputs() (*coldGraph, block, map[int64]*db.Node) {
 // Regression for #550: compaction must not hardcode thinking={"type":"disabled"},
 // which Claude Sonnet 5.5 rejects with HTTP 400 invalid_request_error.
 func TestCompactorCompressDoesNotSendThinkingDisabled(t *testing.T) {
+	t.Parallel()
 	var (
 		mu     sync.Mutex
 		bodies []map[string]any
@@ -87,6 +88,7 @@ func TestCompactorCompressDoesNotSendThinkingDisabled(t *testing.T) {
 // provider returns the Anthropic 400 requesting thinking.type="between_tools",
 // compaction retries once with "between_tools" and succeeds.
 func TestCompactorCompressRetriesWithBetweenToolsOnAnthropic400(t *testing.T) {
+	t.Parallel()
 	var (
 		mu            sync.Mutex
 		thinkingTypes []string
@@ -146,6 +148,7 @@ func TestCompactorCompressRetriesWithBetweenToolsOnAnthropic400(t *testing.T) {
 }
 
 func TestCompactorCompressRejectsTruncatedStopReason(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"msg_3","type":"message","role":"assistant","content":[{"type":"text","text":"Partial digest cut off mid-"}],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":1500}}`))

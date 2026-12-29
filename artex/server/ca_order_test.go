@@ -13,6 +13,7 @@ import (
 // world-readable. The startup lockdown runs before the isolation self-test, so it
 // must tighten that key to 0600 itself; the self-test then sees a closed key.
 func TestLockDownKeyDirTightensCAKeyBeforeSelfTest(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix permission bits")
 	}
@@ -45,6 +46,7 @@ func TestLockDownKeyDirTightensCAKeyBeforeSelfTest(t *testing.T) {
 
 // A CA key that cannot be tightened must fail the start, not pass silently.
 func TestLockDownKeyDirFailsClosedOnCAKeySymlink(t *testing.T) {
+	t.Parallel()
 	data := t.TempDir()
 	ca := filepath.Join(data, "traffic", "_ca")
 	if err := os.MkdirAll(ca, 0o755); err != nil {

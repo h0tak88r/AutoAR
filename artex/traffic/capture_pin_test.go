@@ -106,6 +106,7 @@ func (p *pinRoutes) seen() []string {
 // the same connection, a CONNECT tunnel) is opened by the pin's dial, which
 // also refuses. None of the names resolves, so only the pin reaches a server.
 func TestPinUpstreamOpensEveryUpstreamConnection(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "plain %s %s", r.Host, r.URL.Path)
 	}))
@@ -161,6 +162,7 @@ func TestPinUpstreamOpensEveryUpstreamConnection(t *testing.T) {
 }
 
 func TestPinUpstreamReleaseCancelsPendingLegDial(t *testing.T) {
+	t.Parallel()
 	tr := &Traffic{}
 	pinCtx, release := context.WithCancel(context.Background())
 	started := make(chan struct{})
@@ -200,6 +202,7 @@ func TestPinUpstreamReleaseCancelsPendingLegDial(t *testing.T) {
 }
 
 func TestPinnedFingerprintAuthenticatesTargetCertificate(t *testing.T) {
+	t.Parallel()
 	var originHits atomic.Int32
 	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		originHits.Add(1)
@@ -239,6 +242,7 @@ func TestPinnedFingerprintAuthenticatesTargetCertificate(t *testing.T) {
 }
 
 func TestPinnedHTTPSFingerprintIsRecorded(t *testing.T) {
+	t.Parallel()
 	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "recorded origin")
 	}))
@@ -266,6 +270,7 @@ func TestPinnedHTTPSFingerprintIsRecorded(t *testing.T) {
 }
 
 func TestPinnedFingerprintStreamsAndRecordsBoundedBody(t *testing.T) {
+	t.Parallel()
 	body := bytes.Repeat([]byte("x"), fingerprintRecordBodyLimit)
 	release := make(chan struct{})
 	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -309,6 +314,7 @@ func TestPinnedFingerprintStreamsAndRecordsBoundedBody(t *testing.T) {
 }
 
 func TestPinnedFingerprintMidBodyFailureIsNotRecorded(t *testing.T) {
+	t.Parallel()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusOK)
@@ -354,6 +360,7 @@ func TestPinnedFingerprintMidBodyFailureIsNotRecorded(t *testing.T) {
 }
 
 func TestPinnedFingerprintClientDisconnectReleasesFlowState(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chunk := bytes.Repeat([]byte("x"), 32<<10)
@@ -406,6 +413,7 @@ func TestPinnedFingerprintClientDisconnectReleasesFlowState(t *testing.T) {
 }
 
 func TestPinnedFingerprintBypassesRecorderRewrites(t *testing.T) {
+	t.Parallel()
 	gotMethod := make(chan string, 1)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod <- r.Method
@@ -436,6 +444,7 @@ func TestPinnedFingerprintBypassesRecorderRewrites(t *testing.T) {
 // as every other connection of the recording proxy is, so a target never sees
 // the panel's own address.
 func TestPinUpstreamOpensThroughTheGlobalProxy(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "plain %s", r.Host)
 	}))
@@ -509,6 +518,7 @@ func TestPinUpstreamOpensThroughTheGlobalProxy(t *testing.T) {
 // Once released, a pin opens nothing more: a connection that was pinned does
 // not fall back to the recording proxy's own dial.
 func TestPinUpstreamReleasedPinOpensNothing(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	}))
@@ -556,6 +566,7 @@ func TestPinUpstreamReleasedPinOpensNothing(t *testing.T) {
 // A pin for a connection the recording proxy does not know is an error: its
 // first request would be served unpinned.
 func TestPinUpstreamUnknownConnection(t *testing.T) {
+	t.Parallel()
 	tr, _, _ := startProxy(t)
 	dial := func(context.Context, string, string, DialFunc) (net.Conn, error) { return nil, errors.New("unused") }
 	ctx, cancel := context.WithCancel(context.Background())
@@ -579,6 +590,7 @@ func TestPinUpstreamUnknownConnection(t *testing.T) {
 // accepts the task's own citations while still rejecting foreign tasks and
 // unowned exchanges.
 func TestPinUpstreamAttributesTaskAndPassesExchangeExistsForTask(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok "+r.URL.Path)
 	}))
@@ -653,6 +665,7 @@ func TestPinUpstreamAttributesTaskAndPassesExchangeExistsForTask(t *testing.T) {
 // exchanges to the signed task_id, never forward Proxy-Authorization to the
 // target, and reject forged or unsigned credentials as unowned.
 func TestTaskProxyURLAttributesLocalRequestsAndRejectsForgery(t *testing.T) {
+	t.Parallel()
 	var seenAuthMu sync.Mutex
 	var seenAuth []string
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -177,8 +177,9 @@ type checker struct {
 	// The values of the set that the checks below need.
 	values struct {
 		Sandbox struct {
-			RuntimeClassName           string `json:"runtimeClassName"`
-			GlobalDefaultPriorityClass string `json:"globalDefaultPriorityClass"`
+			Worker                     struct{ HeavyMemoryMiB int } `json:"worker"`
+			RuntimeClassName           string                       `json:"runtimeClassName"`
+			GlobalDefaultPriorityClass string                       `json:"globalDefaultPriorityClass"`
 		} `json:"sandbox"`
 		Panel struct {
 			RecordingProxy struct{ Enabled bool } `json:"recordingProxy"`
@@ -703,6 +704,21 @@ func (c *checker) variations(reqs []recorded) {
 	})
 	w("cpu over the limit", func(p *corev1.Pod) { c0(p).Resources.Limits["cpu"] = q("64") })
 	w("memory over the limit", func(p *corev1.Pod) { c0(p).Resources.Limits["memory"] = q("64Gi") })
+	const profile = "artex.worker_memory_profile"
+	w("unknown profile", func(p *corev1.Pod) { p.Labels[profile] = "other" })
+	w("heavy label on standard resources", func(p *corev1.Pod) { p.Labels[profile] = "heavy" })
+	px("heavy label", false, func(p *corev1.Pod) { p.Labels[profile] = "heavy" })
+	if c.values.Sandbox.Worker.HeavyMemoryMiB > 0 {
+		heavy := func(name string, mod func(*corev1.Pod)) {
+			p := c.object("pods", created(reqs, "task-heavy", "pods", "worker")).(*corev1.Pod)
+			mod(p)
+			create("heavy worker: "+name, false, podGVR, p)
+		}
+		heavy("missing profile", func(p *corev1.Pod) { delete(p.Labels, profile) })
+		heavy("small request", func(p *corev1.Pod) { c0(p).Resources.Requests["memory"] = q("64Mi") })
+		heavy("missing request", func(p *corev1.Pod) { delete(c0(p).Resources.Requests, "memory") })
+		heavy("over limit", func(p *corev1.Pod) { c0(p).Resources.Limits["memory"] = q("64Gi") })
+	}
 	w("no ephemeral-storage limit", func(p *corev1.Pod) { delete(c0(p).Resources.Limits, "ephemeral-storage") })
 	w("resource claim", func(p *corev1.Pod) { p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu"}} })
 	w("cluster DNS", func(p *corev1.Pod) { p.Spec.DNSPolicy = corev1.DNSClusterFirst })

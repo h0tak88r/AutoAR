@@ -20,6 +20,7 @@ import (
 )
 
 func TestS3RoundTripAndIntegrity(t *testing.T) {
+	t.Parallel()
 	for _, sse := range []string{"AES256", "aws:kms"} {
 		kms := ""
 		if sse == "aws:kms" {
@@ -27,6 +28,7 @@ func TestS3RoundTripAndIntegrity(t *testing.T) {
 		}
 		for _, size := range []int{1024, 10 << 20} {
 			t.Run(sse+"/"+strconv.Itoa(size), func(t *testing.T) {
+				t.Parallel()
 				var mu sync.Mutex
 				var object []byte
 				parts := map[int][]byte{}
@@ -152,6 +154,7 @@ func serveArchiveRange(t *testing.T, w http.ResponseWriter, r *http.Request, dat
 }
 
 func TestS3ReadbackRetriesInterruptedRange(t *testing.T) {
+	t.Parallel()
 	data := append(bytes.Repeat([]byte{0x42}, int(archiveReadChunkSize)), bytes.Repeat([]byte{0x73}, 1024)...)
 	var mu sync.Mutex
 	var ranges []string
@@ -202,8 +205,10 @@ func testRangeStore(t *testing.T, endpoint string) *Store {
 }
 
 func TestS3ReadbackRejectsInvalidRangesAndExhaustedRetries(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"ignored-range", "changed-etag", "changed-object", "truncated"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			data := bytes.Repeat([]byte{0x42}, 1024)
 			var mu sync.Mutex
 			gets := 0
@@ -265,6 +270,7 @@ type failedArchiveWriter struct{ err error }
 func (w failedArchiveWriter) Write([]byte) (int, error) { return 0, w.err }
 
 func TestS3ReadbackPropagatesOutputFailure(t *testing.T) {
+	t.Parallel()
 	data := []byte("test archive")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"test-etag"`)
@@ -285,6 +291,7 @@ func TestS3ReadbackPropagatesOutputFailure(t *testing.T) {
 }
 
 func TestS3ReadbackStopsOnCancellation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	data := bytes.Repeat([]byte{0x42}, 1024)
@@ -317,6 +324,7 @@ func TestS3ReadbackStopsOnCancellation(t *testing.T) {
 }
 
 func TestS3RejectsForeignLocations(t *testing.T) {
+	t.Parallel()
 	s, err := New(Config{Endpoint: "https://sfo3.digitaloceanspaces.com", Bucket: "allowed", Prefix: "archives/tasks", AccessKey: "test", SecretKey: "test"})
 	if err != nil {
 		t.Fatal(err)
@@ -333,8 +341,10 @@ func TestS3RejectsForeignLocations(t *testing.T) {
 }
 
 func TestS3UploadRejectsUnconfirmedEncryption(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"missing", "different", "kms-without-key"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			data := []byte("private archive")
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
@@ -379,6 +389,7 @@ func TestS3UploadRejectsUnconfirmedEncryption(t *testing.T) {
 }
 
 func TestS3MultipartFailureAbortsUpload(t *testing.T) {
+	t.Parallel()
 	var aborted atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

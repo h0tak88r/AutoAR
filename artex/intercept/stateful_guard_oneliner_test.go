@@ -12,6 +12,7 @@ import (
 // Each command here sends a mutating request, so a read-only classification let
 // it run beside another intent's mutation of the same stateful host.
 func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		command   string

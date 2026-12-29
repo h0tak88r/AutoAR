@@ -3270,5 +3270,6 @@
   "While it does not answer, the automatic model works in its place.": "它沒有回應時，由自動模型代替工作。",
   "{name} (no key yet)": "{name}（尚無金鑰）",
   "Save model": "儲存模型",
-  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "在背景閱讀任務紀錄，並補充事實和待解問題。在任務中開啟。"
+  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "在背景閱讀任務紀錄，並補充事實和待解問題。在任務中開啟。",
+  "Enter it as KEY=VALUE": "請按 KEY=VALUE 格式填寫"
 }

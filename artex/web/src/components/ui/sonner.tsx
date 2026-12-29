@@ -3,14 +3,18 @@
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
 
+import { t } from "@/i18n"
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider"
 
-const Toaster = ({ ...props }: ToasterProps) => {
+const Toaster = ({ toastOptions, ...props }: ToasterProps) => {
   const theme = usePreferencesStore((s) => (s.theme === "light" ? "light" : "dark"))
+  // Match Sonner’s server label until the preferences provider has mounted.
+  const isSynced = usePreferencesStore((s) => s.isSynced)
 
   return (
     <Sonner
       theme={theme}
+      containerAriaLabel={isSynced ? t("Notifications") : undefined}
       className="toaster group"
       icons={{
         success: (
@@ -41,6 +45,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
         classNames: {
           toast: "cn-toast",
         },
+        closeButtonAriaLabel: t("Close"),
+        ...toastOptions,
       }}
       {...props}
     />

@@ -1,7 +1,7 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `10acfe87` of 28 December 2026, changed on
-2026-12-28 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `80e73dab` of 29 December 2026, changed on
+2026-12-29 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 
 **The agents are the original's.** Their number, names, roles, goals, prompts, tools, skills, triggers and order of work are not
@@ -236,6 +236,16 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - The original's preset for the MCP server of a paid AI service (`aimlapi`) is not included: models come from AutoAR.
 - The check for new ARTEX releases is off. The original's installers, benchmarks, repository settings and its instructions in other
   languages are not included, and its compose files are not used: the world model is in AutoAR's `docker-compose.yml`, Ghidra is not.
+
+- **Live browser sessions** (`traffic/session_vault.go`, `agent/auth_matrix_sessions.go`, `server/traffic_sessions.go`): the original's extension puts
+  the sign-ins of a browser in one store for all tasks, and `AuthMatrix` can test with them by name. Here a browser belongs to one hunt and to
+  AutoAR's own extension, so nothing fills that store: its routes are not registered and the tool `browser_sessions` is not offered
+  (`agent/wiretools.go`). `AuthMatrix` keeps the original's text and answers that there is no such session.
+- **Memory of a sandbox worker**: the original lets a person choose a larger one for a task. AutoAR runs no sandbox, so the form has no such
+  field, and the routes `POST /api/tasks-heavy` and `GET /api/sandbox/worker-memory-profiles` are not registered.
+- **Languages**: the original's German pages are not included. AutoAR's own texts are in eight languages.
+- **Start after a restart** (`restoreTaskRuntimes` in `server/server.go`): the original's order of starts holds without AutoAR; with it the hunts that
+  ran go to `resumeTasksLater`.
 
 ## Below the agents
 

@@ -10,6 +10,7 @@ import (
 // oversized or a control-character one before the INSERT can fail on a
 // constraint.
 func TestValidUsername(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		username string

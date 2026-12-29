@@ -50,6 +50,7 @@ func checkLeads(t *testing.T, s *Surface, want ...string) {
 }
 
 func TestLeadsOfEachFramework(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		files map[string]string
 		want  []string
@@ -372,12 +373,16 @@ app.post("/api/v1/organizations/:organizationId/projects/:projectId/environments
 });
 `}, []string{"rce POST /api/v1/organizations/:organizationId/projects/:projectId/environments/:environmentId/run (cmd) server.js:4"}},
 	} {
-		t.Run(name, func(t *testing.T) { checkLeads(t, extractFiles(t, tc.files), tc.want...) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkLeads(t, extractFiles(t, tc.files), tc.want...)
+		})
 	}
 }
 
 // The parameter of a lead is one that the request has.
 func TestLeadParameters(t *testing.T) {
+	t.Parallel()
 	flask := func(body string) map[string]string {
 		return map[string]string{"app.py": "@app.route('/a/<id>', methods=['GET', 'POST'])\ndef a(id):\n" + body}
 	}
@@ -440,6 +445,7 @@ def a(item: Item, name: str):
 			"rce POST /a (cmd) A.java:3"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var want []string
 			if tc.want != "" {
 				want = []string{tc.want}
@@ -451,6 +457,7 @@ def a(item: Item, name: str):
 
 // Text about a dangerous call, or about a route, is no code.
 func TestLeadsSkipComments(t *testing.T) {
+	t.Parallel()
 	s := extractFiles(t, map[string]string{
 		"app.py": `
 @app.get("/doc")
@@ -513,6 +520,7 @@ C:\<?php /* system($_GET['g']); */ ?>
 
 // What cannot be tied to a route, or is not the application's own code, gives none.
 func TestLeadsInDoubt(t *testing.T) {
+	t.Parallel()
 	const router = `router.get("/users", %s);
 router.get("/orders", %s);
 `
@@ -652,11 +660,15 @@ api.get("/client").then((r) => {
 			[]string{"rce GET /a () app.py:6 unsure"}},
 		"a file with two routes": {map[string]string{"app.py": "@app.get('/a')\ndef a():\n    return run(1)\n\n@app.get('/b')\ndef b():\n    pass\n\ndef run(x):\n    os.system(x)\n\nos.system('x')\n"}, nil},
 	} {
-		t.Run(name, func(t *testing.T) { checkLeads(t, extractFiles(t, tc.files), tc.want...) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkLeads(t, extractFiles(t, tc.files), tc.want...)
+		})
 	}
 }
 
 func TestLeadOfAMissingGuard(t *testing.T) {
+	t.Parallel()
 	route := func(method, path, guard string) string {
 		return fmt.Sprintf("@app.%s(%q)\n%sdef f%d(id): pass\n\n", method, path, guard, len(path))
 	}
@@ -672,7 +684,10 @@ func TestLeadOfAMissingGuard(t *testing.T) {
 		"one guarded route is no habit": {route("get", "/users/{id}", login) + route("delete", "/x", ""), nil},
 		"nothing worth a guard":         {users + route("get", "/about", ""), nil},
 	} {
-		t.Run(name, func(t *testing.T) { checkLeads(t, extractFiles(t, map[string]string{"app.py": tc.code}), tc.want...) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkLeads(t, extractFiles(t, map[string]string{"app.py": tc.code}), tc.want...)
+		})
 	}
 }
 
@@ -733,6 +748,7 @@ func TestLeadsOfHostileSource(t *testing.T) {
 
 // Of two routes that become one lead, the login hint of both counts.
 func TestLeadOfTwoMethods(t *testing.T) {
+	t.Parallel()
 	route := func(method, guard, body string) string {
 		return fmt.Sprintf("@app.%s('/x/{id}')\n%sdef %s(id):\n    %s\n\n", method, guard, method, body)
 	}
@@ -769,6 +785,7 @@ func TestLeadOfTwoMethods(t *testing.T) {
 
 // A document tells the handlers of its routes by name only.
 func TestLeadsOfADocument(t *testing.T) {
+	t.Parallel()
 	long := "/api/" + strings.Repeat("long/", 20) + ":id"
 	raw, err := json.Marshal(extractFiles(t, map[string]string{
 		"app.py":    "@app.get('/a')\ndef a(x):\n    os.system(x)\n\n@app.get('/b')\ndef b(): pass\n",
@@ -787,6 +804,7 @@ func TestLeadsOfADocument(t *testing.T) {
 // Documents written before sinks had a function, or by the script of the skill, name
 // none: the route right above stands in for it.
 func TestLeadsOfADocumentWithoutFunctions(t *testing.T) {
+	t.Parallel()
 	doc := func(sink string) *Surface {
 		t.Helper()
 		s, err := ParseSurfaceJSON([]byte(`{"schema":"` + SchemaVersion + `","repo_name":"r","languages":["python"],"routes":[
@@ -807,6 +825,7 @@ func TestLeadsOfADocumentWithoutFunctions(t *testing.T) {
 }
 
 func TestSurfacePaths(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		files map[string]string
 		want  []string
@@ -835,6 +854,7 @@ func TestSurfacePaths(t *testing.T) {
 }
 
 func TestLeadOrder(t *testing.T) {
+	t.Parallel()
 	want := []Lead{
 		{Kind: SinkRCE, Param: "x", Path: "/z"},
 		{Kind: SinkSQLi, Param: "x", Path: "/a"},
@@ -855,6 +875,7 @@ func TestLeadOrder(t *testing.T) {
 // The function and the parameter travel with a surface but are no part of its hash:
 // a source ingested before they existed is still the same source.
 func TestSinkFunctionAndParam(t *testing.T) {
+	t.Parallel()
 	s := extractFiles(t, map[string]string{"app.py": "@app.get('/a')\ndef a():\n    os.system(request.args['x'])\n"})
 	raw, err := json.Marshal(s)
 	if err != nil {

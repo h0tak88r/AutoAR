@@ -9,6 +9,7 @@ import (
 // using an operator-customized prompt). A future-time wait must be scheduled
 // as a delayed intent rather than by burning a worker run budget in sleep.
 func TestPlannerContractScheduledWaitGuidance(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{
 		"add_intent(not_before=<RFC3339 timestamp with timezone>)",
 		"reuse an existing matching future intent",
@@ -23,6 +24,7 @@ func TestPlannerContractScheduledWaitGuidance(t *testing.T) {
 }
 
 func TestAddIntentToolScheduledWaitGuidance(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{
 		"Future-scheduled work",
 		"set not_before instead of creating a worker intent that sleeps or polls",

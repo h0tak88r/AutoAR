@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 )
 
 func TestSelectMCPByName(t *testing.T) {
+	t.Parallel()
 	emptyEnv := json.RawMessage(`{"X-API-Key":""}`)
 	keyEnv := json.RawMessage(`{"X-API-Key":"ssk_test_token"}`)
 
@@ -63,6 +65,7 @@ func TestSelectMCPByName(t *testing.T) {
 }
 
 func TestMCPGateKeyAndScopeSentrySkillAlignment(t *testing.T) {
+	t.Parallel()
 	if mcpGateKey("ScopeSentry") != mcpGateKey("scopesentry") {
 		t.Fatalf("expected case-insensitive mcpGateKey match, got %q vs %q", mcpGateKey("ScopeSentry"), mcpGateKey("scopesentry"))
 	}
@@ -83,10 +86,15 @@ func TestMCPGateKeyAndScopeSentrySkillAlignment(t *testing.T) {
 	}
 }
 
-// runScopeSentryProjectSync syncs one project with the given targets from a fake
-// ScopeSentry server and returns the reported warnings and errors, and the
-// scope rules the company has afterwards, separated by commas.
-func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, errs []string, stored string) {
+type ssSyncResult struct {
+	Synced   map[string]int `json:"synced"`
+	Warnings []string       `json:"warnings"`
+	Errors   []string       `json:"errors"`
+}
+
+// runScopeSentrySync runs one sync request against a fake ScopeSentry server.
+// answer returns the text of a tool call; an error fails that call.
+func runScopeSentrySync(t *testing.T, request string, answer func(tool string, page int) (string, error)) (*Manager, ssSyncResult) {
 	t.Helper()
 	skipWithoutDSN(t)
 	t.Setenv(mcphttp.AllowLocalTargetsEnv, "1")
@@ -96,13 +104,15 @@ func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, 
 	}
 	t.Cleanup(func() { m.Close() })
 
-	project, _ := json.Marshal(map[string]string{"name": company, "target": target})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     int    `json:"id"`
 			Method string `json:"method"`
 			Params struct {
-				Name string `json:"name"`
+				Name      string `json:"name"`
+				Arguments struct {
+					PageIndex int `json:"pageIndex"`
+				} `json:"arguments"`
 			} `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -111,11 +121,11 @@ func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, 
 		case "initialize":
 			result = map[string]any{"protocolVersion": "2025-11-25"}
 		case "tools/call":
-			text := `{"list":[]}`
-			if req.Params.Name == "get_project" {
-				text = string(project)
+			text, err := answer(req.Params.Name, req.Params.Arguments.PageIndex)
+			if err != nil {
+				text = err.Error()
 			}
-			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}
+			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": err != nil}
 		default:
 			return
 		}
@@ -144,22 +154,36 @@ func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, 
 		} else {
 			_, _ = m.pg.SaveMCP(&before)
 		}
-		_, _ = m.pg.Exec(`DELETE FROM companies WHERE name=$1`, company)
 	})
 
 	rec := httptest.NewRecorder()
 	s.syncSSRun(rec, httptest.NewRequest(http.MethodPost, "/api/sync/scopesentry/sync",
-		strings.NewReader(`{"dimension":"project","targets":["p1"],"asset_types":["subdomain"],"create_company":true}`)))
+		strings.NewReader(request)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
-	var out struct {
-		Warnings []string `json:"warnings"`
-		Errors   []string `json:"errors"`
-	}
+	var out ssSyncResult
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
+	return m, out
+}
+
+// runScopeSentryProjectSync syncs one project with the given targets from a fake
+// ScopeSentry server and returns the reported warnings and errors, and the
+// scope rules the company has afterwards, separated by commas.
+func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, errs []string, stored string) {
+	t.Helper()
+	project, _ := json.Marshal(map[string]string{"name": company, "target": target})
+	m, out := runScopeSentrySync(t,
+		`{"dimension":"project","targets":["p1"],"asset_types":["subdomain"],"create_company":true}`,
+		func(tool string, _ int) (string, error) {
+			if tool == "get_project" {
+				return string(project), nil
+			}
+			return `{"list":[]}`, nil
+		})
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM companies WHERE name=$1`, company) })
 	if err := m.pg.QueryRow(`SELECT COALESCE(string_agg(COALESCE(s.domain, s.net::text, s.value), ',' ORDER BY s.id), '')
 FROM company_scope s JOIN companies c ON c.id=s.company_id
 WHERE c.name=$1`, company).Scan(&stored); err != nil {
@@ -203,5 +227,35 @@ func TestSyncSSRunReportsFailedProjectScope(t *testing.T) {
 	}
 	if len(warnings) != 0 || stored != "" {
 		t.Errorf("warnings %v and stored scope %q, want none", warnings, stored)
+	}
+}
+
+// A page that fails late, for example because the ten minutes of the request are
+// over, must not cost the pages that did arrive: they are stored, and the error
+// says that the rest is missing.
+func TestSyncSSRunKeepsPagesBeforeAFailedOne(t *testing.T) {
+	const suffix = ".partial-pages.example"
+	m, out := runScopeSentrySync(t,
+		`{"dimension":"task","targets":["nightly"],"asset_types":["subdomain"],"page_size":2}`,
+		func(_ string, page int) (string, error) {
+			if page > 2 {
+				return "", errors.New("backend timeout")
+			}
+			return fmt.Sprintf(`{"list":[{"host":"p%d-a%s","type":"A"},{"host":"p%d-b%s","type":"A"}]}`, page, suffix, page, suffix), nil
+		})
+	t.Cleanup(func() {
+		// The first subdomain also creates the asset of its root domain.
+		_, _ = m.pg.Exec(`DELETE FROM assets WHERE domain LIKE '%' || $1 OR domain = ltrim($1, '.')`, suffix)
+	})
+
+	var stored int
+	if err := m.pg.QueryRow(`SELECT count(*) FROM assets WHERE type='subdomain' AND domain LIKE '%' || $1`, suffix).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 4 || out.Synced["subdomain"] != 4 {
+		t.Errorf("stored %d subdomains and reported %v, want the 4 from the first two pages", stored, out.Synced)
+	}
+	if len(out.Errors) != 1 || !strings.Contains(out.Errors[0], "backend timeout") || !strings.Contains(out.Errors[0], "after 4 entries") {
+		t.Errorf("errors %q, want one with the cause and the number of entries fetched before it", out.Errors)
 	}
 }

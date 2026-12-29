@@ -190,6 +190,9 @@ func DecorateTool(t actool.CoreTool, desc string, schema map[string]any) actool.
 	if t.Name() == "report_planning_wait" && desc == legacyReportPlanningWaitDescription {
 		desc = t.Description()
 	}
+	if t.Name() == "cve_lookup" && desc == legacyCVELookupDescription {
+		desc = t.Description()
+	}
 	return &overriddenTool{CoreTool: t, desc: desc, schema: schema}
 }
 

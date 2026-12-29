@@ -19,6 +19,7 @@ func (f schemaExecFunc) ExecContext(ctx context.Context, query string, args ...a
 }
 
 func TestApplySchemaRetriesOnlyDeadlocks(t *testing.T) {
+	t.Parallel()
 	deadlockAttempts := 0
 	delays := []time.Duration{}
 	err := applySchemaWithRetry(t.Context(), schemaExecFunc(func(context.Context, string, ...any) (sql.Result, error) {
@@ -54,6 +55,7 @@ func TestApplySchemaRetriesOnlyDeadlocks(t *testing.T) {
 }
 
 func TestCreateDatabaseSQLQuotesName(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		want string
@@ -134,6 +136,7 @@ WHERE a.key = 'planner'`).Scan(&plannerVars); err != nil {
 }
 
 func TestRmBuiltinRulesLongOperandBeforeFlags(t *testing.T) {
+	t.Parallel()
 	longOp := "./" + strings.Repeat("a", 120)
 	reRF := regexp.MustCompile(recursiveForceDeletePattern)
 	reCrit := regexp.MustCompile(deleteCriticalDirsPattern)
@@ -218,6 +221,7 @@ func TestRmBuiltinRulesLongOperandBeforeFlags(t *testing.T) {
 }
 
 func TestRecursiveDeleteEquivalentsRule(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(recursiveDeleteEquivalentsPattern)
 
 	hit := []string{

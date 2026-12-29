@@ -9,7 +9,7 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
@@ -95,6 +95,9 @@ services:
       ARTEX_LLM_REQUEST_TIMEOUT: ${ARTEX_LLM_REQUEST_TIMEOUT:-}
       ARTEX_LLM_RESPONSE_HEADER_TIMEOUT: ${ARTEX_LLM_RESPONSE_HEADER_TIMEOUT:-}
       ARTEX_LLM_STREAM_IDLE_TIMEOUT: ${ARTEX_LLM_STREAM_IDLE_TIMEOUT:-}
+      # Bounded full-detail worker trace search probe (empty = code default 2048;
+      # 0 disables the probe path and keeps the original query).
+      ARTEX_TRACE_SEARCH_PROBE_LIMIT: ${ARTEX_TRACE_SEARCH_PROBE_LIMIT:-}
       # Exact host:port list the model-list fetch may reach on private addresses (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
       ARTEX_NOTIFY_PRIVATE_ENDPOINTS: ${ARTEX_NOTIFY_PRIVATE_ENDPOINTS:-}
@@ -201,6 +204,7 @@ services:
       # Agent execution runs in disposable per-task worker containers. The
       # runner is part of this compose file; its token must be set in .env.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
+      ARTEX_HEAVY_TASK_CONCURRENCY: ${ARTEX_HEAVY_TASK_CONCURRENCY:-}
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
       ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
       ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}
@@ -287,6 +291,8 @@ services:
       # or runtime cannot enforce it; "required" fails such an exec closed;
       # "off" skips the policy. See docs/SANDBOX.md.
       ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}
+      # Read-only Docker memory observation for /v1/health (default off).
+      ARTEX_DOCKER_MEMORY_OBSERVE: ${ARTEX_DOCKER_MEMORY_OBSERVE:-false}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
       ARTEX_TASK_EXTRA_HOSTS: ${ARTEX_TASK_EXTRA_HOSTS:-}
@@ -295,6 +301,9 @@ services:
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}
+      # Opt-in heavy worker memory profile (MiB > standard); unset disables heavy.
+      ARTEX_WORKER_HEAVY_MEMORY_MIB: ${ARTEX_WORKER_HEAVY_MEMORY_MIB:-}
+      ARTEX_MCP_MEMORY_BUDGET_MIB: ${ARTEX_MCP_MEMORY_BUDGET_MIB:-}
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}
       # Recording proxy on capture-net. While traffic capture is on, each task's

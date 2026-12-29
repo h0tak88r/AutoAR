@@ -192,6 +192,7 @@ func TestRecordFactEmptyObservationScopeOmitted(t *testing.T) {
 }
 
 func TestRepairRecordFactSchemaPreservesObservationScope(t *testing.T) {
+	t.Parallel()
 	repaired := RepairRecordFactSchema(map[string]any{})
 	props := repaired["properties"].(map[string]any)["facts"].(map[string]any)["items"].(map[string]any)["properties"].(map[string]any)
 	scope, ok := props["observation_scope"].(map[string]any)
@@ -203,6 +204,7 @@ func TestRepairRecordFactSchemaPreservesObservationScope(t *testing.T) {
 // Pure unit test (runs with or without ARTEX_PG_DSN) verifying handler-level
 // case-sensitive key rejection, normalization, and unscoped-negative warnings.
 func TestObservationScopeDecodeNormalizeAndWarningNoDB(t *testing.T) {
+	t.Parallel()
 	if _, _, err := decodeRecordFactInput(json.RawMessage(`{"facts":[{"summary":"x","observation_scope":{"Actor":"anon"}}]}`)); err == nil {
 		t.Fatal("decodeRecordFactInput accepted case-mismatched observation_scope.Actor")
 	}

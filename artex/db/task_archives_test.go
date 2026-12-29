@@ -38,6 +38,7 @@ func (r *archiveJSONTestRows) Scan(dest ...any) error {
 func (r *archiveJSONTestRows) Err() error { return nil }
 
 func TestQueryArchiveRowsStreamsJSON(t *testing.T) {
+	t.Parallel()
 	payload := strings.Repeat("large request/response payload ", 64*1024)
 	values := make([][]byte, 2)
 	var err error
@@ -72,6 +73,7 @@ func TestQueryArchiveRowsStreamsJSON(t *testing.T) {
 }
 
 func TestWriteArchiveRowsProducesJSONSequence(t *testing.T) {
+	t.Parallel()
 	values := [][]byte{
 		json.RawMessage(`{"id":1,"body":"first"}`),
 		json.RawMessage(`{"id":2,"body":"second\\nline"}`),
@@ -99,6 +101,7 @@ func TestWriteArchiveRowsProducesJSONSequence(t *testing.T) {
 }
 
 func TestTaskArchiveFormatCompatibility(t *testing.T) {
+	t.Parallel()
 	for _, version := range []int{TaskArchiveLegacyFormatVersion, TaskArchiveFormatVersion} {
 		if !IsTaskArchiveFormatSupported(version) {
 			t.Fatalf("archive format %d should be supported", version)
@@ -151,6 +154,39 @@ func TestPathScopeLegacyArchive(t *testing.T) {
 	}
 }
 
+func TestTaskArchiveLegacyWorkerMemoryProfile(t *testing.T) {
+	d := openTargetDB(t)
+	task := targetTask(t, d, TaskCreateOptions{})
+	id, snapshot, records := archiveTargetTask(t, d, task.ID)
+	// Pre-profile archives have no worker_memory_profile on the task row.
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(snapshot.Tables["tasks"], &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("archived tasks: %v", err)
+	}
+	delete(rows[0], "worker_memory_profile")
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Tables["tasks"] = raw
+	if _, err := d.Exec(`UPDATE tasks SET worker_memory_profile='heavy' WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.QueueTaskArchiveRestore(id); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || job == nil || job.ID != id {
+		t.Fatalf("restore claim = %+v, %v", job, err)
+	}
+	if _, err := d.RestoreTaskArchiveWithLLMRecords(id, snapshot, 0, records); err != nil {
+		t.Fatal(err)
+	}
+	live, err := d.GetTask(task.ID)
+	if err != nil || live == nil || live.WorkerMemoryProfile != "standard" {
+		t.Fatalf("legacy archive should restore as standard: %+v, %v", live, err)
+	}
+}
+
 func TestTaskArchiveDatabaseRoundTrip(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -164,7 +200,7 @@ func TestTaskArchiveDatabaseRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	branches := 2
-	task, err := d.CreateTaskWithOptions("archive database roundtrip", "restore exact graph", TaskCreateOptions{Name: "cold task", Launch: TaskLaunchOptions{BootstrapGraceSeconds: 120, HypothesisBranches: &branches}})
+	task, err := d.CreateTaskWithOptions("archive database roundtrip", "restore exact graph", TaskCreateOptions{Name: "cold task", WorkerMemoryProfile: "heavy", Launch: TaskLaunchOptions{BootstrapGraceSeconds: 120, HypothesisBranches: &branches}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,6 +438,10 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	}
 	snapshot.DataCounts["task_dreamer_activity"] = 1
 	snapshot.Tables["task_dreamer_activity"] = activityRows
+	// Restore from the manifest even if the retained stub lost its profile.
+	if _, err := d.Exec(`UPDATE tasks SET worker_memory_profile='standard' WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
 	warnings, err := d.RestoreTaskArchiveWithLLMRecords(
 		archive.ID, snapshot, int64((10 * time.Minute).Seconds()), bytes.NewReader(llmRecords.Bytes()),
 	)
@@ -421,7 +461,7 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if err != nil || live == nil {
 		t.Fatalf("restored task = %+v, %v", live, err)
 	}
-	if live.Name != "cold task" || !live.Paused {
+	if live.Name != "cold task" || !live.Paused || live.WorkerMemoryProfile != "heavy" {
 		t.Fatalf("restored task metadata mismatch: %+v", live)
 	}
 	var restored int
@@ -652,6 +692,7 @@ func assertArchiveGlobalStats(t *testing.T, d *DB, profileName, skillName, toolN
 // An archive written before report_state existed restores with the column's
 // default instead of failing on the NOT NULL constraint.
 func TestFillArchiveDefaults(t *testing.T) {
+	t.Parallel()
 	raw := json.RawMessage(`[{"id":1,"summary":"old"},{"id":2,"report_state":null},{"id":3,"report_state":"submitted"}]`)
 	out, err := fillArchiveDefaults("findings", raw)
 	if err != nil {

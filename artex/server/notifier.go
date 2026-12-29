@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -67,7 +68,7 @@ const (
 	// with a lease (notifyLease = 3 minutes); if one tick serially delivers so many
 	// rows that the worst-case duration exceeds the lease, the lease on the later
 	// rows expires before they are even sent. Within a single process this is
-	// harmless (Run is a single serial goroutine, ticks never re-enter), but with
+	// harmless (a channel never has two rounds at once, see startChannel), but with
 	// **two processes on the same database**, the peer will reclaim rows whose
 	// leases expired and resend them, double-increment attempts, and mark them
 	// failed while the original process is still delivering.
@@ -104,10 +105,15 @@ type Notifier struct {
 	s  *Server
 	pg *db.DB
 
-	// mu guards buckets. The number of channels is small and contention is low,
-	// so a single mutex is enough; a finer-grained structure is not worth it.
+	// mu guards buckets and running. The number of channels is small and
+	// contention is low, so a single mutex is enough; a finer-grained structure
+	// is not worth it.
 	mu      sync.Mutex
 	buckets map[int64]*notifyBucket
+	// running holds the channels whose delivery round has not finished yet.
+	running map[int64]bool
+	// rounds counts those rounds, so Run can wait for them when it stops.
+	rounds sync.WaitGroup
 }
 
 // notifyBucket is the token bucket for a single channel.
@@ -123,7 +129,7 @@ type notifyBucket struct {
 }
 
 func newNotifier(s *Server) *Notifier {
-	return &Notifier{s: s, pg: s.m.pg, buckets: map[int64]*notifyBucket{}}
+	return &Notifier{s: s, pg: s.m.pg, buckets: map[int64]*notifyBucket{}, running: map[int64]bool{}}
 }
 
 // Run loops until ctx ends. Started once by server.New.
@@ -131,6 +137,7 @@ func (n *Notifier) Run(ctx context.Context) {
 	if n.pg == nil {
 		return
 	}
+	defer n.rounds.Wait()
 	t := time.NewTicker(notifyTick)
 	defer t.Stop()
 	for {
@@ -143,7 +150,8 @@ func (n *Notifier) Run(ctx context.Context) {
 	}
 }
 
-// step runs one round: first fan out new events, then deliver due tasks.
+// step runs one round: first fan out new events, then start delivery of the due
+// tasks of every channel. It does not wait for those deliveries.
 //
 // Failure of any step only logs and never interrupts the loop — a failure in the
 // notification system must never escalate into a process-level problem. Every
@@ -161,13 +169,41 @@ func (n *Notifier) step(ctx context.Context) {
 		log.Printf("[notify] failed to read channels: %v", err)
 		return
 	}
-	baseURL := n.publicBaseURL()
+	n.startChannels(ctx, channels, n.publicBaseURL())
+}
+
+// startChannels starts a delivery round for each enabled channel.
+func (n *Notifier) startChannels(ctx context.Context, channels []*db.NotificationChannel, baseURL string) {
 	for _, ch := range channels {
-		if !ch.IsEnabled() {
-			continue
+		if ch.IsEnabled() {
+			n.startChannel(ctx, ch, baseURL)
 		}
-		n.stepChannel(ctx, ch, baseURL, time.Now())
 	}
+}
+
+// startChannel runs one delivery round for a channel in its own goroutine, so an
+// unreachable destination delays only its own messages: a round can take
+// notifyMaxSendsPerChannelPerTick send timeouts, minutes in which no other
+// channel would get anything.
+//
+// A channel whose previous round is still running is skipped. That keeps its
+// messages in order and one round within its lease; the rows stay pending and the
+// first tick after that round picks them up.
+func (n *Notifier) startChannel(ctx context.Context, ch *db.NotificationChannel, baseURL string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.running[ch.ID] {
+		return
+	}
+	n.running[ch.ID] = true
+	n.rounds.Go(func() {
+		defer func() {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			delete(n.running, ch.ID)
+		}()
+		n.stepChannel(ctx, ch, baseURL, time.Now())
+	})
 }
 
 // stepChannel runs one delivery round for a single channel at time now.
@@ -335,14 +371,23 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 // along with the rest. Otherwise the truncated vulnerabilities would be neither
 // in the message nor in the failure list — they would disappear entirely.
 func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[string]any, msg notify.Message, deliveries []*db.NotificationDelivery) {
-	// Cap the duration of a single delivery so one stuck channel cannot hold up
-	// all remaining channels in this round.
+	// Cap the duration of a single delivery so a stuck destination cannot hold up
+	// the channel's remaining deliveries for long.
 	sendCtx, cancel := context.WithTimeout(ctx, notifySendTimeout)
 	defer cancel()
 	// Scrub before the channel renders and truncates: a message that leaves the
 	// deployment must not carry a credential captured from the target.
 	msg = notify.Sanitize(msg)
 	delivered, err := channel.Send(sendCtx, cfg, msg)
+	// A partial delivery is a sent message; the refused recipients go into the
+	// delivery history as a note.
+	note := ""
+	var partial *notify.PartialError
+	if errors.As(err, &partial) && delivered > 0 {
+		note = partial.Error()
+		log.Printf("[notify] partial delivery channel=%d kind=%s: %v", deliveries[0].ChannelID, channel.Kind(), partial)
+		err = nil
+	}
 	if err == nil && delivered > 0 {
 		if delivered > len(deliveries) {
 			// The channel cannot possibly report more delivered entries than there
@@ -354,7 +399,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 			delivered = len(deliveries)
 		}
 		ids := deliveryIDs(deliveries)
-		if err := n.pg.CompleteDeliveries(ctx, ids, deliveries[0].NextAttemptAt, delivered); err != nil {
+		if err := n.pg.CompleteDeliveries(ctx, ids, deliveries[0].NextAttemptAt, delivered, note); err != nil {
 			log.Printf("[notify] failed to record delivery result channel=%s ids=%v: %v", channel.Kind(), ids, err)
 		}
 		return
@@ -377,6 +422,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// opposite of the intent of "don't let old rows sink new rows".
 	leaseUntil := deliveries[0].NextAttemptAt
 	permanent := notify.IsPermanent(err)
+	retryAfter := notify.RetryAfter(err)
 	var failIDs, exhaustedIDs []int64
 	byDelay := map[time.Duration][]int64{}
 	for _, dl := range deliveries {
@@ -386,7 +432,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 		case dl.Attempts >= db.MaxNotifyAttempts:
 			exhaustedIDs = append(exhaustedIDs, dl.ID)
 		default:
-			delay := notifyBackoff[min(dl.Attempts, len(notifyBackoff)-1)]
+			delay := max(retryAfter, notifyBackoff[min(dl.Attempts, len(notifyBackoff)-1)])
 			byDelay[delay] = append(byDelay[delay], dl.ID)
 		}
 	}

@@ -15,6 +15,7 @@ import (
 )
 
 func TestLLMModelsRejectsCrossOriginKeyRedirect(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -49,6 +50,7 @@ func TestWebSearchProbeEnvironment(t *testing.T) {
 		}
 		return
 	}
+	t.Parallel()
 	var hits atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)

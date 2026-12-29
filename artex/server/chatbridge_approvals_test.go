@@ -169,6 +169,7 @@ func TestChatBridgeApprovals(t *testing.T) {
 }
 
 func TestParseApprovalData(t *testing.T) {
+	t.Parallel()
 	nonce, err := newApprovalNonce()
 	if err != nil {
 		t.Fatal(err)
@@ -187,6 +188,7 @@ func TestParseApprovalData(t *testing.T) {
 }
 
 func TestApprovalReasonExcerptFiltersTargetPromptLines(t *testing.T) {
+	t.Parallel()
 	push := db.ChatBridgePush{
 		TaskID:    "task-42",
 		ToolName:  "Bash",
@@ -324,6 +326,7 @@ func TestChatBridgeApprovalRechecksAccess(t *testing.T) {
 }
 
 func TestApprovalMessageMasksJSONToolInputSecrets(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	cases := []struct {
 		name    string
@@ -386,6 +389,7 @@ func TestApprovalMessageMasksJSONToolInputSecrets(t *testing.T) {
 }
 
 func TestApprovalMessageConcealedExcerptOmitsAllow(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	vectors := []struct {
 		name  string
@@ -429,6 +433,7 @@ func TestApprovalMessageConcealedExcerptOmitsAllow(t *testing.T) {
 }
 
 func TestApprovalMessageShareTextOffSafety(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 
 	// (a) Target rebinding request with share_text=false must always display the
@@ -668,6 +673,7 @@ func TestChatBridgeApprovalShareTextOffSafety(t *testing.T) {
 }
 
 func TestApprovalMessageOversizedWithholdsAllow(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 
 	// Build a resolved IP list large enough to exceed Telegram's 4,000 UTF-16
@@ -758,6 +764,7 @@ func TestApprovalMessageOversizedWithholdsAllow(t *testing.T) {
 }
 
 func TestApprovalMessageBoundaryWhitespaceWithholdsAllow(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	cases := []struct {
 		name  string

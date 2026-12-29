@@ -191,6 +191,25 @@ test("a GFM checkbox keeps the list styles for numbered steps and ordinary bulle
   assert.match(unordered, /<ul [^>]*class="[^"]*list-disc[^"]*"/);
   assert.match(unordered, /<ul [^>]*class="[^"]*contains-task-list[^"]*"/);
   assert.match(unordered, /\.task-list-item\]:list-none/);
-  assert.match(unordered, /<li class="task-list-item"><input type="checkbox"/);
+  assert.match(unordered, /<li class="task-list-item"><label><input type="checkbox"/);
   assert.match(unordered, /<li>Review<\/li>/);
+});
+
+test("GFM checkbox labels include formatting but not nested tasks or following paragraphs", () => {
+  const tight = render("- [ ] Pack **lunch**\n  - [x] Bring water\n- Plain");
+  assert.match(tight, /<label><input type="checkbox" disabled=""\/> Pack <strong [^>]+>lunch<\/strong>\s*<\/label>/);
+  assert.match(tight, /<label><input type="checkbox" disabled="" checked=""\/> Bring water<\/label>/);
+  assert.match(tight, /<li>Plain<\/li>/);
+
+  const loose = render("1. [x] First\n\n   Details.\n\n2. [ ] Second");
+  assert.match(loose, /<p [^>]+><label><input [^>]+> First<\/label><\/p>/);
+  assert.match(loose, /<p [^>]+>Details\.<\/p>/);
+  assert.match(loose, /<label><input [^>]+> Second<\/label>/);
+});
+
+test("a following HTML block stays outside the task label, while inline breaks stay inside", () => {
+  const block = render("- [ ] Parent\n  <div>Details</div>");
+  assert.match(block, / Parent<\/label>\s*&lt;div&gt;Details&lt;\/div&gt;/);
+  const inline = render("- [ ] **First**\n  *second*  \n  third");
+  assert.match(inline, /First<\/strong>\s*<em>second<\/em><br\/>\s*third<\/label>/);
 });

@@ -12,6 +12,7 @@ import (
 )
 
 func TestOOBProbeToolDisabledByDefault(t *testing.T) {
+	t.Parallel()
 	s := &Server{m: &Manager{}}
 	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: 77, IntentID: 5})
 	in, _ := json.Marshal(map[string]any{"label": "ssrf"})
@@ -25,6 +26,7 @@ func TestOOBProbeToolDisabledByDefault(t *testing.T) {
 }
 
 func TestOOBProbeToolAllocatesTaskAndIntentScopedCallback(t *testing.T) {
+	t.Parallel()
 	store, err := oob.NewStore("https://oob.example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -57,5 +59,27 @@ func TestOOBProbeToolAllocatesTaskAndIntentScopedCallback(t *testing.T) {
 	}
 	if got := store.Interactions("78"); len(got) != 0 {
 		t.Fatalf("task 78 observed task 77 probe: %+v", got)
+	}
+}
+
+// Deleting or archiving a task must give its probe slots back.
+func TestForgetTaskReleasesOOBProbes(t *testing.T) {
+	store, err := oob.NewStore("https://oob.example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{tasks: map[string]*Task{}, oob: &oobLink{store: store}}
+	gone, err := store.Allocate("77", 5, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := store.Allocate("78", 5, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.forgetTask("77", 77)
+	if store.ValidToken(gone.Token) || !store.ValidToken(kept.Token) {
+		t.Fatalf("after deleting task 77: its token valid = %v, the token of task 78 valid = %v",
+			store.ValidToken(gone.Token), store.ValidToken(kept.Token))
 	}
 }

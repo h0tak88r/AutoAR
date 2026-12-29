@@ -36,6 +36,7 @@ func sharedFixture(t *testing.T) (base string, as func(dir string) *confinedFixt
 // What one worker leaves in the shared directory, the next one of the task reads,
 // finds and changes with every file tool, by both forms of the path.
 func TestSharedDirAcrossIntents(t *testing.T) {
+	t.Parallel()
 	base, as := sharedFixture(t)
 	shared := filepath.Join(base, "tasks", "7", "shared")
 	first, second := as("7/i1"), as("7/i2")
@@ -66,6 +67,7 @@ func TestSharedDirAcrossIntents(t *testing.T) {
 // The shared directory opens nothing else: no other run, task or file, not through
 // a link either, and only workers get it.
 func TestSharedDirStaysConfined(t *testing.T) {
+	t.Parallel()
 	base, as := sharedFixture(t)
 	own := filepath.Join(base, "tasks", "7", "shared", "own.txt")
 	for _, dir := range []string{"7", "8"} {

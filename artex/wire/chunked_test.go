@@ -15,6 +15,7 @@ import (
 // chunk and trailer sections ends in CRLF. Each row below states what we
 // decide and, where it differs, what a strict peer does with the same bytes.
 func TestParseChunkSizeIsStrict(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		line string
@@ -45,6 +46,7 @@ func TestParseChunkSizeIsStrict(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := parseChunkSize(tc.line)
 			if tc.err != nil {
 				if !errors.Is(err, tc.err) {
@@ -65,6 +67,7 @@ func TestParseChunkSizeIsStrict(t *testing.T) {
 // A body a strict peer rejects must not read as complete here: completing it
 // would frame the next response from bytes the peer never sent as a body.
 func TestChunkedFramingRejectsWhatAStrictPeerRejects(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		body   string
@@ -139,6 +142,7 @@ func TestChunkedFramingRejectsWhatAStrictPeerRejects(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			end, state, err := scanChunked([]byte(tc.body), 0)
 			if state != tc.state {
 				t.Fatalf("state = %v, want %v (err %v)", state, tc.state, err)
@@ -166,6 +170,7 @@ func TestChunkedFramingRejectsWhatAStrictPeerRejects(t *testing.T) {
 // The shape view dechunks to fingerprint a body and deliberately tolerates the
 // framing differences the reader reports, so it keeps its own parser.
 func TestChunkSizeLenientIsOnlyForTheShapeView(t *testing.T) {
+	t.Parallel()
 	for _, line := range []string{" 10", "10 ", "\t10"} {
 		n, err := parseChunkSizeLenient(line)
 		if err != nil || n != 16 {
@@ -231,6 +236,7 @@ func TestRawReaderKeepsALenientBodyAndNamesTheAnomaly(t *testing.T) {
 // A body nothing can delimit keeps the strict verdict and stays truncated, so
 // the caller is not told a body it never received is complete.
 func TestRawReaderReportsAnUndelimitableBodyAsTruncated(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -269,6 +275,7 @@ func TestRawReaderReportsAnUndelimitableBodyAsTruncated(t *testing.T) {
 // The pipeline case: a lenient first response must not end the sequence, or
 // every follower looks missing.
 func TestRawSequenceKeepsReadingPastALenientBody(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -310,6 +317,7 @@ func TestRawSequenceKeepsReadingPastALenientBody(t *testing.T) {
 // The desync probe reads its responses through the same reader: a lenient
 // carrier must not look like a missing follower.
 func TestDesyncResponsesContinuePastALenientBody(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -387,6 +395,7 @@ func TestRawReaderCompletesStrictChunkedBodyOnKeepAlive(t *testing.T) {
 // and a quoted value has to close. Peers that "just look for the next CRLF"
 // accept every row below; the ones that parse the extension reject them.
 func TestChunkExtensionShapes(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		line string
@@ -422,6 +431,7 @@ func TestChunkExtensionShapes(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			got, err := parseChunkSize(tc.line)
 			if tc.ok {
 				if err != nil {
@@ -445,6 +455,7 @@ func TestChunkExtensionShapes(t *testing.T) {
 // A body whose chunks carry extensions is still a complete body: the extension
 // is ignored by every peer, but it has to parse first.
 func TestChunkedBodyWithExtensionsIsComplete(t *testing.T) {
+	t.Parallel()
 	body := []byte("5;name=value\r\nhello\r\n0;last=1\r\nX-Trailer: v\r\n\r\n")
 	end, state, err := scanChunked(body, 0)
 	if err != nil || state != chunkComplete {
@@ -461,6 +472,7 @@ func TestChunkedBodyWithExtensionsIsComplete(t *testing.T) {
 // A prefix that no appended byte can repair is malformed now, not incomplete.
 // The reader used to spend its whole deadline on the first byte of a bad line.
 func TestScanChunkedClassifiesPrefixesImmediately(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		body  string
@@ -514,6 +526,7 @@ func TestScanChunkedClassifiesPrefixesImmediately(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, state, err := scanChunked([]byte(tc.body), 0)
 			if state != tc.state {
 				t.Fatalf("scanChunked(%q) state = %v, want %v (err %v)", tc.body, state, tc.state, err)
@@ -531,6 +544,7 @@ func TestScanChunkedClassifiesPrefixesImmediately(t *testing.T) {
 // A head that does not parse is still the error to report: the body's framing
 // is moot when there is no response to attach it to.
 func TestRawReaderReportsAnUnparseableHeadEvenWithBadChunkFraming(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -567,6 +581,7 @@ func TestRawReaderReportsAnUnparseableHeadEvenWithBadChunkFraming(t *testing.T) 
 // A sequence result carries the framing diagnostic on the result itself: the
 // caller sees Truncated, and it has to see why.
 func TestRawSequenceCarriesTheFramingAnomaly(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -609,6 +624,7 @@ func TestRawSequenceCarriesTheFramingAnomaly(t *testing.T) {
 // it over every extension string a chunk line can carry in five bytes or fewer,
 // so the two readings cannot drift apart again.
 func TestChunkExtPrefixAgreesWithTheCompleteValidator(t *testing.T) {
+	t.Parallel()
 	alpha := []byte{'a', '=', ';', ' ', '\t', '"'}
 	checked := 0
 	var walk func(pre []byte, depth int)

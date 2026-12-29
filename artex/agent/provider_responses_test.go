@@ -12,6 +12,7 @@ import (
 )
 
 func TestOpenAIResponsesExtraBodyOnWire(t *testing.T) {
+	t.Parallel()
 	wire := make(chan []byte, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/responses" {
@@ -66,6 +67,7 @@ func TestOpenAIResponsesExtraBodyOnWire(t *testing.T) {
 }
 
 func TestOpenAIResponsesExtraBodyRejectsCoreFields(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{`{"model":"other"}`, `{"input":"other"}`, `{"store":true}`, `{"prompt_cache_key":"other"}`, `[]`} {
 		if _, err := ParseExtraBody(raw); err == nil {
 			t.Errorf("ParseExtraBody(%q) accepted a replacement or non-object", raw)
@@ -83,6 +85,7 @@ func TestOpenAIResponsesExtraBodyRejectsCoreFields(t *testing.T) {
 // back to the API base, and Provider() round-trips the short name. NewProvider
 // must build a working provider for it.
 func TestConfigFromOpenAIResponses(t *testing.T) {
+	t.Parallel()
 	c := ConfigFrom("openai-responses", "gpt-5", "https://gw.example/v1/responses", "sk-x", "")
 	if c.Format != llm.FormatOpenAIResponses {
 		t.Fatalf("format=%v, want FormatOpenAIResponses", c.Format)

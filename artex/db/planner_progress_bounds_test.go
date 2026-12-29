@@ -62,6 +62,7 @@ func planningAllowedLater(t *testing.T, s *ExplorationStore) bool {
 
 // The retry schedule itself; no PostgreSQL needed.
 func TestPlanningRetryDelaySchedule(t *testing.T) {
+	t.Parallel()
 	for failures, want := range map[int]time.Duration{1: 30 * time.Second, 2: 5 * time.Minute, 3: 30 * time.Minute} {
 		if got, ok := PlanningRetryDelay(failures); !ok || got != want {
 			t.Errorf("failures=%d: delay=%v ok=%v, want %v", failures, got, ok, want)
@@ -76,6 +77,7 @@ func TestPlanningRetryDelaySchedule(t *testing.T) {
 
 // The static-wait backoff schedule itself; no PostgreSQL needed.
 func TestPlanningWaitDelaySchedule(t *testing.T) {
+	t.Parallel()
 	for count, want := range map[int]time.Duration{1: 10 * time.Minute, 2: 30 * time.Minute, 3: 60 * time.Minute} {
 		if got, ok := PlanningWaitDelay(count); !ok || got != want {
 			t.Errorf("count=%d: delay=%v ok=%v, want %v", count, got, ok, want)
@@ -605,6 +607,7 @@ VALUES ($1,'fact','confirmed','{"outcome":"blocked","evidence":"fixture","revi\u
 }
 
 func TestPlanningWaitArchiveScheduleKeys(t *testing.T) {
+	t.Parallel()
 	const duplicate = `{"not_before":"2100-01-01T00:00:00.1Z","Not_Before":"2100-01-01T01:00:00.100+01:00","not_before_unix":1}`
 	const conflict = `{"not_before":"2100-01-01T00:00:00.1Z","Not_Before":"2100-01-01T00:00:00.2Z","not_before_unix":4102444801}`
 	for _, raw := range []string{duplicate, conflict, `{"Not_Before":"bad"}`, `{"not_before":"2100-01-01T00:00:00Z","Not_Before_Unix":4102444800}`} {
@@ -643,6 +646,7 @@ func TestPlanningWaitArchiveScheduleKeys(t *testing.T) {
 }
 
 func TestPlanningWaitArchiveRejectsOversizedDateWithoutEcho(t *testing.T) {
+	t.Parallel()
 	rows := `[{"kind":"intent","state":"open","payload":{"Not_Before":"` + strings.Repeat("x", 4117) + `"}}]`
 	_, err := remapArchiveAssetReferences(map[string]json.RawMessage{"exploration_nodes": json.RawMessage(rows)}, nil)
 	if err == nil || err.Error() != "restore intent: not_before must be an RFC3339 timestamp with timezone" {

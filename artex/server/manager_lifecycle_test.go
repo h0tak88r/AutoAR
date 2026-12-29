@@ -7,6 +7,7 @@ import (
 )
 
 func TestTaskLifecycleSnapshotCopiesContextSlices(t *testing.T) {
+	t.Parallel()
 	task := &Task{
 		Status:        "running",
 		SourceTaskIDs: []int64{11, 12},
@@ -44,6 +45,7 @@ func TestTaskLifecycleSnapshotCopiesContextSlices(t *testing.T) {
 }
 
 func TestTaskLifecycleSnapshotConcurrentConsistency(t *testing.T) {
+	t.Parallel()
 	task := &Task{}
 	writeState := func(generation int64, queued bool) {
 		task.updateLifecycle(func(state *taskLifecycleState) {

@@ -690,6 +690,49 @@ func TestNotifyTestMessageEndpoint(t *testing.T) {
 	}
 }
 
+func TestNotifyRespectsHTTPRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		want   time.Duration
+	}{
+		{"120", 2 * time.Minute},
+		{"1", notifyBackoff[1]},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			f := newNotifyFixture(t)
+			ctx := t.Context()
+			hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", tc.header)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			defer hook.Close()
+			chID := f.createChannel(t, map[string]any{
+				"name": "rate limited", "kind": notify.KindDingTalk,
+				"config": map[string]any{"webhook": hook.URL},
+			})
+			f.record(t, "delayed notification", "high")
+			if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
+				t.Fatal(err)
+			}
+			var before time.Time
+			if err := f.pg.QueryRow("SELECT now()").Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			f.n.stepRealtime(ctx, f.channel(t, chID), 1, "")
+			var state string
+			var attempts int
+			var next, after time.Time
+			if err := f.pg.QueryRow(`SELECT state, attempts, next_attempt_at, now()
+FROM notification_deliveries WHERE channel_id=$1`, chID).Scan(&state, &attempts, &next, &after); err != nil {
+				t.Fatal(err)
+			}
+			if state != db.NotifyStatePending || attempts != 1 || next.Before(before.Add(tc.want)) || next.After(after.Add(tc.want)) {
+				t.Fatalf("expected one attempt and a %v delay, got state=%s attempts=%d delay=%v", tc.want, state, attempts, next.Sub(before))
+			}
+		})
+	}
+}
+
 func TestNotifyDeliveriesHistoryAndRetry(t *testing.T) {
 	f := newNotifyFixture(t)
 	// Point at an address that always fails, to produce failed deliveries.
@@ -1092,6 +1135,7 @@ WHERE channel_id=$1 AND state <> $2 AND state <> $3`, chID, db.NotifyStateSent, 
 // and it would be hard to trace back here. Asserting the two lengths match
 // surfaces this kind of drift in CI.
 func TestNotifyBackoffTableMatchesAttemptBudget(t *testing.T) {
+	t.Parallel()
 	if len(notifyBackoff) != db.MaxNotifyAttempts {
 		t.Fatalf("the number of backoff tiers (%d) does not match the max attempt count (%d) — changing one requires changing the other",
 			len(notifyBackoff), db.MaxNotifyAttempts)
@@ -1111,6 +1155,7 @@ func TestNotifyBackoffTableMatchesAttemptBudget(t *testing.T) {
 // by rate limiting would already have counted one attempts increment, and the
 // budget would be burned by pure waiting, ending in failed.
 func TestNotifyRateLimitDoesNotConsumeRetryBudget(t *testing.T) {
+	t.Parallel()
 	// Only the token bucket itself is tested; no Server is needed (and none should
 	// be built for it).
 	n := &Notifier{buckets: map[int64]*notifyBucket{}}
@@ -1148,6 +1193,7 @@ func TestNotifyRateLimitDoesNotConsumeRetryBudget(t *testing.T) {
 // "burst the full rate_per_min at once when there is a backlog" promised by the
 // comment was impossible under any circumstances.
 func TestNotifyTakeTokensKeepsUnusedTokens(t *testing.T) {
+	t.Parallel()
 	n := &Notifier{buckets: map[int64]*notifyBucket{}}
 	now := time.Now()
 	// The bucket starts full (100); this round only wants 5.
@@ -1270,6 +1316,7 @@ func TestNotifyIdleTicksKeepBurstForNextFinding(t *testing.T) {
 // manually, bypassing the allowance calculation in step), so the decision itself
 // is asserted here directly.
 func TestDigestTickPlanDecouplesBatchSizeFromSendBudget(t *testing.T) {
+	t.Parallel()
 	tokens, claimLimit := digestTickPlan()
 	// One batch = one message = one request = one token. Tokens are metered in
 	// messages, not vulnerabilities.
@@ -1301,6 +1348,7 @@ func TestDigestTickPlanDecouplesBatchSizeFromSendBudget(t *testing.T) {
 // constants live in different places, and changing any one of them could break
 // the relationship without any error — so it is pinned down here.
 func TestNotifyTickBudgetFitsWithinLease(t *testing.T) {
+	t.Parallel()
 	worst := time.Duration(notifyMaxSendsPerChannelPerTick) * notifySendTimeout
 	if worst >= notifyLease {
 		t.Fatalf("the worst-case duration of one tick for a single channel %v must not reach or exceed the lease %v"+
@@ -1315,6 +1363,7 @@ func TestNotifyTickBudgetFitsWithinLease(t *testing.T) {
 // "unset", while anything unparseable or outside the bounds falls back to the
 // default instead of reaching the renderer.
 func TestNotifyLimitValue(t *testing.T) {
+	t.Parallel()
 	const def, max = 120, 4000
 	cases := []struct {
 		v    string

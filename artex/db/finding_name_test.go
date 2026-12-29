@@ -7,6 +7,7 @@ import (
 )
 
 func TestResolveFindingName(t *testing.T) {
+	t.Parallel()
 	t.Run("explicit name trimmed and single-lined", func(t *testing.T) {
 		got := ResolveFindingName("  Intent redirection\nin   LoginActivity  ", "longer summary", "intent_redirection")
 		if got != "Intent redirection in LoginActivity" {

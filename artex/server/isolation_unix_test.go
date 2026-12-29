@@ -115,6 +115,7 @@ func TestCheckIsolationReportsEachExposure(t *testing.T) {
 }
 
 func TestSecretOpenFailureReportsUnexpectedError(t *testing.T) {
+	t.Parallel()
 	link := filepath.Join(t.TempDir(), "key")
 	if err := os.Symlink(link, link); err != nil {
 		t.Fatal(err)
@@ -125,6 +126,7 @@ func TestSecretOpenFailureReportsUnexpectedError(t *testing.T) {
 }
 
 func TestSecretOpenFailureDetectsReadableKeyDir(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "keys")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -172,6 +174,7 @@ func TestConnectWithoutPasswordRealPG(t *testing.T) {
 // loopback of its own. A DSN it cannot use fails the self-test instead of skipping
 // the database check.
 func TestIsolationSpecUsesTheDSNHosts(t *testing.T) {
+	t.Parallel()
 	p := ExecPrivilege{Enabled: true, UID: 10001, GID: 10001}
 	for _, c := range []struct {
 		dsn  string
@@ -202,6 +205,7 @@ func TestIsolationSpecUsesTheDSNHosts(t *testing.T) {
 // The parent rule: owned by the executor, or writable by it without the sticky bit,
 // lets it replace the directory; a sticky world-writable parent (/tmp) does not.
 func TestParentReplaceable(t *testing.T) {
+	t.Parallel()
 	const u, g = 10001, 10001
 	for _, c := range []struct {
 		name     string
@@ -227,6 +231,7 @@ func TestParentReplaceable(t *testing.T) {
 // can write through its group or as other, is reported; a symlink by its target.
 // Runs without root: the test user stands in for the executor or for root.
 func TestSkillTreeFailures(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	skill := filepath.Join(root, "recon")
 	if err := os.Mkdir(skill, 0o755); err != nil {
@@ -278,6 +283,7 @@ func TestSkillTreeFailures(t *testing.T) {
 
 // The spec carries the server's paths and the database name, never its password.
 func TestIsolationSpecHasNoPassword(t *testing.T) {
+	t.Parallel()
 	spec := isolationSpec(ExecPrivilege{Enabled: true, UID: 10001, GID: 10002}, IsolationTargets{
 		DataDir: "/app/data", KeyDir: "/app/keys", ConfigPath: "/app/config.json",
 		DSN: "postgres://artex:s3cr3t-pw@postgres:5432/artex?sslmode=disable",

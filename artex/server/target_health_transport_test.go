@@ -19,6 +19,7 @@ import (
 )
 
 func TestTargetHealthEgressAuditFeedsTransportHealth(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
@@ -81,6 +82,7 @@ func TestTargetHealthEgressAuditFeedsTransportHealth(t *testing.T) {
 }
 
 func TestTargetHealthEscalationCallsUnreachableHandler(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("7", 42, func(error) {})
 	m := &Manager{}
@@ -152,6 +154,7 @@ func escalatedTargetHealth(t *testing.T, host string, base time.Time) (*traffic.
 }
 
 func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
+	t.Parallel()
 	base := time.Unix(1_700_000_000, 0)
 	const host = "10.0.0.5:43300"
 
@@ -211,6 +214,7 @@ func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
 }
 
 func TestTargetHealthEgressAuditReadsNewTasksFromZero(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	e := NewEngine(nil)
 	e.registerWorkForTask("8", 42, func(error) {})
@@ -263,6 +267,7 @@ func TestTargetHealthEgressAuditReadsNewTasksFromZero(t *testing.T) {
 // Neither the entry before a hop through the operator's upstream proxy nor a
 // failure of that proxy is a failure of the target.
 func TestUpstreamProxyAuditEntriesAreNoTargetFailures(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("9", 42, func(error) {})
 	dir := t.TempDir()
@@ -334,6 +339,7 @@ func TestProbeTargetLivenessRejectsOversizedStatusLine(t *testing.T) {
 }
 
 func TestProbeTargetLivenessWithDial(t *testing.T) {
+	t.Parallel()
 	portOf := func(s *httptest.Server) string {
 		_, p, err := net.SplitHostPort(s.Listener.Addr().String())
 		if err != nil {

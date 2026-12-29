@@ -167,6 +167,7 @@ func doUploadReq(t *testing.T, s *Server, dirPath, filename, content string) *ht
 }
 
 func TestWorkspaceListSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSymlinkFixture(t)
 	s := newTestWorkspaceServer(f.root)
 
@@ -213,6 +214,7 @@ func TestWorkspaceListSymlinkConfinement(t *testing.T) {
 }
 
 func TestWorkspaceReadSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSymlinkFixture(t)
 	s := newTestWorkspaceServer(f.root)
 
@@ -272,6 +274,7 @@ func TestWorkspaceReadSymlinkConfinement(t *testing.T) {
 }
 
 func TestWorkspaceWriteSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSymlinkFixture(t)
 	s := newTestWorkspaceServer(f.root)
 
@@ -346,6 +349,7 @@ func TestWorkspaceWriteSymlinkConfinement(t *testing.T) {
 }
 
 func TestWorkspaceMkdirSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSymlinkFixture(t)
 	s := newTestWorkspaceServer(f.root)
 
@@ -398,6 +402,7 @@ func TestWorkspaceMkdirSymlinkConfinement(t *testing.T) {
 }
 
 func TestWorkspaceDeleteSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSymlinkFixture(t)
 	s := newTestWorkspaceServer(f.root)
 	mustSymlink(t, ".", filepath.Join(f.root, "root-link"))
@@ -468,6 +473,7 @@ func TestWorkspaceDeleteSymlinkConfinement(t *testing.T) {
 }
 
 func TestWorkspaceDownloadSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSymlinkFixture(t)
 	s := newTestWorkspaceServer(f.root)
 
@@ -521,6 +527,7 @@ func TestWorkspaceDownloadSymlinkConfinement(t *testing.T) {
 }
 
 func TestWorkspaceUploadSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSymlinkFixture(t)
 	s := newTestWorkspaceServer(f.root)
 
@@ -672,6 +679,7 @@ func skillReq(method, name, file string, body any) *http.Request {
 }
 
 func TestSkillReadFileSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSkillFixture(t)
 	s := &Server{skillDir: f.skillDir}
 
@@ -733,6 +741,7 @@ func TestSkillReadFileSymlinkConfinement(t *testing.T) {
 }
 
 func TestSkillWriteFileSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSkillFixture(t)
 	s := &Server{skillDir: f.skillDir}
 
@@ -802,6 +811,7 @@ func TestSkillWriteFileSymlinkConfinement(t *testing.T) {
 }
 
 func TestSkillCreateDirSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSkillFixture(t)
 	s := &Server{skillDir: f.skillDir}
 
@@ -856,6 +866,7 @@ func TestSkillCreateDirSymlinkConfinement(t *testing.T) {
 }
 
 func TestSkillDeleteAndMetaAndListSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	f := newSkillFixture(t)
 	s := &Server{skillDir: f.skillDir}
 
@@ -962,6 +973,7 @@ func TestSkillDeleteAndMetaAndListSymlinkConfinement(t *testing.T) {
 }
 
 func TestSkillLoaderSymlinkConfinement(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	skillDir := filepath.Join(base, "skills")
 	outside := filepath.Join(base, "outside")

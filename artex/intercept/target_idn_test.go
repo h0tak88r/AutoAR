@@ -12,6 +12,7 @@ import (
 // (db.CanonicalInterceptDomain) canonicalize a name the same way, including the
 // ASCII names the IDNA profile refuses and leaves lower-cased as written.
 func TestTargetAndRuleCanonicalizationMatch(t *testing.T) {
+	t.Parallel()
 	names := []string{
 		"example.com", "Example.COM", "bücher.example", "BÜCHER.example",
 		"xn--bcher-kva.example", "XN--BCHER-KVA.example", "ｅｘａｍｐｌｅ.com",
@@ -34,6 +35,7 @@ func TestTargetAndRuleCanonicalizationMatch(t *testing.T) {
 // A rule stored in any spelling of a valid name blocks the target written in
 // any other spelling of it.
 func TestRuleAndTargetSpellingsMeet(t *testing.T) {
+	t.Parallel()
 	groups := [][]string{
 		{"example.com", "EXAMPLE.com.", "ｅｘａｍｐｌｅ.com"},
 		{"bücher.example", "BÜCHER.example", "xn--bcher-kva.example", "XN--BCHER-KVA.EXAMPLE."},
@@ -75,6 +77,7 @@ func (f fakeIDNBlockStore) Exemptions() ([]db.TargetExemption, string, error) { 
 func (f fakeIDNBlockStore) LogDecision(db.TargetDecision) error               { return nil }
 
 func TestIDNBlockRuleWithRefusedLabel(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.targets = fakeIDNBlockStore{
 		rules: []db.AssetInterceptRule{{

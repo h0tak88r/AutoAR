@@ -26,6 +26,7 @@ var checkpointSecrets = []string{
 // checkpoint and no verified or negative outcome is what the planner's
 // continuation search returns.
 func TestWorkerBudgetPromptsAskForACheckpoint(t *testing.T) {
+	t.Parallel()
 	props, _ := factItemSchema()["properties"].(map[string]any)
 	for _, field := range []string{"outcome", "checkpoint"} {
 		if _, ok := props[field]; !ok {
@@ -53,6 +54,7 @@ func TestWorkerBudgetPromptsAskForACheckpoint(t *testing.T) {
 }
 
 func TestCheckpointSecretRedaction(t *testing.T) {
+	t.Parallel()
 	got := redactCheckpointText(checkpointSecretFixture)
 	for _, secret := range checkpointSecrets {
 		if strings.Contains(got, secret) {
@@ -68,6 +70,7 @@ func TestCheckpointSecretRedaction(t *testing.T) {
 }
 
 func TestCheckpointRedactionPreservesOrdinaryCommandsAndAttachedCredentials(t *testing.T) {
+	t.Parallel()
 	for _, keep := range []string{
 		"session: initialization failed",
 		"sort -u urls.txt > unique.txt",

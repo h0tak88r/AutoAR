@@ -78,6 +78,7 @@ func (s *agentWAFServer) count() int {
 }
 
 func TestRawHTTPWAFDifferentialRecordsAllExchangesAndReportsBypass(t *testing.T) {
+	t.Parallel()
 	srv := startAgentWAFServer(t, "UNION+SELECT")
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
@@ -157,6 +158,7 @@ func TestRawHTTPWAFDifferentialRecordsAllExchangesAndReportsBypass(t *testing.T)
 }
 
 func TestRawHTTPWAFDifferentialRefusesOutOfScopeTarget(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
 	input, _ := json.Marshal(map[string]any{
@@ -186,6 +188,7 @@ func TestRawHTTPWAFDifferentialRefusesOutOfScopeTarget(t *testing.T) {
 }
 
 func TestRawHTTPWAFDifferentialRejectsDifferentAuthoritiesBeforeSending(t *testing.T) {
+	t.Parallel()
 	srvA := startAgentWAFServer(t, "UNION+SELECT")
 	srvB := startAgentWAFServer(t, "UNION+SELECT")
 	rec := &fakeWireRecorder{}
@@ -217,6 +220,7 @@ func TestRawHTTPWAFDifferentialRejectsDifferentAuthoritiesBeforeSending(t *testi
 }
 
 func TestWAFDifferentialCoverageAndVerifiedScopes(t *testing.T) {
+	t.Parallel()
 	input := `{"waf_differential":{"benign_baseline":{"method":"POST","url":"https://app.example.test/search?q=hello","headers":[{"name":"Cookie","value":"sid=secret1"}],"body":"q=hello"},"blocked_probe":{"method":"POST","url":"https://app.example.test/search?q=UNION","headers":[{"name":"Cookie","value":"sid=secret1"}],"body":"q=UNION"}}}`
 	result := `{"baseline":{"status":200,"exchange_id":"1700000000-0001"},"blocked_probe":{"status":403,"exchange_id":"1700000000-0002"},"variants":[{"variant":"chunked_split","status":200,"exchange_id":"1700000000-0003"}]}`
 	cov := ParseWireCallCoverage("RawHTTP", input)
@@ -253,6 +257,7 @@ func TestWAFDifferentialCoverageAndVerifiedScopes(t *testing.T) {
 }
 
 func TestWAFDifferentialCoverageIgnoresIgnoredNestedModes(t *testing.T) {
+	t.Parallel()
 	input := `{"waf_differential":{"benign_baseline":{"method":"GET","url":"https://app.example.test/base","requests":[{"url":"https://app.example.test/nested-admin"}],"waf_differential":{"blocked_probe":{"url":"https://app.example.test/nested-waf"}}},"blocked_probe":{"method":"GET","url":"https://app.example.test/search","desync_probe":{"carrier":{"url":"https://app.example.test/nested-desync"}}}}}`
 	cov := ParseWireCallCoverage("RawHTTP", input)
 	paths := map[string]bool{}
@@ -291,6 +296,7 @@ func TestWAFDifferentialCoverageIgnoresIgnoredNestedModes(t *testing.T) {
 }
 
 func TestRawHTTPWAFDifferentialRejectsNestedCalibrationModes(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
 	input, _ := json.Marshal(map[string]any{
@@ -312,6 +318,7 @@ func TestRawHTTPWAFDifferentialRejectsNestedCalibrationModes(t *testing.T) {
 }
 
 func TestWAFDifferentialSchemaAndWorkerGuidance(t *testing.T) {
+	t.Parallel()
 	schema := wafDifferentialSchema()
 	props, _ := schema["properties"].(map[string]any)
 	if _, ok := props["benign_baseline"]; !ok {
@@ -358,6 +365,7 @@ func (f *failingWAFRecorder) RecordWireExchange(traffic.WireExchange) (string, e
 }
 
 func TestRawHTTPWAFDifferentialMarksRecordingFailure(t *testing.T) {
+	t.Parallel()
 	srv := startAgentWAFServer(t, "UNION+SELECT")
 	rec := &failingWAFRecorder{failAt: 2}
 	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)

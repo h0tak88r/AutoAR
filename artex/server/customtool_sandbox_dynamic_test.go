@@ -16,6 +16,7 @@ import (
 // flight must apply to the redirect hop and to the next connection, not only to
 // the next call: the policy is resolved on every hop and every dial.
 func TestSandboxCustomToolResolvesScopePerHopAndDial(t *testing.T) {
+	t.Parallel()
 	allowed, err := sandbox.NewEgressPolicy("tool", nil, []string{"127.0.0.1/32"}, nil)
 	if err != nil {
 		t.Fatal(err)

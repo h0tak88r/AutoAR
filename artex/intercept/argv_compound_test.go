@@ -30,6 +30,7 @@ func matchSingleArgvRule(action, pattern, toolName string, input []byte) (Decisi
 }
 
 func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
+	t.Parallel()
 	nmapShouldMatch := []struct {
 		name string
 		cmd  string
@@ -245,6 +246,7 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 }
 
 func TestArgvDenyMultiTokenAndPathRules(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		pattern string
@@ -275,6 +277,7 @@ func TestArgvDenyMultiTokenAndPathRules(t *testing.T) {
 }
 
 func TestArgvAllowRemainsStrict(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		cmd  string
 		want bool
@@ -299,6 +302,7 @@ func TestArgvAllowRemainsStrict(t *testing.T) {
 }
 
 func TestArgvCompoundMalformedInputDoesNotPanic(t *testing.T) {
+	t.Parallel()
 	emptyInputs := [][]byte{
 		nil,
 		[]byte(``),
@@ -334,6 +338,7 @@ func TestArgvCompoundMalformedInputDoesNotPanic(t *testing.T) {
 }
 
 func TestArgvPriorityPreservedWithCompoundDeny(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		{ID: 1, Name: "allow simple whois", Enabled: true, Priority: 100, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["whois"]`, Action: "allow"},
@@ -354,6 +359,7 @@ func TestArgvPriorityPreservedWithCompoundDeny(t *testing.T) {
 
 // An ANSI-C string is fixed text: $'nmap' and $'\x6emap' run nmap.
 func TestArgvDenyDecodesANSICQuoting(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []string{`$'nmap' -sV x`, `$'\x6emap' -sV x`, `$'\156map' -sV x`, `n$'\u006d'ap x`, `bash -c $'nmap x'`} {
 		if _, ok := matchSingleArgvRule("deny", `["nmap"]`, "Bash", bashInput(cmd)); !ok {
 			t.Errorf("deny nmap missed %q", cmd)
@@ -365,6 +371,7 @@ func TestArgvDenyDecodesANSICQuoting(t *testing.T) {
 }
 
 func TestUnescapeANSIC(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		`rm`:          "rm",
 		`r\x6d`:       "rm",
@@ -388,6 +395,7 @@ func TestUnescapeANSIC(t *testing.T) {
 // shell decodes it: quotes, backslashes, ANSI-C strings and line
 // continuations removed, each command on its own line.
 func TestTextRulesMatchShellDecodedCommand(t *testing.T) {
+	t.Parallel()
 	const rmrf = `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f|-[a-z]*r[a-z]*\s+-+[a-z]*f)`
 	cmds := []string{
 		`rm -rf ./x`,

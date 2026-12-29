@@ -61,6 +61,7 @@ func TestFromEnvOllamaBaseURLMatchesProfile(t *testing.T) {
 // endpoint: empty, host and port with or without a slash, the /v1 root, and a
 // full /chat/completions endpoint with or without a trailing slash.
 func TestNormalizeOllamaBaseURL(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		raw  string

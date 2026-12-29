@@ -6,16 +6,8 @@ import {
   paginationReducer,
   toFirstPage,
 } from "@/lib/reducers/pagination";
-import {
-  createRequests,
-  isRequestAction,
-  type RequestAction,
-  type Requests,
-  requestReducer,
-} from "@/lib/reducers/request";
 import { isSelectionAction, type SelectionAction, selectionReducer } from "@/lib/reducers/selection";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
-import type { TrafficDetail, TrafficExchange, TrafficHARImportResult, TrafficHost, TrafficResp } from "@/lib/types";
 
 export const DEFAULT_PAGE_SIZE = 50;
 
@@ -51,40 +43,23 @@ export type TrafficFilters = {
   rewritten: string;
 };
 
-export type TrafficList = {
-  /** Current task snapshot; null until a response arrives. */
-  traffic: TrafficResp | null;
-  /** No snapshot is available because the last load failed. */
-  loadFailed: boolean;
-  /** Bumped to force a refetch of the current page. */
-  reloadTick: number;
-};
-
 /** Target picker used for batch deletion by host. */
 export type TrafficHostPicker = {
-  hosts: TrafficHost[];
   /** Hosts checked in the picker. */
   selected: string[];
   open: boolean;
   countSortDirection: HostCountSortDirection;
 };
 
-/** Exchange shown in the detail sheet and its lazily loaded raw messages. */
+/** Detail sheet of the selected exchange. */
 export type TrafficInspector = {
-  selected: TrafficExchange | null;
-  detail: TrafficDetail | null;
-  loading: boolean;
   tab: string;
 };
-
-/** Busy flags: batch deletion and HAR 1.2 import/export (the import error is shown in an alert). */
-export type TrafficRequestKey = "delete" | "harImport" | "harExport";
 
 export type TrafficPageState = {
   viewTab: TrafficViewTab;
   filters: TrafficFilters;
   pagination: Pagination;
-  list: TrafficList;
   hostPicker: TrafficHostPicker;
   inspector: TrafficInspector;
   /** Flows checked in the table for linking to a finding. */
@@ -93,15 +68,11 @@ export type TrafficPageState = {
   linking: boolean;
   /** Delete confirmation dialog mode; null = closed. */
   deleteMode: DeleteMode | null;
-  /** Result of the last HAR import, shown until dismissed. */
-  harSummary: TrafficHARImportResult | null;
-  requests: Requests<TrafficRequestKey>;
 };
 
 export type TrafficPageAction =
   | PaginationAction
   | SelectionAction<string>
-  | RequestAction<TrafficRequestKey>
   | { type: "fieldsChanged"; patch: Partial<Pick<TrafficPageState, "viewTab" | "linking">> }
   | { type: "filterInputChanged"; field: keyof TextFilters; value: string }
   | { type: "filtersDebounced" }
@@ -111,25 +82,15 @@ export type TrafficPageAction =
   | { type: "advancedFiltersCleared" }
   | { type: "previousPageRequested" }
   | { type: "nextPageRequested"; pageCount: number }
-  | { type: "reloadRequested" }
-  | { type: "trafficLoadStarted" | "trafficLoadFailed"; taskId: string }
-  | { type: "trafficLoaded"; traffic: TrafficResp; taskId: string }
-  | { type: "hostsLoaded"; hosts: TrafficHost[] }
   | { type: "hostPickerChanged"; patch: Partial<TrafficHostPicker> }
   | { type: "hostCountSortToggled" }
   | { type: "hostToggled"; host: string }
   | { type: "flowsSelectionChanged"; ids: string[]; checked: boolean }
   | { type: "inspectorChanged"; patch: Partial<TrafficInspector> }
-  | { type: "detailCleared" }
-  | { type: "detailLoadStarted" }
-  | { type: "detailLoaded"; detail: TrafficDetail }
-  | { type: "detailLoadFinished" }
+  | { type: "detailLoaded"; streamKind?: string }
   | { type: "deleteRequested"; mode: DeleteMode }
   | { type: "deleteDialogClosed" }
-  | { type: "deleteSucceeded"; mode: DeleteMode }
-  | { type: "harImportCleared" }
-  | { type: "harImported"; summary: TrafficHARImportResult }
-  | { type: "harSummaryDismissed" };
+  | { type: "deleteSucceeded"; mode: DeleteMode };
 
 const emptyTextFilters: TextFilters = {
   host: "",
@@ -166,45 +127,31 @@ export function createTrafficPageState(): TrafficPageState {
       rewritten: "all",
     },
     pagination: createPagination(DEFAULT_PAGE_SIZE),
-    list: { traffic: null, loadFailed: false, reloadTick: 0 },
-    hostPicker: { hosts: [], selected: [], open: false, countSortDirection: "desc" },
-    inspector: { selected: null, detail: null, loading: false, tab: "request" },
+    hostPicker: { selected: [], open: false, countSortDirection: "desc" },
+    inspector: { tab: "request" },
     selection: new Set(),
     linking: false,
     deleteMode: null,
-    harSummary: null,
-    requests: createRequests<TrafficRequestKey>(["delete", "harImport", "harExport"]),
   };
 }
 
 // Every applied filter change sends the user back to the first page.
 function withFilters(state: TrafficPageState, filters: TrafficFilters): TrafficPageState {
   const next = { ...state, filters, pagination: toFirstPage(state.pagination) };
-  // A previous task's rows and checked flows cannot stand in for the new task.
-  return filters.applied.taskId === state.filters.applied.taskId
-    ? next
-    : { ...next, list: { ...state.list, traffic: null, loadFailed: false }, selection: new Set() };
+  return filters.applied.taskId === state.filters.applied.taskId ? next : { ...next, selection: new Set() };
 }
 
 function withPage(state: TrafficPageState, page: number): TrafficPageState {
   return setSlice(state, "pagination", paginationReducer(state.pagination, { type: "pagination/pageChanged", page }));
 }
 
-// A completed reload (manual, delete, import) lands on the newest page.
-function reloadedFromFirstPage(state: TrafficPageState): Pick<TrafficPageState, "pagination" | "list"> {
-  return { pagination: toFirstPage(state.pagination), list: { ...state.list, reloadTick: state.list.reloadTick + 1 } };
-}
-
-function isStream(detail: TrafficDetail): boolean {
-  return detail.stream_kind === "websocket" || detail.stream_kind === "sse";
+function isStream(streamKind?: string): boolean {
+  return streamKind === "websocket" || streamKind === "sse";
 }
 
 export function trafficPageReducer(state: TrafficPageState, action: TrafficPageAction): TrafficPageState {
   if (isPaginationAction(action)) return setSlice(state, "pagination", paginationReducer(state.pagination, action));
   if (isSelectionAction<string>(action)) return setSlice(state, "selection", selectionReducer(state.selection, action));
-  if (isRequestAction<TrafficRequestKey>(action)) {
-    return setSlice(state, "requests", requestReducer(state.requests, action));
-  }
   switch (action.type) {
     case "fieldsChanged":
       return mergePatch<TrafficPageState>(state, action.patch);
@@ -261,20 +208,6 @@ export function trafficPageReducer(state: TrafficPageState, action: TrafficPageA
       return withPage(state, state.pagination.page - 1);
     case "nextPageRequested":
       return withPage(state, Math.min(action.pageCount - 1, state.pagination.page + 1));
-    case "reloadRequested":
-      return { ...state, list: { ...state.list, reloadTick: state.list.reloadTick + 1 } };
-    case "trafficLoadStarted":
-    case "trafficLoadFailed": {
-      if (action.taskId !== state.filters.applied.taskId || state.list.traffic !== null) return state;
-      const loadFailed = action.type === "trafficLoadFailed";
-      if (state.list.loadFailed === loadFailed) return state;
-      return { ...state, list: { ...state.list, loadFailed } };
-    }
-    case "trafficLoaded":
-      if (action.taskId !== state.filters.applied.taskId) return state;
-      return { ...state, list: { ...state.list, traffic: action.traffic, loadFailed: false } };
-    case "hostsLoaded":
-      return { ...state, hostPicker: { ...state.hostPicker, hosts: action.hosts } };
     case "hostPickerChanged":
       return setSlice(state, "hostPicker", mergePatch(state.hostPicker, action.patch));
     case "hostCountSortToggled":
@@ -301,22 +234,10 @@ export function trafficPageReducer(state: TrafficPageState, action: TrafficPageA
     }
     case "inspectorChanged":
       return setSlice(state, "inspector", mergePatch(state.inspector, action.patch));
-    case "detailCleared":
-      return { ...state, inspector: { ...state.inspector, tab: "request", detail: null } };
-    case "detailLoadStarted":
-      return { ...state, inspector: { ...state.inspector, tab: "request", loading: true, detail: null } };
     case "detailLoaded":
       // A WebSocket/SSE exchange opens on its Stream tab.
-      return {
-        ...state,
-        inspector: {
-          ...state.inspector,
-          detail: action.detail,
-          tab: isStream(action.detail) ? "stream" : state.inspector.tab,
-        },
-      };
-    case "detailLoadFinished":
-      return { ...state, inspector: { ...state.inspector, loading: false } };
+      if (!isStream(action.streamKind)) return state;
+      return { ...state, inspector: { ...state.inspector, tab: "stream" } };
     case "deleteRequested":
       return { ...state, deleteMode: action.mode };
     case "deleteDialogClosed":
@@ -324,22 +245,10 @@ export function trafficPageReducer(state: TrafficPageState, action: TrafficPageA
     case "deleteSucceeded":
       return {
         ...state,
-        ...reloadedFromFirstPage(state),
+        pagination: toFirstPage(state.pagination),
         deleteMode: null,
-        inspector: { ...state.inspector, selected: null, detail: null },
         // Host-scoped batch and full purge also drop the picker's checked hosts.
         hostPicker: action.mode === "filter" ? state.hostPicker : { ...state.hostPicker, selected: [], open: false },
       };
-    case "harImportCleared":
-      // A new import attempt drops the previous summary and error.
-      return {
-        ...state,
-        harSummary: null,
-        requests: requestReducer<TrafficRequestKey>(state.requests, { type: "request/errorCleared", key: "harImport" }),
-      };
-    case "harImported":
-      return { ...state, ...reloadedFromFirstPage(state), harSummary: action.summary };
-    case "harSummaryDismissed":
-      return { ...state, harSummary: null };
   }
 }

@@ -7,6 +7,7 @@ import (
 )
 
 func TestRenderPassiveSignalsFramingCapAndDelta(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	signals := []PassiveSignalSummary{
 		{
@@ -88,6 +89,7 @@ func TestRenderPassiveSignalsFramingCapAndDelta(t *testing.T) {
 // More leads than one round shows: the rest follow in later rounds, and a round
 // that did not complete (never marked) shows the same leads again.
 func TestPassiveSignalsBlockPagesThroughLeadsAfterCompletedRounds(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	all := make([]PassiveSignalSummary, 14)
 	for i := range all {
@@ -134,6 +136,7 @@ func TestPassiveSignalsBlockPagesThroughLeadsAfterCompletedRounds(t *testing.T) 
 }
 
 func TestCleanPassiveLineUTF8Safe(t *testing.T) {
+	t.Parallel()
 	in := "résumé-日本語-データ"
 	got := cleanPassiveLine(in, 9)
 	if got != "résumé-日本" {
@@ -173,6 +176,7 @@ func TestCleanPassiveLineLargeInputBoundedAlloc(t *testing.T) {
 }
 
 func TestRenderPassiveSignalsRedactsSensitiveValues(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	signals := []PassiveSignalSummary{
 		{
@@ -199,6 +203,7 @@ func TestRenderPassiveSignalsRedactsSensitiveValues(t *testing.T) {
 }
 
 func TestRenderPassiveSignalsRedactBeforeTruncateAndDirtyStateDetailBudget(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	// Secret crossing the 160-rune truncation boundary must be redacted BEFORE truncation.
 	secret := "sk_live_0123456789abcdefghij"

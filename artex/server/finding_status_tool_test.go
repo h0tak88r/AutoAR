@@ -11,6 +11,7 @@ import (
 )
 
 func TestParseFindingStatusToolInput(t *testing.T) {
+	t.Parallel()
 	ids, status, err := parseFindingStatusToolInput(json.RawMessage(`{
 		"finding_id":7,
 		"finding_ids":[7,8,7],
@@ -43,6 +44,7 @@ func TestParseFindingStatusToolInput(t *testing.T) {
 }
 
 func TestSetFindingStatusToolRegistrationAndGates(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	found := false
 	for _, tool := range s.platformTools() {

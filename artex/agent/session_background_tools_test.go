@@ -247,6 +247,7 @@ func TestSessionsWithoutBashOfferNoBackgroundTaskTools(t *testing.T) {
 }
 
 func TestHasShellTool(t *testing.T) {
+	t.Parallel()
 	if hasShellTool(nil) {
 		t.Fatal("nil tool list reported a shell tool")
 	}
@@ -283,6 +284,7 @@ func TestInteractiveShellWithoutBashKeepsTaskManager(t *testing.T) {
 // the server and command packages too, and keeps agentcore.Run to the connection
 // test, which sets the flag itself.
 func TestNoDirectNormaSessions(t *testing.T) {
+	t.Parallel()
 	for _, root := range []string{".", "../server", "../cmd"} {
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {

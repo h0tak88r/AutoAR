@@ -8,6 +8,7 @@ import (
 )
 
 func TestArtifactLoaderPatterns(t *testing.T) {
+	t.Parallel()
 	patterns := map[string]*regexp.Regexp{
 		"deser":   regexp.MustCompile(artifactDeserializerPattern),
 		"startup": regexp.MustCompile(artifactPythonStartupPattern),
@@ -227,6 +228,7 @@ func TestArtifactLoaderPatterns(t *testing.T) {
 }
 
 func TestPackageInstallTildeIsNotCompatibleRelease(t *testing.T) {
+	t.Parallel()
 	old := regexp.MustCompile(oldArtifactPackageInstallPattern)
 	cur := regexp.MustCompile(artifactPackageInstallPattern)
 	bash := func(command string) string {
@@ -287,11 +289,8 @@ func TestPackageInstallTildeIsNotCompatibleRelease(t *testing.T) {
 // leaves an edited row alone, keeps a disabled row disabled, runs once, and
 // does not recreate a deleted row.
 func TestSeedDefaultInterceptRulesInstallV8RewritesInstallPattern(t *testing.T) {
-	d, err := Open(scratchDSN(t, "install-v8"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	t.Parallel()
+	d := openScratchMigratedDB(t, "install-v8")
 	tx, err := d.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)

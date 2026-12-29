@@ -25,8 +25,10 @@ func TestNewManagerStopsNormaRipgrepInstall(t *testing.T) {
 		normaRipgrepChild(t)
 		return
 	}
+	t.Parallel()
 	for name, value := range map[string]*string{"unset": nil, "empty": new(string), "blank": normaStrPtr("  ")} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			bin := t.TempDir()
 			record := filepath.Join(t.TempDir(), "npm-calls")
 			npm := "#!/bin/sh\necho \"$*\" >> " + record + "\nexit 1\n"

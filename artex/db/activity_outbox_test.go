@@ -11,6 +11,7 @@ import (
 )
 
 func TestActivityOutboxKeepsDetail(t *testing.T) {
+	t.Parallel()
 	in := Activity{Worker: "worker", Kind: "tool_result", Summary: "done", Detail: "full body", IsError: true}
 	raw, err := marshalActivity(in)
 	if err != nil {

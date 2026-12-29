@@ -38,7 +38,9 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    Podman the runner fails closed by default rather than attaching workers to an
    unisolated bridge; set `ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE=1` on
    `artex-runner` only if you explicitly accept that trade-off (recommended only
-   with rootless Podman or host firewall rules dropping bridge-to-host traffic).
+   with rootless Podman or host firewall rules dropping bridge-to-host traffic). Rootless Podman
+   support remains unverified for task networking, cgroup limits, port publishing and workspace
+   ownership; verification is tracked in [#799](https://github.com/BaaRai/ARTEX/issues/799).
    Before upgrading, stop existing tasks and detach their containers, then
    remove the old per-task bridges so the runner can recreate them. Workspaces
    are separate from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
@@ -247,7 +249,11 @@ alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
 --unprivileged` and single IP address or host name targets, refuses raw SYN,
 UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
 run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per connection and 5
-minutes per run. Version detection (`-sV`), default scripts (`-sC`) and other
+minutes per run. A run that reaches the 5 minutes names the ports it has no
+answer for as `NOT SCANNED`, in the form of a `-p` list for the next run. So does
+a run that the timeout of its call ends first: a Bash call without `timeout_ms`
+stops after 2 minutes.
+Version detection (`-sV`), default scripts (`-sC`) and other
 script options (`--script`) are not supported and are refused with the list of
 supported options; OS detection (`-O`) and `-A` are refused as raw-packet
 modes. Results of the stock `/usr/bin/nmap` in the worker, `filtered` or
@@ -412,8 +418,64 @@ their previous limits, even after a runner restart. A replacement worker for
 the same task uses the current setting.
 
 Kubernetes uses `ARTEX_KUBE_WORKER_MEMORY_LIMIT` (default `2Gi`). The Docker
-egress proxy keeps its 256 MiB limit, and [MCP containers](MCP-CONTAINERS.md)
-use the `memory_mib` value from their own profiles.
+egress proxy keeps its 256 MiB limit. [MCP containers](MCP-CONTAINERS.md#memory-limits-and-admission)
+use their own `memory_mib` or optional `heavy_memory_mib` limit. The runner can
+budget their combined limits with `ARTEX_MCP_MEMORY_BUDGET_MIB`.
+
+### Worker memory profiles
+
+Docker runners accept an optional `ARTEX_WORKER_HEAVY_MEMORY_MIB` limit.
+Leave it empty to disable heavy workers. Set it above the standard limit
+and at most 32768 MiB, for example `6144` for 6 GiB. An invalid heavy limit
+prevents runner startup. Authenticated `GET /v1/health` reports the configured
+limits for new workers in `worker_memory_profiles`.
+
+On Kubernetes, configure the [worker limit and scheduling request](../deploy/helm/artex/README.md#optional-heavy-workers)
+in Helm so the runner and admission policy agree.
+
+Standard commands keep using `POST /v1/tasks/{id}/exec` without a profile.
+Clients requesting a heavy worker must send `"worker_memory_profile":"heavy"`
+to `POST /v1/tasks/{id}/exec-heavy`. Older runners lack this route, so they
+cannot silently run the command with a standard limit. A client that omits
+the profile continues to use standard workers.
+
+Existing workers keep their limits across runner restarts. Workers without
+an `artex.worker_memory_profile` label count as standard. The runner rejects
+a profile mismatch on reuse. These limits apply per worker. Leave host
+memory for concurrent workers, proxies and other services.
+
+### Heavy task scheduling
+
+Choose `worker_memory_profile` when creating a task. The choice stays with the
+task across restarts and archive restores. Existing tasks and older archives
+default to `standard`.
+
+The panel reports availability at `GET /api/sandbox/worker-memory-profiles`.
+Use `POST /api/tasks-heavy` with `"worker_memory_profile":"heavy"` so that an
+older panel cannot silently create a standard task. Standard clients keep
+using `POST /api/tasks`. The panel refuses heavy task creation when the
+runner lacks support. Heavy tasks require `ARTEX_SANDBOX=required`, including
+for chat. Both profiles have the same tools.
+
+Set `ARTEX_HEAVY_TASK_CONCURRENCY` on the panel to limit concurrent heavy
+tasks (default 0 disables this extra limit). Standard tasks can still start
+when all heavy slots are occupied. A runner outage preserves queue positions.
+A paused or completed heavy task can borrow a free slot for one chat turn
+without restarting the planner. With the heavy limit enabled, if the task
+remains stopped after an LLM turn, the panel waits for the runner to confirm
+cleanup of background processes before releasing the slot.
+
+The panel queues tasks before execution. With a limit of one, pausing the
+running task lets the next heavy task start after the runner confirms
+cleanup. On restart the panel stops excess heavy workers and checks for
+commands still running on completed heavy tasks before admitting successors.
+If the runner cannot confirm a stop or the worker's absence, the task keeps
+its slot. The scheduler retries one remote stop per pass for paused tasks,
+completed tasks and automatic queue transitions. Retry Pause manually if the pause
+could not be saved. The worker container can stay alive and retain memory
+between commands. The cap does not reserve host RAM.
+Size it for the observed peaks of concurrent tasks, idle workers, proxies
+and other services, with headroom for the host.
 
 ### Traffic capture of worker commands
 
@@ -498,6 +560,46 @@ leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>
 `/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
 proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
+### Docker memory observation
+
+Set `ARTEX_DOCKER_MEMORY_OBSERVE=true` on the Docker runner to include a
+`memory` object in authenticated `GET /v1/health` responses when the engine
+is reachable. The default is off. The setting leaves worker limits and
+scheduling unchanged.
+
+```json
+{
+  "memory": {
+    "inventory_ready": true,
+    "configured_limit_mib": 5376,
+    "running_limit_mib": 4352,
+    "unknown_components": 0,
+    "inventory_age_seconds": 2
+  }
+}
+```
+
+The runner lists containers labeled `artex.managed_by=artex-runner` and
+reads their configured `HostConfig.Memory` limits. It rounds each limit
+up to MiB. The configured total includes stopped and leftover containers.
+The running total includes only those with `State.Running=true`. Neither
+value measures actual or peak memory consumption.
+
+One background loop uses a four-second ticker and a ten-second timeout per
+pass. Passes never overlap. If a pass runs past a tick, the next pass can
+start immediately. Health reads the cached result without waiting for the
+inventory. Age starts when collection begins.
+
+Use the totals only when `inventory_ready=true`. An initial, incomplete or
+expired sample (at least five seconds old) reports `inventory_ready=false`.
+A pass taking more than one second can leave a gap in readiness before
+the next result arrives. If every pass takes at least five seconds, even
+successful samples are stale on arrival. Missing or unlimited limits, a
+missing running state, ambiguous identities and failed inspections count
+as unknown components. A failed list leaves the count unknown even when
+`unknown_components` is zero. The error category excludes daemon output
+and remains visible until the next sample replaces it.
+
 ### Upstream proxy for task egress
 
 `ARTEX_EGRESS_UPSTREAM_PROXY` on the runner names one HTTP, HTTPS, or SOCKS5
@@ -581,9 +683,9 @@ Docker bridge; `127.0.0.1` would be the egress proxy container itself.
 | `POST /api/tasks/{id}/scope` (`AddOperatorScope`) | `true` | Operator API/UI; promotes existing unapproved coverage row if present |
 | `POST /api/tasks/{id}/retarget` (`db.RetargetTask`) | `true` | Operator retarget to a newly provisioned target host |
 | `add_task_scope` (`AddAgentScope`) | `false` | Agent coverage-only (even if `source="manual"` is passed) |
-| `insert_assets` (`AddAutoScope`) | `false` | Auto-discovered coverage-only |
+| `insert_assets`, worker intent target assets (`AddAutoScopeWithReason`) | `false`; `true` in a Turbo task only when `shouldTurboPromote` allows the row (it already falls inside the operator-approved scope, matches no block rule, and is not a hard-denied prefix such as loopback, link-local, or cloud metadata) | Auto-added (`source = 'auto'`), coverage-only unless Turbo promotes an entry already inside operator-approved scope: derived from an asset registered through `insert_assets` (by the agent directly or by an ingest tool such as `ingest_scan_output` or `ingest_bbot`) or from an asset a worker intent targets. `source = 'auto'` alone does not say how that asset was found; on a newly inserted row, `reason` names that asset and, for a worker, its intent. Existing rows keep their original `reason` |
 | `spawn_task` (`CompanyScopeByAgent: true`) | `false`; `true` only for a company whose whole inventory the operator approved **and** the calling task is itself operator-approved for | Standing consent inherits only through the caller's trust boundary (#841); a spawn with no task caller (chat session, direct API) stays coverage-only pending operator confirmation (#830) |
-| Archive restore (`restoreTaskScopes`) | preserved (`false` if absent) | Post-0023 archives preserve `approved_by_operator`; legacy pre-0023 archives default to `false` (fail-closed — operators must re-approve scope rows before sandbox egress is granted) |
+| Archive restore (`restoreTaskScopes`) | preserved (`false` if absent) | Post-0023 archives preserve `approved_by_operator`; legacy pre-0023 archives default to `false` (fail-closed — operators must re-approve scope rows before sandbox egress is granted). `reason` is restored as archived: when the restore gives an asset a new id, the id in an auto row's `reason` remains the archived one |
 
 ### Target-Gate Approval vs. Worker Egress (MVP Behavior)
 
@@ -602,4 +704,4 @@ This behavior is surfaced explicitly rather than failing silently:
 ### Upgrade Notes (Migration `0023`)
 
 - Migration `0023_task_scope_operator_approval.sql` adds `task_scope.approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE` and backfills `approved_by_operator = TRUE` for all existing `source = 'manual'` rows so upgraded operator-scoped tasks retain sandbox egress immediately.
-- Goal-derived/agent scopes (`source = 'agent'`, created via `add_task_scope`) and auto-discovered scopes (`source = 'auto'`, created via `insert_assets`) remain `approved_by_operator = FALSE` (coverage-only) and **must be re-approved once via the Task Scope UI (`POST /api/tasks/{id}/scope`)** if sandbox egress is required for those hosts.
+- Goal-derived/agent scopes (`source = 'agent'`, created via `add_task_scope`) and auto-added scopes (`source = 'auto'`, created via `insert_assets` or worker intent target assets) remain `approved_by_operator = FALSE` (coverage-only) and **must be re-approved once via the Task Scope UI (`POST /api/tasks/{id}/scope`)** if sandbox egress is required for those hosts.

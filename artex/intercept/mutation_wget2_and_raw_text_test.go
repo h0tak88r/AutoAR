@@ -9,6 +9,7 @@ import (
 // --method or with a post body. It was not in the HTTP client set at all, so
 // every one of those forms read as a plain download.
 func TestClassifyHTTPActionKnowsWget2(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		command string
@@ -37,6 +38,7 @@ func TestClassifyHTTPActionKnowsWget2(t *testing.T) {
 // still a request. The text is checked directly, so openssl s_client and a
 // here-string carrying a request line are seen.
 func TestClassifyHTTPActionSeesRawTextInNonClientCommands(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		command string

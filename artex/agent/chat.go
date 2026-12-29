@@ -233,6 +233,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	if !isOrchestrationChatAgent(agentKey) && noSandbox {
 		systemPrompt += chatNoSandboxNote
 	}
+	if !isOrchestrationChatAgent(agentKey) && !noSandbox {
+		// Execution chat agents (the solo pentest agent included) probing
+		// from inside a task sandbox get the same code-owned DNS note as
+		// workers; standalone chats have no egress proxy, so they do not.
+		systemPrompt += sandboxDNSBlock()
+	}
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.HasPrefix(info.TaskID, "retest-") {
 		systemPrompt += "\n**Sandbox paths**: Bash runs in /workspace, which is the same directory as the file-tool working directory above. Prefer relative paths when sharing files between Bash and file tools; their absolute path prefixes differ."
 	}

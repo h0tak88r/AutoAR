@@ -12,6 +12,7 @@ import (
 )
 
 func TestNormalizeSourceFrontierCellsDedupeClampAndCap(t *testing.T) {
+	t.Parallel()
 	longSurface := "https://app.example.test/" + strings.Repeat("segment/", 40)
 	cells := []SourceFrontierCell{
 		{Surface: longSurface, Vector: "source:SQLI", RiskArea: "injection", Actor: "anon"},
@@ -56,6 +57,7 @@ func TestNormalizeSourceFrontierCellsDedupeClampAndCap(t *testing.T) {
 }
 
 func TestNormalizeSourceFrontierCellsRejectsInvalidInput(t *testing.T) {
+	t.Parallel()
 	if _, _, err := normalizeSourceFrontierCells([]SourceFrontierCell{{Surface: "", RiskArea: "injection"}}); err == nil {
 		t.Fatal("expected error for empty surface")
 	}
@@ -224,6 +226,7 @@ func (c *fakeSourceFrontierConn) ExecContext(_ context.Context, query string, ar
 }
 
 func TestIngestSourceSurfaceCellsReconcilesExistingLedgerWhenFrontierFull(t *testing.T) {
+	t.Parallel()
 	state := &fakeSourceFrontierState{
 		scopeDomain: "example.test",
 		frontier:    make(map[fakeSourceFrontierKey]string, MaxFrontierCellsPerTask),

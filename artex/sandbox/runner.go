@@ -57,6 +57,7 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec-heavy", rs.withAuth(rs.handleExecHeavy))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec/{exec_id}/cancel", rs.withAuth(rs.handleCancelExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
@@ -99,6 +100,10 @@ type idleReaper interface {
 
 type taskIDLister interface {
 	TaskIDs() []string
+}
+
+type workerMemoryProfilesReporter interface {
+	WorkerMemoryProfiles() (standardMiB, heavyMiB int64)
 }
 
 // landlockManifest describes the base policy in this build. It contains no
@@ -161,12 +166,21 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Version:         rs.version,
 		LandlockABI:     landlock.ABI(),
 	}
+	if reporter, ok := rs.backend.(interface{ MemorySnapshot() *DockerMemorySnapshot }); dockerOK && ok {
+		resp.Memory = reporter.MemorySnapshot()
+	}
 	// Older panels render the full 409 body as a task error.
 	if dockerOK || r.URL.Query().Get("details") == "1" {
 		resp.LandlockPaths = landlockManifest()
 	}
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
+	}
+	if reporter, ok := rs.backend.(workerMemoryProfilesReporter); ok {
+		standard, heavy := reporter.WorkerMemoryProfiles()
+		if standard > 0 {
+			resp.WorkerMemoryProfiles = &WorkerMemoryProfilesHealth{StandardMiB: standard, HeavyMiB: heavy, HeavyEnabled: heavy > 0}
+		}
 	}
 	if reporter, ok := rs.backend.(interface{ EgressUpstreamProxyConfigured() bool }); ok {
 		resp.EgressUpstreamProxyConfigured = reporter.EgressUpstreamProxyConfigured()
@@ -194,6 +208,14 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
+	rs.handleExecFor(w, r, false)
+}
+
+func (rs *RunnerServer) handleExecHeavy(w http.ResponseWriter, r *http.Request) {
+	rs.handleExecFor(w, r, true)
+}
+
+func (rs *RunnerServer) handleExecFor(w http.ResponseWriter, r *http.Request, heavyRoute bool) {
 	taskID := r.PathValue("id")
 	if err := ValidateTaskID(taskID); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
@@ -207,6 +229,14 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := ValidateExecRequest(&req); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if heavyRoute && req.WorkerMemoryProfile != WorkerMemoryProfileHeavy {
+		writeRunnerErr(w, http.StatusBadRequest, "exec-heavy requires worker_memory_profile=heavy")
+		return
+	}
+	if !heavyRoute && req.WorkerMemoryProfile == WorkerMemoryProfileHeavy {
+		writeRunnerErr(w, http.StatusBadRequest, "heavy worker memory profile requires /exec-heavy")
 		return
 	}
 	if d := req.droppedScope; len(d) > 0 {

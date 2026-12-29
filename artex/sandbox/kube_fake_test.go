@@ -37,7 +37,8 @@ type fakeKubeAPI struct {
 	// answers the isolation deny probes; default reports them blocked.
 	execFn, denyFn func(pod string, argv []string) (stdout, stderr string, exit int)
 	// failPing makes pod list return 403.
-	failPing atomic.Bool
+	failPing    atomic.Bool
+	partialPods atomic.Bool
 
 	rv           int            // resourceVersion / uid counter
 	podLinger    int            // GETs a deleted pod stays visible (terminating)
@@ -93,6 +94,10 @@ func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && name == "":
 		if kind == "pods" && f.failPing.Load() {
 			http.Error(w, `{"reason":"Forbidden"}`, http.StatusForbidden)
+			return
+		}
+		if kind == "pods" && f.partialPods.Load() {
+			writeJSON(w, map[string]any{"metadata": map[string]string{"continue": "next"}, "items": []any{}})
 			return
 		}
 		sel := r.URL.Query().Get("labelSelector")

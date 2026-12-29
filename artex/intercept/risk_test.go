@@ -7,6 +7,7 @@ import (
 )
 
 func TestScoreRisk(t *testing.T) {
+	t.Parallel()
 	sig := func(i int) string { return shellSignals[i].reason }
 	const (
 		destructive = iota
@@ -124,6 +125,7 @@ func TestScoreRisk(t *testing.T) {
 }
 
 func TestRiskLevelThresholds(t *testing.T) {
+	t.Parallel()
 	for score, want := range map[int]string{0: "low", 29: "low", 30: "medium", 69: "medium", 70: "high", 100: "high"} {
 		if got := riskLevel(score); got != want {
 			t.Errorf("riskLevel(%d) = %s, want %s", score, got, want)
@@ -132,6 +134,7 @@ func TestRiskLevelThresholds(t *testing.T) {
 }
 
 func TestScoreRiskCaseCollidingKeysAndShellQuoting(t *testing.T) {
+	t.Parallel()
 	sig := func(i int) string { return shellSignals[i].reason }
 	const (
 		destructive = iota
@@ -193,6 +196,7 @@ func TestScoreRiskCaseCollidingKeysAndShellQuoting(t *testing.T) {
 }
 
 func TestEffectiveCommandAndScoreRiskShellSendAndExtraTool(t *testing.T) {
+	t.Parallel()
 	sig := func(i int) string { return shellSignals[i].reason }
 	const (
 		destructive = iota

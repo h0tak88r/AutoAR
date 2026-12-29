@@ -8,6 +8,7 @@ import (
 )
 
 func TestResetSettledRunClearsCachedPlannerFrontierGate(t *testing.T) {
+	t.Parallel()
 	p := &agent.Planner{}
 	s := &Server{
 		taskAgents: map[string]*taskAgentBundle{

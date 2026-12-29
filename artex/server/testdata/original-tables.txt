@@ -56,7 +56,7 @@ tool bind_finding_traffic {"agents":["reporter","auto"],"deferred":false,"descri
 tool create_custom_tool {"agents":["auto"],"deferred":false,"description":"ca9b55af34c4bd5f","enabled":true,"exec":{},"key":"create_custom_tool","kind":"builtin","schema":"2db9665dbfb24f59","system":true}
 tool create_mcp {"agents":["auto"],"deferred":false,"description":"be09c4fb3df18f1d","enabled":true,"exec":{},"key":"create_mcp","kind":"builtin","schema":"ec41a1171315797f","system":true}
 tool create_skill {"agents":["auto"],"deferred":false,"description":"195588b4ad0a0291","enabled":true,"exec":{},"key":"create_skill","kind":"builtin","schema":"e4e936b3e0f6c061","system":true}
-tool cve_lookup {"agents":["planner","worker"],"deferred":false,"description":"1f79f932446cbcf4","enabled":true,"exec":{},"key":"cve_lookup","kind":"builtin","schema":"a05e914dccb2a820","system":true}
+tool cve_lookup {"agents":["planner","worker"],"deferred":false,"description":"2f350209b1c3f8f2","enabled":true,"exec":{},"key":"cve_lookup","kind":"builtin","schema":"a05e914dccb2a820","system":true}
 tool delete_assets_by_host {"agents":["auto"],"deferred":false,"description":"12611cb6af7f01e5","enabled":true,"exec":{},"key":"delete_assets_by_host","kind":"builtin","schema":"d7744a403276c6b3","system":true}
 tool diff_identity {"agents":["worker"],"deferred":false,"description":"5aba946d7c2d1db2","enabled":true,"exec":{},"key":"diff_identity","kind":"builtin","schema":"6e13576b061dd753","system":true}
 tool dnslog {"agents":["worker","planner","pentest","assistant"],"deferred":false,"description":"bc47a6e84a9358d3","enabled":true,"exec":{},"key":"dnslog","kind":"builtin","schema":"4cd41d2b4ba138b6","system":true}

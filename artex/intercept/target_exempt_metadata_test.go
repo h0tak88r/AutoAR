@@ -9,6 +9,7 @@ import "testing"
 // refused. The set is internal/managementnet's canonical list; it is repeated
 // here because this package does not depend on that one yet.
 func TestExemptionRefusesEveryMetadataEndpoint(t *testing.T) {
+	t.Parallel()
 	for _, host := range []string{
 		"100.100.100.200", // CGNAT metadata (Alibaba Cloud)
 		"168.63.129.16",   // Azure WireServer

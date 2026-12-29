@@ -311,7 +311,7 @@ scope_rows AS (
 context_assets AS (
   SELECT DISTINCT a.id
   FROM assets a
-  WHERE EXISTS (SELECT 1 FROM context_tasks ctx WHERE ctx.task_id=ANY(a.task_ids))
+  WHERE a.task_ids && ARRAY(SELECT task_id FROM context_tasks)
   UNION
   SELECT ea.asset_id
   FROM exploration_anchors ea

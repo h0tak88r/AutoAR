@@ -6,6 +6,7 @@ import "testing"
 // header-to-variable mapping folds back to -, and an alias of an earlier
 // header is a duplicate.
 func TestParseBedrockGatewayHeadersRejectsReservedAliases(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		"X_Api_Key: value",
 		"Content_Length: 1",

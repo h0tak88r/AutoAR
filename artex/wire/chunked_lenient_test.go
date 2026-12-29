@@ -56,8 +56,10 @@ func serveChunkedThen(t *testing.T, body string, follower string) string {
 // DoRawHTTP must return the lenient body, not truncated, with the verdict, and
 // without the response that followed it inside the body.
 func TestRawHTTPSingleKeepsEachLenientChunkedForm(t *testing.T) {
+	t.Parallel()
 	for _, form := range lenientChunkedForms {
 		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
 			url := serveChunkedThen(t, form.body, followerAnswer)
 			res, err := DoRawHTTP(context.Background(), RawHTTPRequest{Method: "GET", URL: url, TimeoutMS: 1200}, (&net.Dialer{}).DialContext)
 			if err != nil {
@@ -78,8 +80,10 @@ func TestRawHTTPSingleKeepsEachLenientChunkedForm(t *testing.T) {
 
 // A pipelined follower must not be absorbed into the lenient body.
 func TestRawSequenceKeepsEachLenientChunkedForm(t *testing.T) {
+	t.Parallel()
 	for _, form := range lenientChunkedForms {
 		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
 			url := serveChunkedThen(t, form.body, followerAnswer)
 			results, err := DoRawHTTPSequence(context.Background(), []RawHTTPRequest{
 				{Method: "GET", URL: url, TimeoutMS: 1200},
@@ -106,8 +110,10 @@ func TestRawSequenceKeepsEachLenientChunkedForm(t *testing.T) {
 
 // Desync capture must read the responses that follow a lenient carrier.
 func TestDesyncResponsesKeepEachLenientChunkedForm(t *testing.T) {
+	t.Parallel()
 	for _, form := range lenientChunkedForms {
 		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
 			url := serveChunkedThen(t, form.body, followerAnswer+followerAnswer)
 			conn, err := net.Dial("tcp", strings.TrimPrefix(strings.TrimSuffix(url, "/lenient"), "http://"))
 			if err != nil {
@@ -135,6 +141,7 @@ func TestDesyncResponsesKeepEachLenientChunkedForm(t *testing.T) {
 // A lenient carrier must not turn a follower into a missing response: the
 // desync is reported as the status change it is, not as an absent witness.
 func TestDesyncProbeKeepsTheFollowerPastALenientCarrier(t *testing.T) {
+	t.Parallel()
 	addr, closeFn := scriptConnServer(t, 2, func(n int, _ []byte) string {
 		if n == 0 {
 			return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbase"

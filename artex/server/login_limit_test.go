@@ -57,6 +57,7 @@ func failN(t *testing.T, post func(string, string, map[string]string) *httptest.
 }
 
 func TestLoginRateLimitReturns429WithRetryAfter(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	_, post := loginServer(t, clk)
 	const ip = "192.0.2.10:40000"
@@ -92,6 +93,7 @@ func TestLoginRateLimitReturns429WithRetryAfter(t *testing.T) {
 }
 
 func TestLoginSuccessResetsCounter(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	_, post := loginServer(t, clk)
 	const ip = "192.0.2.11:40000"
@@ -107,6 +109,7 @@ func TestLoginSuccessResetsCounter(t *testing.T) {
 }
 
 func TestLoginRateLimitIsPerIP(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	_, post := loginServer(t, clk)
 	failN(t, post, "192.0.2.12:40000", loginMaxAttempts)
@@ -122,6 +125,7 @@ func TestLoginRateLimitIsPerIP(t *testing.T) {
 }
 
 func TestLoginRateLimitIgnoresForwardedFor(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	_, post := loginServer(t, clk)
 	const blocked = "192.0.2.13"
@@ -149,6 +153,7 @@ func mustTrusted(t *testing.T, s string) []netip.Prefix {
 }
 
 func TestParseTrustedProxies(t *testing.T) {
+	t.Parallel()
 	if p, err := ParseTrustedProxies(" "); err != nil || len(p) != 0 {
 		t.Fatalf("empty: %v, %v; want no proxies", p, err)
 	}
@@ -167,6 +172,7 @@ func TestParseTrustedProxies(t *testing.T) {
 }
 
 func TestClientIP(t *testing.T) {
+	t.Parallel()
 	trusted := mustTrusted(t, "127.0.0.1/32,10.0.0.0/8")
 	for _, tc := range []struct {
 		name, remote string
@@ -203,6 +209,7 @@ func TestClientIP(t *testing.T) {
 // Behind a trusted reverse proxy every request arrives from the proxy's address;
 // the limit must still apply per real client.
 func TestLoginRateLimitBehindTrustedProxy(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	s, post := loginServer(t, clk)
 	s.trustedProxies = mustTrusted(t, "127.0.0.1/32")
@@ -230,6 +237,7 @@ func TestLoginRateLimitBehindTrustedProxy(t *testing.T) {
 // The 12-character minimum applies to new passwords only. A hash stored under the
 // old 8-character minimum must still log in.
 func TestEightCharPasswordLogsInButIsRejectedAsNew(t *testing.T) {
+	t.Parallel()
 	if n := len([]rune(oldPassword)); n != 8 {
 		t.Fatalf("oldPassword has %d characters, want 8", n)
 	}
@@ -245,6 +253,7 @@ func TestEightCharPasswordLogsInButIsRejectedAsNew(t *testing.T) {
 }
 
 func TestLoginLimiterSweepsIdleEntries(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	l := newLoginLimiter(clk.now)
 	l.allow("192.0.2.20")
@@ -261,6 +270,7 @@ func TestLoginLimiterSweepsIdleEntries(t *testing.T) {
 }
 
 func TestLoginLimiterCapsEntries(t *testing.T) {
+	t.Parallel()
 	l := newLoginLimiter(newFakeClock().now)
 	for i := 0; i <= loginMaxEntries; i++ {
 		l.allow(fmt.Sprintf("10.%d.%d.%d", i>>16&255, i>>8&255, i&255))
@@ -271,6 +281,7 @@ func TestLoginLimiterCapsEntries(t *testing.T) {
 }
 
 func TestEvictOldestKeepsBlockedEntries(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	l := newLoginLimiter(clk.now)
 	now := clk.now()
@@ -286,6 +297,7 @@ func TestEvictOldestKeepsBlockedEntries(t *testing.T) {
 }
 
 func TestEvictOldestDropsSoonestBlockWhenAllBlocked(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	l := newLoginLimiter(clk.now)
 	now := clk.now()
@@ -325,6 +337,7 @@ func TestHealthHidesVersionWithoutToken(t *testing.T) {
 }
 
 func TestLoginLimiterIPv6PrefixBucketing(t *testing.T) {
+	t.Parallel()
 	t.Run("direct_ipv6_same_64_shares_bucket", func(t *testing.T) {
 		clk := newFakeClock()
 		_, post := loginServer(t, clk)
@@ -377,6 +390,7 @@ func TestLoginLimiterIPv6PrefixBucketing(t *testing.T) {
 }
 
 func TestLoginLimiterGlobalBudget(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	_, post := loginServer(t, clk)
 
@@ -408,7 +422,9 @@ func TestLoginLimiterGlobalBudget(t *testing.T) {
 }
 
 func TestLoginLimiterGlobalBudgetSustainedCompetingTraffic(t *testing.T) {
+	t.Parallel()
 	t.Run("rotating_ipv4_attackers_cannot_starve_operator", func(t *testing.T) {
+		t.Parallel()
 		clk := newFakeClock()
 		_, post := loginServer(t, clk)
 
@@ -459,6 +475,7 @@ func TestLoginLimiterGlobalBudgetSustainedCompetingTraffic(t *testing.T) {
 	})
 
 	t.Run("fresh_ipv6_botnet_cannot_starve_retrying_operator", func(t *testing.T) {
+		t.Parallel()
 		clk := newFakeClock()
 		_, post := loginServer(t, clk)
 
@@ -489,6 +506,7 @@ func TestLoginLimiterGlobalBudgetSustainedCompetingTraffic(t *testing.T) {
 	})
 
 	t.Run("rapid_fire_spam_cannot_promote_and_expired_waiter_releases_slot", func(t *testing.T) {
+		t.Parallel()
 		clk := newFakeClock()
 		l := newLoginLimiter(clk.now)
 		for i := 1; i <= loginGlobalMaxAttempts; i++ {

@@ -53,6 +53,7 @@ func wantProblem(t *testing.T, what, problem, field, cause string) {
 }
 
 func TestHTTPPrecheckURL(t *testing.T) {
+	t.Parallel()
 	for raw, cause := range map[string]string{
 		"":                             urlEmpty,
 		"  ":                           urlEmpty,
@@ -121,6 +122,7 @@ func TestHTTPPrecheckURL(t *testing.T) {
 }
 
 func TestHTTPPrecheckPathAndQuery(t *testing.T) {
+	t.Parallel()
 	for target, refused := range map[string]bool{
 		"/<TARGET>/x":                    true,
 		"/a?u=<target-url>":              true,
@@ -209,6 +211,7 @@ func TestHTTPPrecheckPathAndQuery(t *testing.T) {
 }
 
 func TestHTTPPrecheckCredentials(t *testing.T) {
+	t.Parallel()
 	type header = map[string]string
 	call := func(name, value string) string {
 		return httpCallProblem("RawHTTP", precheckInput(t, map[string]any{"url": "http://a.example/", "headers": []header{{"name": "Accept", "value": "*/*"}, {"name": name, "value": value}}}))
@@ -266,6 +269,7 @@ func TestHTTPPrecheckCredentials(t *testing.T) {
 }
 
 func TestHTTPPrecheckJudgesOnlyWhatIsSent(t *testing.T) {
+	t.Parallel()
 	type m = map[string]any
 	ok, bad := m{"url": "http://a.example/x"}, m{"url": "http://<TARGET>/x"}
 	badHeader := []m{{"name": "Authorization", "value": "Bearer <TOKEN>"}}
@@ -334,6 +338,7 @@ func TestHTTPPrecheckJudgesOnlyWhatIsSent(t *testing.T) {
 // Every refusal is one constant text per field and cause, so the same mistake is
 // recognised as a repeat, and no value of the call gets into it.
 func TestHTTPPrecheckRefusalHoldsNoValue(t *testing.T) {
+	t.Parallel()
 	for _, in := range []string{
 		`{"url":"s3cr3t.example/x"}`, `{"url":"http://:s3cr3t/"}`, `{"url":"http://<s3cr3t>/"}`, `{"url":"http://a/s3cr3t?x=<TARGET>"}`,
 		`{"url":"http://a/s3cr3t","headers":[{"name":"Cookie","value":"a=s3cr3t; b=<TOKEN>"}]}`,
@@ -368,6 +373,7 @@ func urlTool(name string, ran *[]string, mu *sync.Mutex) actool.CoreTool {
 // A refused call reaches neither the inner hooks nor the tool, is marked as a
 // refusal of the platform, and the next call works.
 func TestHTTPPrecheckRunsBeforeTheOtherHooks(t *testing.T) {
+	t.Parallel()
 	var pre, post, stop int
 	var ran []string
 	var mu sync.Mutex
@@ -412,6 +418,7 @@ func (h passingHooks) PreToolUse(context.Context, string, []byte) (bool, string,
 }
 
 func TestHTTPPrecheckWithoutInnerHooks(t *testing.T) {
+	t.Parallel()
 	h := httpPrecheckHooks{}
 	if block, _, _ := h.PreToolUse(t.Context(), "WebFetch", []byte(`{"url":"http://a.example/"}`)); block {
 		t.Error("a correct call was refused")
@@ -428,6 +435,7 @@ func TestHTTPPrecheckWithoutInnerHooks(t *testing.T) {
 // The mode the check judges has to be the one the tool runs: a call the check calls
 // empty has to be refused by the tool too.
 func TestHTTPPrecheckAgreesWithTheTools(t *testing.T) {
+	t.Parallel()
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, &fakeWireRecorder{})
 	ts := NewToolSet(nil, "worker")
 	for _, tc := range []struct {

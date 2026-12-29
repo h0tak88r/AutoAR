@@ -3,6 +3,7 @@ package db
 import "testing"
 
 func TestAssetRowLabelBracketsIPv6ServicePort(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		row  assetRow
 		want string

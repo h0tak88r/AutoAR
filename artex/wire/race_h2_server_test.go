@@ -25,6 +25,7 @@ import (
 // on everything it reads, and checks that both requests arrive intact and are
 // answered.
 func TestH2SinglePacketSendsRequestsAStrictServerAccepts(t *testing.T) {
+	t.Parallel()
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
 		Certificates: []tls.Certificate{selfSignedForTest(t)},
 		NextProtos:   []string{"h2"},

@@ -43,6 +43,7 @@ func ragNames(tools []actool.CoreTool) (out []string) {
 const ragQuery = "Find SQL injection in the web login form"
 
 func TestToolRAGRanksInjectionAboveScan(t *testing.T) {
+	t.Parallel()
 	ranked, err := rankTools(ragQuery, ragCatalog(5), bm25Score)
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +58,7 @@ func TestToolRAGRanksInjectionAboveScan(t *testing.T) {
 }
 
 func TestToolRAGCoreKeptAndKRespected(t *testing.T) {
+	t.Parallel()
 	keep := toolRAGKeep(nil)
 	for _, k := range []int{1, 3} {
 		out, projected, err := projectTools(ragQuery, ragCatalog(25), keep, k, bm25Score)
@@ -114,6 +116,7 @@ func TestToolRAGNeverSelectsUnboundOrDisabled(t *testing.T) {
 }
 
 func TestToolRAGFallbacks(t *testing.T) {
+	t.Parallel()
 	keep := toolRAGKeep(nil)
 	failing := func(string, []actool.CoreTool) ([]float64, error) { return nil, errors.New("boom") }
 	for name, c := range map[string]struct {
@@ -130,6 +133,7 @@ func TestToolRAGFallbacks(t *testing.T) {
 }
 
 func TestToolRAGDeterministic(t *testing.T) {
+	t.Parallel()
 	keep := toolRAGKeep(nil)
 	// "zzz" matches nothing: every candidate ties at 0 and the name tie-break decides.
 	for _, q := range []string{ragQuery, "zzz"} {
@@ -205,6 +209,7 @@ func TestToolRAGKeepsExecutionAndOperatorTools(t *testing.T) {
 // Pins the keep set beyond the core list: harness tools, Skill and deferred names
 // are never hidden, even when the query matches something else.
 func TestToolRAGKeepsHarnessSkillAndDeferred(t *testing.T) {
+	t.Parallel()
 	in := append(ragCatalog(15), actool.DefaultTools()...)
 	in = append(in, ragTool("Skill", "Load a skill"), ragTool("mcp__srv__crawl", "Crawl pages"))
 	out, projected, err := projectTools(ragQuery, in, toolRAGKeep([]string{"mcp__srv__crawl"}), 1, bm25Score)

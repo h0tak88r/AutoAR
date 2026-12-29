@@ -19,6 +19,7 @@ import (
 // of the whole feature — norma must propagate the caller's context down to
 // http.NewRequestWithContext.
 func TestCapturePropagatesThroughNormaProvider(t *testing.T) {
+	t.Parallel()
 	sse := strings.Join([]string{
 		`event: message_start`,
 		`data: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":11,"output_tokens":1}}}`,

@@ -66,6 +66,7 @@ func probeBlocks(n int) []block {
 }
 
 func TestPrepareBlocksBoundsConcurrency(t *testing.T) {
+	t.Parallel()
 	p := &probeCompactionProvider{delay: 25 * time.Millisecond}
 	c := NewCompactor(p, "test-model")
 	blocks := probeBlocks(20)
@@ -220,6 +221,7 @@ func (p *barrierCompactionProvider) Complete(ctx context.Context, _ llm.Completi
 }
 
 func TestMajorCompactionPreparesMultiBlockBatchConcurrently(t *testing.T) {
+	t.Parallel()
 	// crossed puts both replacement blocks behind the same pair of stale
 	// digests, producing one atomic batch with two blocks.
 	state := &majorFakeState{twoBlocks: true, crossed: true}

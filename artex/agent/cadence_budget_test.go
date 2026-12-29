@@ -9,6 +9,7 @@ import (
 )
 
 func TestPlannerTimeBudgetRenderingAndFocusThreshold(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_800_000_000, 0)
 	cases := []struct {
 		name      string
@@ -56,6 +57,7 @@ func TestPlannerTimeBudgetRenderingAndFocusThreshold(t *testing.T) {
 }
 
 func TestSeedIntentBudgetCaps(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name               string
 		taskTimeoutSeconds int

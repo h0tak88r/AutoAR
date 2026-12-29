@@ -9,6 +9,7 @@ import (
 )
 
 func TestCoverageEpochsNext(t *testing.T) {
+	t.Parallel()
 	at := func(inputs string, bounds ...int64) coverageEpochs {
 		return coverageEpochs{Bounds: bounds, Inputs: inputs}
 	}
@@ -39,6 +40,7 @@ func TestCoverageEpochsNext(t *testing.T) {
 
 // Late cells stay open cells, come last and gate nothing.
 func TestFrontierSummaryLateCells(t *testing.T) {
+	t.Parallel()
 	cell := func(surface string, late, device bool, state string) FrontierCell {
 		return FrontierCell{Surface: surface, RiskArea: "injection", State: state, Late: late, RequiresDevice: device}
 	}
@@ -56,6 +58,7 @@ func TestFrontierSummaryLateCells(t *testing.T) {
 }
 
 func TestSaysMissingAuth(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{
 		"No credentials were provided", "needs a second user account", "Requires authentication", "login required", "without a valid session",
 		"every request got 401", "HTTP 401 on all routes", "admin account not available", "we are not logged in", "missing access token",
@@ -75,6 +78,7 @@ func TestSaysMissingAuth(t *testing.T) {
 }
 
 func TestBuildCoverageResidual(t *testing.T) {
+	t.Parallel()
 	cells := []FrontierCell{
 		{Surface: "https://a.test/x", RiskArea: "injection", Vector: "http:get", State: FrontierStateUntested},
 		{Surface: "https://a.test/x", RiskArea: "injection", Vector: "http:post", State: FrontierStateUntested},

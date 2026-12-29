@@ -13,6 +13,7 @@ import (
 // WebFetch, the shared browser and HTTP custom tools build their policy from
 // SandboxRunInfo, so the block rules must travel with it.
 func TestSandboxEgressPolicyAppliesDenyRules(t *testing.T) {
+	t.Parallel()
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
 		TaskID:       "802",
 		ScopeDomains: []string{"example.com"},
@@ -44,6 +45,7 @@ func TestSandboxEgressPolicyAppliesDenyRules(t *testing.T) {
 // TestSandboxEgressPolicyFailsClosedOnBadDenyRule: an unparseable block rule
 // must not widen egress. The fallback policy allows nothing.
 func TestSandboxEgressPolicyFailsClosedOnBadDenyRule(t *testing.T) {
+	t.Parallel()
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
 		TaskID:       "802",
 		ScopeDomains: []string{"example.com"},
@@ -58,6 +60,7 @@ func TestSandboxEgressPolicyFailsClosedOnBadDenyRule(t *testing.T) {
 // TestSandboxEgressPolicyRefreshesDenyRules: a block rule saved while a task is
 // running must stop the next panel-side check, not wait for a new run.
 func TestSandboxEgressPolicyRefreshesDenyRules(t *testing.T) {
+	t.Parallel()
 	var deny []sandbox.DenyRule
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
 		TaskID:       "802-refresh",

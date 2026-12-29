@@ -16,6 +16,7 @@ import (
 // own, says so: Go reports a SERVFAIL on A next to an empty AAAA as not found.
 // The two families are asked in parallel.
 func TestLookupBothFamiliesConfirmsNotFound(t *testing.T) {
+	t.Parallel()
 	notFound := &net.DNSError{Err: "no such host", Name: "x.example", IsNotFound: true}
 	servfail := &net.DNSError{Err: "server misbehaving", Name: "x.example", IsTemporary: true}
 	addr := netip.MustParseAddr("203.0.113.7")
@@ -94,6 +95,7 @@ func resolverCalls(r *fakeResolver, host string) int {
 // every task of the process, so a name that is resolved once must not stay in
 // the cache for the life of the process.
 func TestResolveCacheDoesNotKeepEveryNameItResolved(t *testing.T) {
+	t.Parallel()
 	res := newFakeResolver()
 	c := newResolveCache(res)
 	ctx := context.Background()
@@ -114,6 +116,7 @@ func TestResolveCacheDoesNotKeepEveryNameItResolved(t *testing.T) {
 // answer that was just paid for, so the newest name is served without a second
 // lookup.
 func TestResolveCacheKeepsTheAnswerItJustResolved(t *testing.T) {
+	t.Parallel()
 	res := newFakeResolver()
 	c := newResolveCache(res)
 	ctx := context.Background()
@@ -136,6 +139,7 @@ func TestResolveCacheKeepsTheAnswerItJustResolved(t *testing.T) {
 // TestResolveCacheKeepsEveryNameUnderTheBound: the bound only starts to drop
 // answers once it is reached.
 func TestResolveCacheKeepsEveryNameUnderTheBound(t *testing.T) {
+	t.Parallel()
 	res := newFakeResolver()
 	c := newResolveCache(res)
 	ctx := context.Background()
@@ -160,6 +164,7 @@ func TestResolveCacheKeepsEveryNameUnderTheBound(t *testing.T) {
 // TestResolveCacheDropsAnAnswerPastItsTTL: an expired answer is resolved again,
 // and fresh skips an answer that is still live.
 func TestResolveCacheDropsAnAnswerPastItsTTL(t *testing.T) {
+	t.Parallel()
 	res := newFakeResolver()
 	res.answers["h.example"] = []string{"93.184.216.34"}
 	c := newResolveCache(res)
@@ -193,6 +198,7 @@ func TestResolveCacheDropsAnAnswerPastItsTTL(t *testing.T) {
 // cache already holds replaces that answer. It needs no room, so it must not
 // cost another live name its place.
 func TestResolveCacheRefreshingAnAnswerKeepsItsRoom(t *testing.T) {
+	t.Parallel()
 	res := newFakeResolver()
 	c := newResolveCache(res)
 	ctx := context.Background()

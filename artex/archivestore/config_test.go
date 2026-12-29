@@ -45,6 +45,7 @@ func TestArchiveStorageEnvironment(t *testing.T) {
 }
 
 func TestArchiveEndpointValidation(t *testing.T) {
+	t.Parallel()
 	config := Config{Bucket: "test", AccessKey: "test-key", SecretKey: "test-secret"}
 	for _, endpoint := range []string{"https://objects.example.test", "http://127.0.0.1:9000", "http://127.0.0.2:9000", "http://[::1]:9000", "http://localhost:9000"} {
 		config.Endpoint = endpoint
@@ -63,12 +64,14 @@ func TestArchiveEndpointValidation(t *testing.T) {
 }
 
 func TestArchiveLocationRoundTripsConfiguredPrefix(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct{ prefix, escaped string }{
 		{"exports/100% complete", "exports/100%25%20complete"},
 		{"exports/literal%2Ffolder", "exports/literal%252Ffolder"},
 		{"exports/資料", "exports/%E8%B3%87%E6%96%99"},
 	} {
 		t.Run(tt.prefix, func(t *testing.T) {
+			t.Parallel()
 			store, err := New(Config{
 				Endpoint: "https://objects.example.test", Bucket: "test",
 				AccessKey: "test-key", SecretKey: "test-secret", Prefix: tt.prefix,
@@ -90,6 +93,7 @@ func TestArchiveLocationRoundTripsConfiguredPrefix(t *testing.T) {
 }
 
 func TestArchiveEncryptionConfiguration(t *testing.T) {
+	t.Parallel()
 	c := Config{Endpoint: "https://objects.example.test", Bucket: "test", AccessKey: "test", SecretKey: "test"}
 	for _, mode := range []string{"none", "invalid"} {
 		c.SSE = mode

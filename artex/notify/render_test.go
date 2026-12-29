@@ -7,6 +7,7 @@ import (
 )
 
 func TestTruncateBytesKeepsValidUTF8(t *testing.T) {
+	t.Parallel()
 	// This is the most critical invariant of the package. WeCom limits by
 	// **bytes**, and a multi-byte character takes several bytes; any
 	// implementation that cuts raw bytes will split a character in half,
@@ -37,6 +38,7 @@ func TestTruncateBytesKeepsValidUTF8(t *testing.T) {
 }
 
 func TestTruncateBytesZeroMeansUnlimited(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x", 10000)
 	if got := TruncateBytes(long, 0); got != long {
 		t.Fatal("max=0 should mean unlimited")
@@ -47,6 +49,7 @@ func TestTruncateBytesZeroMeansUnlimited(t *testing.T) {
 }
 
 func TestTruncateBytesEllipsisBudget(t *testing.T) {
+	t.Parallel()
 	// When max is smaller than the ellipsis itself, appending the ellipsis must
 	// not push the result over the limit.
 	got := TruncateBytes("abcdefgh", 1)
@@ -60,6 +63,7 @@ func TestTruncateBytesEllipsisBudget(t *testing.T) {
 }
 
 func TestTruncateRunesCountsCharactersNotBytes(t *testing.T) {
+	t.Parallel()
 	// The difference in convention from TruncateBytes must be preserved: Telegram
 	// limits by characters, and the byte convention would cut a multi-byte
 	// message down to a fraction.
@@ -75,6 +79,7 @@ func TestTruncateRunesCountsCharactersNotBytes(t *testing.T) {
 }
 
 func TestOneLineCollapsesWhitespace(t *testing.T) {
+	t.Parallel()
 	got := OneLine("first line\n\nsecond line\twith tab   spaces", 0)
 	if strings.ContainsAny(got, "\n\t") {
 		t.Fatalf("should collapse all whitespace, got %q", got)
@@ -90,6 +95,7 @@ func TestOneLineCollapsesWhitespace(t *testing.T) {
 }
 
 func TestTruncateHTMLNeverCutsTagInHalf(t *testing.T) {
+	t.Parallel()
 	// Truncating HTML directly can cut out a fragment like `<a href="htt`, and
 	// the platform will reject the whole message.
 	s := `<b>Title</b>bodybodybody<a href="https://example.com/very/long/path">View details</a>`
@@ -107,6 +113,7 @@ func TestTruncateHTMLNeverCutsTagInHalf(t *testing.T) {
 }
 
 func TestAssetLineOmitsExcess(t *testing.T) {
+	t.Parallel()
 	if got := assetLine(nil, 3); got != "" {
 		t.Fatalf("no assets should return an empty string, got %q", got)
 	}
@@ -124,6 +131,7 @@ func TestAssetLineOmitsExcess(t *testing.T) {
 }
 
 func TestSeverityAndStatusLabels(t *testing.T) {
+	t.Parallel()
 	if AtLeast("", "low") {
 		t.Fatal("an empty severity has ordinal 0 and should be stopped by any threshold")
 	}
@@ -146,6 +154,7 @@ func TestSeverityAndStatusLabels(t *testing.T) {
 // reject the **whole** message — and oversized digest messages are common enough
 // that the cost is too high.
 func TestTruncateHTMLNeverCutsEntity(t *testing.T) {
+	t.Parallel()
 	s := "aaaa&amp;bbbb&lt;cccc&quot;dddd"
 	for max := 1; max <= utf8.RuneCountInString(s)+2; max++ {
 		got := TruncateHTML(s, max)
@@ -160,6 +169,7 @@ func TestTruncateHTMLNeverCutsEntity(t *testing.T) {
 }
 
 func TestTruncateHTMLKeepsEllipsisAfterBackingOff(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		s    string
 		max  int
@@ -176,6 +186,7 @@ func TestTruncateHTMLKeepsEllipsisAfterBackingOff(t *testing.T) {
 }
 
 func TestTruncateHTMLMarksEveryCut(t *testing.T) {
+	t.Parallel()
 	s := `<b>Title</b> a &amp; b <a href="https://example.com/x">View</a>`
 	n := utf8.RuneCountInString(s)
 	for max := 1; max < n; max++ {

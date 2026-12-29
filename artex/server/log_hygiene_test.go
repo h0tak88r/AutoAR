@@ -240,6 +240,7 @@ func TestInvalidStoredGlobalProxyIsLoggedWithoutCredentials(t *testing.T) {
 }
 
 func TestProxyWithoutCredentials(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{
 		"":                                     "",
 		"http://127.0.0.1:8788":                "http://127.0.0.1:8788",
@@ -259,6 +260,7 @@ func TestProxyWithoutCredentials(t *testing.T) {
 }
 
 func TestMaskURLCredentials(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"plain line, no URL":                                  "plain line, no URL",
 		"proxy http://user:pass@proxy.test:3128 attached":     "proxy http://user:xxxxx@proxy.test:3128 attached",

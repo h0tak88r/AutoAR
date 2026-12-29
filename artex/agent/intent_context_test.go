@@ -96,6 +96,7 @@ func TestIntentContextSurvivesLargeGraphAndPaginates(t *testing.T) {
 }
 
 func TestWorkerOverviewBoundsHistoricalDigests(t *testing.T) {
+	t.Parallel()
 	text := renderWorkerGraphOverview(map[string]any{"planning_continuations": map[string]any{"unrelated": "candidate-only"}, "cold_digests": []map[string]any{{"id": int64(7), "body": strings.Repeat("历史", 1000), "member_count": 80}}}, newDataEnvelope())
 	if strings.Contains(text, "candidate-only") || len([]rune(text)) > 2500 || !strings.Contains(text, "body_truncated") || !strings.Contains(text, "expand_digest") {
 		t.Fatal("unbounded historical worker input", len([]rune(text)))

@@ -22,6 +22,7 @@ func hasSkillTool(tools []actool.CoreTool) bool {
 }
 
 func TestTasklessDomainRegistryOmitsCVELookup(t *testing.T) {
+	t.Parallel()
 	tools := agent.NewToolSet(nil, "").AllDomainTools()
 	registry := domainRegistryFromTools(tools)
 	if _, ok := registry["cve_lookup"]; ok {

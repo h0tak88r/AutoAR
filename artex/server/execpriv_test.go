@@ -7,6 +7,7 @@ import (
 )
 
 func TestResolveExecPrivilegeNegativeUIDDisables(t *testing.T) {
+	t.Parallel()
 	p, err := ResolveExecPrivilege(-1, DefaultExecGID, true)
 	if err != nil {
 		t.Fatalf("explicit disable must not fail: %v", err)
@@ -17,6 +18,7 @@ func TestResolveExecPrivilegeNegativeUIDDisables(t *testing.T) {
 }
 
 func TestResolveExecPrivilegeRefusesRootIdentity(t *testing.T) {
+	t.Parallel()
 	for _, c := range [][2]int{{0, DefaultExecGID}, {DefaultExecUID, 0}} {
 		if _, err := ResolveExecPrivilege(c[0], c[1], true); err == nil {
 			t.Fatalf("uid %d gid %d: root identity must be refused", c[0], c[1])
@@ -27,6 +29,7 @@ func TestResolveExecPrivilegeRefusesRootIdentity(t *testing.T) {
 // Without root the drop cannot be applied: an explicit request is a startup error
 // (fail closed), the default degrades to a disabled privilege.
 func TestResolveExecPrivilegeWithoutRoot(t *testing.T) {
+	t.Parallel()
 	if serverIsRoot() && execPrivilegeSupported() {
 		t.Skip("needs a process that cannot switch identity")
 	}
@@ -53,6 +56,7 @@ func TestResolveExecPrivilegeAsRoot(t *testing.T) {
 }
 
 func TestExecDropCommandDisabledKeepsCommand(t *testing.T) {
+	t.Parallel()
 	cmd, args, err := execDropCommand(ExecPrivilege{}, "npx", []string{"-y", "pkg"})
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +67,7 @@ func TestExecDropCommandDisabledKeepsCommand(t *testing.T) {
 }
 
 func TestExecDropCommandWrapsForShim(t *testing.T) {
+	t.Parallel()
 	p := ExecPrivilege{Enabled: true, UID: 10001, GID: 10002}
 	_, args, err := execDropCommand(p, "npx", []string{"-y", "pkg"})
 	if err != nil {
@@ -75,6 +80,7 @@ func TestExecDropCommandWrapsForShim(t *testing.T) {
 }
 
 func TestWithExecPrivilegeSetsServerField(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	p := ExecPrivilege{Enabled: true, UID: 10001, GID: 10001}
 	WithExecPrivilege(p)(s)
@@ -84,6 +90,7 @@ func TestWithExecPrivilegeSetsServerField(t *testing.T) {
 }
 
 func TestSealedEnvRoundTripKeepsEmptyAndMultiline(t *testing.T) {
+	t.Parallel()
 	in := []string{
 		"ARTEX_PG_DSN=postgres://u:p@h/db?sslmode=disable\nsecond line\ttab",
 		"ARTEX_SECRET_KEY=",
@@ -100,6 +107,7 @@ func TestSealedEnvRoundTripKeepsEmptyAndMultiline(t *testing.T) {
 }
 
 func TestSealedEnvRejectsForeignNames(t *testing.T) {
+	t.Parallel()
 	if _, err := decodeSealedEnv([]byte("PATH=/bin\x00")); err == nil {
 		t.Fatal("a name outside secretEnv must be rejected")
 	}
@@ -109,6 +117,7 @@ func TestSealedEnvRejectsForeignNames(t *testing.T) {
 }
 
 func TestWithoutSecretEnvDropsOnlySecrets(t *testing.T) {
+	t.Parallel()
 	env := []string{"PATH=/bin", "ARTEX_PG_DSN=x", "HOME=/root", "OPENAI_API_KEY=", "ARTEX_SECRET_KEY=y"}
 	got := withoutSecretEnv(env)
 	want := []string{"PATH=/bin", "HOME=/root"}

@@ -10,6 +10,7 @@ import (
 )
 
 func TestFirstPartySourcePaths(t *testing.T) {
+	t.Parallel()
 	for rel, want := range map[string]bool{
 		"app.py": true, "./src/app.py": true, "src/api/orders.ts": true, "web/App.jsx": true, "src/main/java/a/Order.java": true,
 		"src\\win\\app.go": true, "attest/latest.go": true, "src/contest.py": true, "src/Contest.php": true,
@@ -32,6 +33,7 @@ func TestFirstPartySourcePaths(t *testing.T) {
 }
 
 func TestFirstPartySourceContent(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x", 1200)
 	for name, tc := range map[string]struct {
 		data  string
@@ -61,6 +63,7 @@ func TestFirstPartySourceContent(t *testing.T) {
 }
 
 func TestFirstPartySourceParsers(t *testing.T) {
+	t.Parallel()
 	src := strings.Join([]string{
 		"func (d *Reader) DecodeOrder(b []byte) {}", // 1
 		"def parse_invoice(raw):",
@@ -88,6 +91,7 @@ func TestFirstPartySourceParsers(t *testing.T) {
 // The list of files is a by-product: the document, its hash and what else the
 // extraction finds stay as they were.
 func TestExtractListsFirstPartyFiles(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeFixture(t, root, "src/app.py", "@app.route('/a')\ndef a():\n    pass\n")
 	writeFixture(t, root, "tests/test_app.py", "@app.route('/t')\ndef t():\n    pass\n")

@@ -62,6 +62,7 @@ func (r *exactHostRows) Next(dest []driver.Value) error {
 }
 
 func TestExactHostScopeSupport(t *testing.T) {
+	t.Parallel()
 	if !taskScopeAllowedForTurbo(nil, "exact_host", "api.example.com", "", "", nil) {
 		t.Fatal("exact_host should be allowed for Turbo when no block rules match")
 	}

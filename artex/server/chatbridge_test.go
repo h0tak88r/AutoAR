@@ -605,6 +605,7 @@ func (t *offsetBridgeTransport) Poll(_ context.Context, _ map[string]any, offset
 }
 
 func TestChatBridgeStepTransientReloadRetainsUnprocessedUpdates(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	errTransient := errors.New("temporary database error")
 	cfg := json.RawMessage(`{"bot_token":"x"}`)

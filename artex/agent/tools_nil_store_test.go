@@ -15,6 +15,7 @@ import (
 // called with nil stores: a nil deref here runs on the harness's own goroutine,
 // out of reach of every recover() in the server, and kills the whole process.
 func TestDomainToolsSurviveNilStores(t *testing.T) {
+	t.Parallel()
 	inputs := []string{
 		`{}`,
 		`{"id":379,"asset_id":1,"goal_id":1,"evidence_id":1,"intent_id":1,"node_id":1,"work_id":1,` +
@@ -39,6 +40,7 @@ func TestDomainToolsSurviveNilStores(t *testing.T) {
 // node_detail is the one that took the process down; assert it now answers with a
 // usable refusal rather than dying.
 func TestExplorationToolRefusesWithoutTask(t *testing.T) {
+	t.Parallel()
 	ts := NewToolSet(nil, "")
 	res, err := ts.NodeDetailTool().Call(context.Background(), json.RawMessage(`{"id":379}`), nil)
 	if err != nil {
@@ -52,6 +54,7 @@ func TestExplorationToolRefusesWithoutTask(t *testing.T) {
 // A panicking tool must degrade to a tool error: the run continues and the process
 // survives, instead of the supervisor restarting into the same crash on replay.
 func TestGuardPanicConvertsPanicToToolError(t *testing.T) {
+	t.Parallel()
 	boom := actool.Build(actool.Spec{
 		Name: "boom",
 		Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {

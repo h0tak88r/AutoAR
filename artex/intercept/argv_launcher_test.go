@@ -13,6 +13,7 @@ import (
 // proxychains rm, and screen was missing from the denylist altogether even
 // though tmux is on it.
 func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []string{
 		`toybox rm -rf /tmp/x`,
 		`unbuffer rm -rf /tmp/x`,
@@ -216,6 +217,7 @@ func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
 }
 
 func TestArgvDenyRuleUnwrapsAdditionalLaunchers(t *testing.T) {
+	t.Parallel()
 	matched := []string{
 		`bwrap --ro-bind / / nmap x.htb`,
 		`bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all -- nmap x.htb`,

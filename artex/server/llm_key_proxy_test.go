@@ -12,6 +12,7 @@ import (
 )
 
 func TestLLMTestDoesNotSendSavedCredentialsThroughChangedProxy(t *testing.T) {
+	t.Parallel()
 	endpoint, endpointHits, _ := keyRecorder(t)
 	var hits atomic.Int32
 	var key, custom atomic.Value

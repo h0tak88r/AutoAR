@@ -21,6 +21,7 @@ import (
 // pausing task 1 must select task 1's processes only, never task 10's, a
 // process the server did not start, or a shared process such as the browser.
 func TestSelectTaskProcsKeepsOtherTasks(t *testing.T) {
+	t.Parallel()
 	exe := []int{10001, 10001, 10001, 10001}
 	root := []int{0, 0, 0, 0}
 	procs := []procEntry{

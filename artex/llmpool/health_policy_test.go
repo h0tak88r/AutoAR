@@ -79,3 +79,39 @@ func TestZeroPolicyKeepsDefaults(t *testing.T) {
 		checkCooldown(t, reg, time.Minute)
 	})
 }
+
+// Calls that were already running when the breaker opened fail too. They report
+// the same outage, so they must not move the profile up the cooldown ladder: only
+// a failure after the cooldown ended says that the profile is still broken.
+func TestFailuresWhileOpenKeepTheCooldown(t *testing.T) {
+	for _, hard := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			var saved State
+			reg := NewRegistry(func(_ int64, st State) { saved = st }, nil)
+			if !reg.Trip(1, "first", true) {
+				t.Fatal("a hard failure did not open the breaker")
+			}
+			time.Sleep(10 * time.Second)
+			for range 2 * softTripAfter {
+				if reg.Trip(1, "late", hard) {
+					t.Fatalf("hard=%v: a failure while open reported a new trip", hard)
+				}
+			}
+			st := reg.Get(1)
+			if st.Trips != 1 || st.Fails != 0 {
+				t.Fatalf("hard=%v: state = %+v, want one trip and no counted failures", hard, st)
+			}
+			// The latest error is still what the operator sees, also after a restart.
+			if st.LastError != "late" || !st.LastAt.Equal(time.Now()) || saved != st {
+				t.Fatalf("hard=%v: state = %+v, saved = %+v, want the latest error in both", hard, st, saved)
+			}
+			checkCooldown(t, reg, time.Minute-10*time.Second)
+
+			// The probe after the cooldown still climbs the ladder.
+			if !reg.Trip(1, "again", true) {
+				t.Fatal("a hard failure after the cooldown did not open the breaker")
+			}
+			checkCooldown(t, reg, 5*time.Minute)
+		})
+	}
+}

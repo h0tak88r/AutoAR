@@ -53,6 +53,46 @@ func stripHostPort(v string) string {
 	return v
 }
 
+// NormalizeTaskScopeDomain returns the exact domain key that AddAgentScope and
+// AddOperatorScope store for a domain-based task_scope kind ("root_domain",
+// "subdomain", or "exact_host"), applying stripHostPort, DomainKey, and (for
+// root_domain) RootDomain extraction.
+func NormalizeTaskScopeDomain(kind, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", fmt.Errorf("value must not be empty")
+	}
+	switch kind {
+	case "root_domain":
+		d := DomainKey(stripHostPort(value))
+		if strings.Contains(d, "=") {
+			return "", fmt.Errorf("invalid root domain: %s", value)
+		}
+		root, _ := RootDomain(d)
+		if root == "" {
+			root = d
+		}
+		if root == "" {
+			return "", fmt.Errorf("invalid root domain: %s", value)
+		}
+		return root, nil
+	case "subdomain":
+		d := DomainKey(stripHostPort(value))
+		if d == "" || strings.Contains(d, "=") {
+			return "", fmt.Errorf("invalid subdomain: %s", value)
+		}
+		return d, nil
+	case "exact_host":
+		d := DomainKey(stripHostPort(value))
+		if d == "" || net.ParseIP(d) != nil || strings.ContainsAny(d, "*= \t") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
+			return "", fmt.Errorf("invalid exact host: %s", value)
+		}
+		return d, nil
+	default:
+		return "", fmt.Errorf("unsupported kind: %s", kind)
+	}
+}
+
 // ipToHostCIDR turns a bare IP into its single-host CIDR (/32 or /128). "" if invalid.
 // The address is written in canonical form: an IPv4-mapped IPv6 address as its
 // IPv4 address, IPv6 in lower case and compressed. The cidr cast rejects a v4
@@ -198,8 +238,18 @@ func (s *AssetStore) upsertTaskScope(ts TaskScope) error {
 // Rule: scope granularity follows the asset's own type. taskID<=0 → no-op.
 // The asset comes from target-derived content, so the row counts toward coverage and
 // list_untested_assets only under a declared domain or IP root (declaredScopeFilter).
+// The row is stored without a reason; the agent write paths call AddAutoScopeWithReason.
 func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip string) error {
-	if taskID <= 0 {
+	return s.AddAutoScopeWithReason(taskID, assetType, domain, rawURL, ip, "")
+}
+
+// AddAutoScopeWithReason is AddAutoScope with the row's origin stored as its reason.
+// source='auto' says only that the row was derived from an asset registered through
+// insert_assets or targeted by an intent. It does not say how that asset was found,
+// so the reason is the row's only record of what produced it (#1583). A row that
+// already exists keeps the reason of its first writer.
+func (s *AssetStore) AddAutoScopeWithReason(taskID int64, assetType, domain, rawURL, ip, reason string) error {
+	if s == nil || taskID <= 0 {
 		return nil
 	}
 	if s.tx == nil && s.db != nil {
@@ -210,7 +260,7 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		}
 		defer tx.Rollback() //nolint:errcheck
 		scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
-		if err := scoped.AddAutoScope(taskID, assetType, domain, rawURL, ip); err != nil {
+		if err := scoped.AddAutoScopeWithReason(taskID, assetType, domain, rawURL, ip, reason); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -246,6 +296,7 @@ func (s *AssetStore) AddAutoScope(taskID int64, assetType, domain, rawURL, ip st
 		return nil
 	}
 	ts.Source = "auto"
+	ts.Reason = strings.TrimSpace(reason)
 	promote, err := s.shouldTurboPromote(taskID, ts)
 	if err != nil {
 		return err
@@ -386,32 +437,15 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 			return ts, fmt.Errorf("company does not exist: %s (confirm with list_companies first, or create the company)", value)
 		}
 		ts.CompanyID = &comp.ID
-	case "root_domain":
-		d := DomainKey(stripHostPort(value))
-		if strings.Contains(d, "=") {
-			return ts, fmt.Errorf("invalid root domain: %s", value)
-		}
-		root, _ := RootDomain(d)
-		if root == "" {
-			root = d
-		}
-		if root == "" {
-			return ts, fmt.Errorf("invalid root domain: %s", value)
-		}
-		ts.Domain = root
-	case "subdomain":
-		d := DomainKey(stripHostPort(value))
-		if d == "" || strings.Contains(d, "=") {
-			return ts, fmt.Errorf("invalid subdomain: %s", value)
+	case "root_domain", "subdomain", "exact_host":
+		d, err := NormalizeTaskScopeDomain(kind, value)
+		if err != nil {
+			return ts, err
 		}
 		ts.Domain = d
-	case "exact_host":
-		d := DomainKey(stripHostPort(value))
-		if d == "" || net.ParseIP(d) != nil || strings.ContainsAny(d, "*= \t") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
-			return ts, fmt.Errorf("invalid exact host: %s", value)
+		if kind == "exact_host" {
+			ts.Kind = "exact_host"
 		}
-		ts.Domain = d
-		ts.Kind = "exact_host"
 	case "ip", "cidr":
 		normKind, normNet, err := parseTaskScopeIPCIDR(ts.Kind, value)
 		if err != nil {

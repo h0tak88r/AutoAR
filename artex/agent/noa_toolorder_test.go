@@ -35,6 +35,7 @@ func brokenNoaProjection() []llm.Message {
 }
 
 func TestOrderNoaToolResultsMovesSummaryAfterToolResults(t *testing.T) {
+	t.Parallel()
 	in := brokenNoaProjection()
 	got := orderNoaToolResults(in)
 
@@ -56,6 +57,7 @@ func TestOrderNoaToolResultsMovesSummaryAfterToolResults(t *testing.T) {
 }
 
 func TestOrderNoaToolResultsFixesMixedUserMessage(t *testing.T) {
+	t.Parallel()
 	in := []llm.Message{
 		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
 			{Type: llm.BlockToolUse, ID: "call_1", Name: "node_detail"},
@@ -80,6 +82,7 @@ func TestOrderNoaToolResultsFixesMixedUserMessage(t *testing.T) {
 }
 
 func TestOrderNoaToolResultsLeavesValidOrderAlone(t *testing.T) {
+	t.Parallel()
 	in := []llm.Message{
 		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
 			{Type: llm.BlockToolUse, ID: "call_1", Name: "node_detail"},
@@ -241,6 +244,7 @@ func findCompressTool(t *testing.T, tools []tool.CoreTool) tool.CoreTool {
 }
 
 func TestNoaRealCompressionSplitAssistantTurnLiveAndReload(t *testing.T) {
+	t.Parallel()
 	archiveRoot := t.TempDir()
 	sessionID := "split-turn-reload"
 	longMiddle := strings.Repeat("detailed intermediate analysis for host alpha.example ", 160) // ~8480 chars
@@ -392,6 +396,7 @@ func TestNoaRealCompressionSplitAssistantTurnLiveAndReload(t *testing.T) {
 }
 
 func TestOrderNoaToolResultsStablyPartitionsContiguousMixedUserRun(t *testing.T) {
+	t.Parallel()
 	in := []llm.Message{
 		llm.UserText("task"),
 		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
@@ -450,6 +455,7 @@ func TestOrderNoaToolResultsStablyPartitionsContiguousMixedUserRun(t *testing.T)
 }
 
 func TestOrderNoaToolResultsDoesNotMergeDistinctTurnsOrCrossUserInstruction(t *testing.T) {
+	t.Parallel()
 	orig := []llm.Message{
 		llm.UserText("start"),
 		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
@@ -503,6 +509,7 @@ func TestOrderNoaToolResultsDoesNotMergeDistinctTurnsOrCrossUserInstruction(t *t
 }
 
 func TestOrderNoaToolResultsReunitesLeadingThinkingAndTrailingTextOfSameTurn(t *testing.T) {
+	t.Parallel()
 	orig := []llm.Message{
 		llm.UserText("start"),
 		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{

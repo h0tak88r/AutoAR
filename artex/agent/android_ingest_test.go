@@ -11,6 +11,7 @@ import (
 )
 
 func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
+	t.Parallel()
 	yes := true
 	surf := &android.Surface{
 		App: android.AppInfo{Package: "com.example.lab", Debuggable: &yes},
@@ -108,6 +109,7 @@ func TestAndroidSurfaceCellsVectorsAndDeviceFlag(t *testing.T) {
 }
 
 func TestAndroidEndpointURL(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw      string
 		endpoint string
@@ -130,6 +132,7 @@ func TestAndroidEndpointURL(t *testing.T) {
 }
 
 func TestAndroidFrontierHashForFact(t *testing.T) {
+	t.Parallel()
 	if got := androidFrontierHashForFact(true, false, "abc"); got != "abc" {
 		t.Fatalf("seeded uncapped hash = %q, want abc", got)
 	}
@@ -147,6 +150,7 @@ func TestAndroidFrontierHashForFact(t *testing.T) {
 }
 
 func TestAndroidNetworkConfigRiskyDebugOverrides(t *testing.T) {
+	t.Parallel()
 	if !androidNetworkConfigRisky([]android.NetworkSecurityConfig{{DebugTrustUserCerts: true}}, true) {
 		t.Fatal("debuggable app with debug-overrides user CA must be risky")
 	}
@@ -159,6 +163,7 @@ func TestAndroidNetworkConfigRiskyDebugOverrides(t *testing.T) {
 }
 
 func TestAndroidValidSHA256(t *testing.T) {
+	t.Parallel()
 	valid := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	if !androidValidSHA256(valid) || !androidValidSHA256(strings.ToUpper(valid)) {
 		t.Fatal("valid SHA-256 rejected")
@@ -171,6 +176,7 @@ func TestAndroidValidSHA256(t *testing.T) {
 }
 
 func TestAndroidSurfaceCellsClampAndCap(t *testing.T) {
+	t.Parallel()
 	pkg := "com." + strings.Repeat("a", 190) + ".app"
 	if len(pkg) > 200 {
 		t.Fatalf("test package too long: %d", len(pkg))
@@ -248,6 +254,7 @@ func makeAndroidIngestFactNode(t *testing.T, id int64, detail map[string]any) *d
 }
 
 func TestAndroidSurfaceIngestShortCircuitRules(t *testing.T) {
+	t.Parallel()
 	shaA := strings.Repeat("a", 64)
 	shaB := strings.Repeat("b", 64)
 	hashV1 := strings.Repeat("1", 64)

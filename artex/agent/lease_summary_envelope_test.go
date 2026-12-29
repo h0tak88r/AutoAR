@@ -14,6 +14,7 @@ func hostileLeaseSummary(env dataEnvelope) string {
 }
 
 func TestTaskBriefFramesLeaseHolderSummaries(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	hostile := hostileLeaseSummary(env)
 	brief := TaskBrief{
@@ -48,6 +49,7 @@ func TestTaskBriefFramesLeaseHolderSummaries(t *testing.T) {
 }
 
 func TestOverviewFramesMutationLeaseHolderSummaries(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	hostile := hostileLeaseSummary(env)
 	data := envelopeOverview()
@@ -83,6 +85,7 @@ func TestOverviewFramesMutationLeaseHolderSummaries(t *testing.T) {
 }
 
 func TestOverviewFramesUnparseableMutationLeasesFallback(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	data := envelopeOverview()
 	data["mutation_leases"] = []any{map[string]any{"host": "edge.lab.local"}, "FALLBACK_SENTINEL"}
@@ -97,6 +100,7 @@ func TestOverviewFramesUnparseableMutationLeasesFallback(t *testing.T) {
 }
 
 func TestOverviewFramesMapShapedMutationLeaseSummaries(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	data := envelopeOverview()
 	data["mutation_leases"] = []map[string]any{{

@@ -55,6 +55,7 @@ func TestRecordFactSummaryContract(t *testing.T) {
 // facts-only contract; annotations of facts and of its items survive, the top
 // level loses every fact field, and the result is idempotent.
 func TestRecordFactStoredContractRepair(t *testing.T) {
+	t.Parallel()
 	old := map[string]any{
 		"type": "object", "required": []any{"summary"},
 		"anyOf": []any{map[string]any{"required": []string{"summary"}}},
@@ -164,6 +165,7 @@ func TestRecordFactStrictFields(t *testing.T) {
 }
 
 func TestRecordFactSchemaMatchesStrings(t *testing.T) {
+	t.Parallel()
 	props := factItemSchema()["properties"].(map[string]any)
 	summary := regexp.MustCompile(props["summary"].(map[string]any)["pattern"].(string))
 	// The summary pattern is ASCII-only (see factASCIISpace); the handler's
@@ -229,6 +231,7 @@ func factAssetIDStringPattern(t *testing.T) string {
 // stay an anyOf-only object with its keywords inside the branches, and no
 // schema object may publish a non-string `type`.
 func TestRecordFactSchemaUnionIsGeminiCompatible(t *testing.T) {
+	t.Parallel()
 	var walk func(path string, v any)
 	walk = func(path string, v any) {
 		switch v := v.(type) {
@@ -278,6 +281,7 @@ func TestRecordFactSchemaUnionIsGeminiCompatible(t *testing.T) {
 // empty completion instead of an error when a negated character class lists
 // non-ASCII whitespace, so the summary pattern must stay in ASCII.
 func TestFactSummaryPatternASCII(t *testing.T) {
+	t.Parallel()
 	props := factItemSchema()["properties"].(map[string]any)
 	pattern := props["summary"].(map[string]any)["pattern"].(string)
 	for _, r := range pattern {
@@ -290,6 +294,7 @@ func TestFactSummaryPatternASCII(t *testing.T) {
 // Ollama turns the schema into a grammar and refuses the whole request when a
 // pattern is not anchored (#595).
 func TestRecordFactSchemaPatternsAreAnchored(t *testing.T) {
+	t.Parallel()
 	var walk func(path string, v any)
 	walk = func(path string, v any) {
 		switch v := v.(type) {
@@ -414,6 +419,7 @@ func TestRecordFactBatchTopLevelConflicts(t *testing.T) {
 // The published schema holds facts[] and nothing else, and the description
 // names that one shape; the earlier "two shapes" wording is gone.
 func TestRecordFactSchemaIsFactsOnly(t *testing.T) {
+	t.Parallel()
 	schema := recordFactSchema()
 	props := schema["properties"].(map[string]any)
 	if len(props) != 1 || props["facts"] == nil {

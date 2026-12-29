@@ -11,6 +11,7 @@ import (
 )
 
 func TestCompressionInputBounds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		n    int
@@ -97,6 +98,7 @@ func TestCompressionInputBounds(t *testing.T) {
 }
 
 func TestCapCompressionInputHardCeiling(t *testing.T) {
+	t.Parallel()
 	nodes := map[int64]*db.Node{10: {Kind: db.KindIntent, State: "done", Payload: json.RawMessage(`{"summary":"plain text"}`)}}
 	if got := buildCompressionInput(&coldGraph{}, block{Members: []int64{10}}, nodes); got != "[Member nodes (to be compressed)]:\n- #10 [intent/done] plain text\n" {
 		t.Fatalf("short input changed: %q", got)
@@ -114,6 +116,7 @@ func TestCapCompressionInputHardCeiling(t *testing.T) {
 }
 
 func TestGroupedPromptsStayBoundedForHugeComponent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		shape     string
 		n, blocks int

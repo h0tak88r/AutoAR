@@ -137,12 +137,18 @@ func (c webhookChannel) Send(ctx context.Context, cfg map[string]any, m Message)
 
 	headers := cfgMap(cfg, "headers")
 	if ct := cfgString(cfg, "content_type"); ct != "" {
-		// Allow overriding, but apply it after headers so explicit configuration
-		// wins.
-		if headers == nil {
-			headers = map[string]string{}
+		// Allow overriding, but remove any case-insensitive Content-Type entry
+		// from headers first so map iteration order in doJSON cannot let
+		// e.g. "content-type" overwrite the explicit content_type setting.
+		normalized := make(map[string]string, len(headers)+1)
+		for k, v := range headers {
+			if strings.EqualFold(k, "Content-Type") {
+				continue
+			}
+			normalized[k] = v
 		}
-		headers["Content-Type"] = ct
+		normalized["Content-Type"] = ct
+		headers = normalized
 	}
 	if _, err := doJSON(ctx, method, cfgString(cfg, "url"), headers, payload); err != nil {
 		return 0, err

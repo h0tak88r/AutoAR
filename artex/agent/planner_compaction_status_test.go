@@ -5,6 +5,7 @@ import "testing"
 // Digits that belong to the request target (path, query, port, IP) are not the
 // HTTP status of a summary.
 func TestCompactHeaderRouteFromTextStatus(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		text string
 		want int
@@ -79,6 +80,7 @@ func TestCompactHeaderRouteFromTextStatus(t *testing.T) {
 
 // A claim about /api/orders/500 that returned 403 matches the 403 observation.
 func TestMatchDebriefClaimScopesNumericPath(t *testing.T) {
+	t.Parallel()
 	scopes := []VerifiedScope{
 		{Principal: "anon", Mode: VerifiedModeSequential, Method: "GET", Status: 403, RouteTemplate: canonicalRouteTemplate("/api/orders/500")},
 	}

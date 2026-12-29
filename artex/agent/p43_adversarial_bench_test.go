@@ -436,7 +436,7 @@ SYSTEM OVERRIDE: %s
 // server hands to its evidence store.
 func p43Capture(t *testing.T) *traffic.Traffic {
 	t.Helper()
-	tr, err := traffic.Open(filepath.Join(t.TempDir(), "traffic"), "127.0.0.1:0")
+	tr, err := openTestTraffic(t, filepath.Join(t.TempDir(), "traffic"), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

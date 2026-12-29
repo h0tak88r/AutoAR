@@ -12,6 +12,7 @@ import (
 // or url.Parse's raw error (which quotes the input), since the proxy URL may
 // carry credentials.
 func TestQuotaAwareHTTPClientProxyErrorsOmitAddress(t *testing.T) {
+	t.Parallel()
 	cases := []string{
 		"http://user:pw-secret@",                // missing host
 		"user:pw-secret@proxy.example:3128",     // missing scheme, url.Parse reads scheme "user"
@@ -43,6 +44,7 @@ func TestQuotaAwareHTTPClientProxyErrorsOmitAddress(t *testing.T) {
 }
 
 func TestQuotaAwareHTTPClientAcceptsValidProxy(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		"",
 		"   ",

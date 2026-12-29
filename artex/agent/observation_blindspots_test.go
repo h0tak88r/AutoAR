@@ -149,6 +149,7 @@ func extractEnvelopedBody(t *testing.T, block, nonce string) string {
 }
 
 func TestObservationBlindspotsRedactsSensitiveValuesNoDB(t *testing.T) {
+	t.Parallel()
 	sentinels := []string{
 		"SENTINEL_AUTH_PASS",
 		"SENTINEL_URL_PASS",
@@ -338,6 +339,7 @@ func TestObservationBlindspotsRedactsSensitiveValuesInPlannerRoundInput(t *testi
 }
 
 func TestObservationBlindspotsBlockedIncompleteAndIndeterminateScopesNoDB(t *testing.T) {
+	t.Parallel()
 	t.Run("blocked without dimensions does not erase open blindspot", func(t *testing.T) {
 		nodes := []*db.Node{
 			makeFactNodeForTest(t, 2, map[string]any{
@@ -574,6 +576,7 @@ func TestObservationBlindspotsBlockedIncompleteAndIndeterminateScopesNoDB(t *tes
 }
 
 func TestObservationBlindspotsBoundedSizeAndTruncationNoDB(t *testing.T) {
+	t.Parallel()
 	t.Run("13 items with 10 dimensions each report dim and item caps", func(t *testing.T) {
 		nodes := make([]*db.Node, 0, 13)
 		for i := 13; i >= 1; i-- {

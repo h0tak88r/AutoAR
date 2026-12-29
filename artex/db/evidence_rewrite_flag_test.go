@@ -15,6 +15,7 @@ import (
 )
 
 func TestTrafficSnapshotIDExcludesRewriteFlag(t *testing.T) {
+	t.Parallel()
 	base := TrafficEvidenceSnapshot{
 		SourceTrafficID: "tr-100",
 		CapturedAt:      1700000000,
@@ -91,6 +92,7 @@ func TestTrafficSnapshotIDExcludesRewriteFlag(t *testing.T) {
 }
 
 func TestEvidenceRewriteFlagMigrationAndRoundTrip(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "ev_rewrite")
 
 	// Build an FS containing migrations 0001..0007 (pre-0008 database).

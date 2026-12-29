@@ -61,9 +61,11 @@ key. An explicit `AES256` request takes precedence over a bucket's KMS default,
 so do not leave ARTEX on SSE-S3 when the bucket is intended to use KMS.
 
 The principal needs object upload, read (HEAD and ranged GET), delete and
-multipart upload/abort permissions. For versioned buckets, grant
-`s3:DeleteObjectVersion` as well: failed verification deletes the version just
-uploaded, rather than creating a delete marker. KMS uploads/readback also need the applicable
+multipart upload/abort permissions. For versioned buckets, grant `s3:GetObjectVersion` and
+`s3:DeleteObjectVersion` as well (grant `s3:GetObjectVersion` before upgrading):
+upload readback pins `HEAD` and ranged `GET` requests to the uploaded version,
+and failed verification deletes that exact version rather than creating a delete
+marker. KMS uploads/readback also need the applicable
 key-policy and IAM permissions for `kms:GenerateDataKey` and `kms:Decrypt`.
 Retain old KMS keys and decrypt permissions when changing the key or mode; restore
 does not require an older object to use the current upload policy.

@@ -53,6 +53,7 @@ func assertFactCaptureFixture(t *testing.T, d *DB, id int64, want string, wantVe
 }
 
 func TestLegacyFactCaptureMigration(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "fact_capture")
 	old, err := openWithMigrations(dsn, fstest.MapFS{})
 	if err != nil {

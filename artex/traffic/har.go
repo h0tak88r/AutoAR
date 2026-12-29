@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"database/sql"
@@ -633,10 +634,50 @@ func sanitizeHARProto(v string) string {
 	return v
 }
 
+// indexHARBody is indexBody for an imported body of the given MIME type.
+// Browsers export the decoded text next to the original Content-Encoding
+// header, so a body that is already text is decoded only when all of it is one
+// deflate stream of text.
+func indexHARBody(headers []HARHeader, contentType string, body []byte) (text string, ok bool) {
+	header := harHeadersToHTTP(headers)
+	header.Set("Content-Type", contentType)
+	if _, enc := encodeHARBody(body); enc != "" {
+		return indexBody(header, body)
+	}
+	if enc, single := singleContentEncoding(header); !single || enc != "deflate" || isBinaryBody(contentType, nil) {
+		return "", false
+	}
+	return inflateWholeText(body)
+}
+
+// inflateWholeText inflates body when it is exactly one complete stream that
+// holds text.
+func inflateWholeText(body []byte) (text string, ok bool) {
+	br := bufio.NewReader(bytes.NewReader(body))
+	zr, err := newDeflateReader(br)
+	if err != nil {
+		return "", false
+	}
+	out, err := io.ReadAll(io.LimitReader(zr, maxIndexBody+1))
+	if err != nil || len(out) == 0 || len(out) > maxIndexBody {
+		return "", false
+	}
+	if _, err := br.Peek(1); err != io.EOF {
+		return "", false
+	}
+	text, enc := encodeHARBody(out)
+	return text, enc == ""
+}
+
 // insertHARExchange inserts one HAR exchange idempotently (INSERT OR IGNORE)
 // through the same spill/blob_refs/FTS path as the recorder and ImportArchive.
 // It never writes to exchange_rewrites.
 func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
+	_, reqHeaders := parseStoredRequestHead(ex.reqHead)
+	_, _, respHeaders := parseStoredResponseHead(ex.respHead)
+	reqIdx, reqDecoded := indexHARBody(reqHeaders, ex.reqCT, ex.reqBody)
+	respIdx, respDecoded := indexHARBody(respHeaders, ex.respCT, ex.respBody)
+
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 
@@ -649,6 +690,12 @@ func (t *Traffic) insertHARExchange(ex parsedHARExchange) (bool, error) {
 
 	reqB := t.spill(ex.reqBody, ex.reqCT)
 	respB := t.spill(ex.respBody, ex.respCT)
+	if reqDecoded {
+		reqB.index = reqIdx
+	}
+	if respDecoded {
+		respB.index = respIdx
+	}
 
 	tx, err := t.db.Begin()
 	if err != nil {
@@ -696,7 +743,7 @@ VALUES(?,?,?,?,?,?,?)`,
 }
 
 // ExportHAR exports exchanges matching f as a valid HAR 1.2 document in stable
-// chronological order (ts ASC, id ASC), capped by opts.MaxEntries,
+// chronological order (ts ASC, rowid ASC), capped by opts.MaxEntries,
 // opts.MaxTotalBytes (raw headers + bodies), and opts.MaxJSONBytes (marshaled
 // JSON size). Truncation is reported in both HARExportMeta and the HAR 1.2
 // custom fields _truncated / _truncatedReason / _totalMatched.
@@ -739,8 +786,11 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 	}
 
 	// Fetch at most MaxEntries+1 rows so we know whether the entry cap fired.
+	// ts has a resolution of one second, so the rowid keeps the order inside it.
+	// The id cannot: an imported entry has a hash, and the counter in a recorded
+	// one rolls over.
 	sel := `SELECT id,ts,host,method,url,status,content_type,path FROM exchanges` +
-		where + ` ORDER BY ts ASC, id ASC LIMIT ?`
+		where + ` ORDER BY ts ASC, rowid ASC LIMIT ?`
 	qargs := append(append([]any{}, args...), opts.MaxEntries+1)
 	rows, err := t.db.Query(sel, qargs...)
 	if err != nil {

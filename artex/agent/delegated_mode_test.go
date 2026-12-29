@@ -9,6 +9,7 @@ import (
 // named. The agents that test a target do not get the rule, and it is not in an
 // editable prompt body, where an edited prompt would miss it.
 func TestDelegatedModeRule(t *testing.T) {
+	t.Parallel()
 	for key, prompt := range map[string]string{
 		"mainagent": mainAgentSystem("goal", "/data", "/work"),
 		"auto":      chatSystem("auto", "/data", "/work"),

@@ -277,6 +277,8 @@ func identityResponseBody(r io.Reader, encoding string) ([]byte, error) {
 		decoded, err = newDeflateReader(bytes.NewReader(body))
 	case "br":
 		decoded = brotli.NewReader(bytes.NewReader(body))
+	case "zstd":
+		decoded, err = newZstdReader(bytes.NewReader(body))
 	default:
 		return nil, errors.New("unsupported or stacked response Content-Encoding")
 	}

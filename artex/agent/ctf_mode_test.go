@@ -43,6 +43,7 @@ func TestCTFModeGateConstant(t *testing.T) {
 
 // The egress policy of a run is the same in ctf mode.
 func TestCTFModeKeepsTheEgressPolicy(t *testing.T) {
+	t.Parallel()
 	ctx := WithSandboxRunInfo(WithCTFMode(t.Context()), SandboxRunInfo{TaskID: "7", ScopeDomains: []string{"example.com"},
 		DenyRules: []sandbox.DenyRule{{Kind: "exact_domain", Pattern: "admin.example.com"}}})
 	pol := SandboxEgressPolicy(ctx)

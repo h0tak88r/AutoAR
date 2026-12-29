@@ -12,6 +12,7 @@ import (
 // authSelect with a's for the authenticated items: whatever stands in front of them,
 // they keep their share, and the others never get more than theirs.
 func TestAuthSelect(t *testing.T) {
+	t.Parallel()
 	a, x := func(n int) string { return strings.Repeat("a", n) }, func(n int) string { return strings.Repeat("x", n) }
 	for name, tc := range map[string]struct{ items, want string }{
 		"a flood in front":            {x(100) + a(30), x(6) + a(14)},
@@ -45,6 +46,7 @@ func TestAuthSelect(t *testing.T) {
 }
 
 func TestAuthenticatedFact(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		payload map[string]any
 		origin  string
@@ -218,6 +220,7 @@ func TestAFinishedChainStaysClosedBehindTheFactWindow(t *testing.T) {
 // Facts that nothing recorded backs open at most three chains, and only in places that
 // the others and the sweeps leave. Stagnation still reads the chains without a place.
 func TestUnverifiedFactsOpenFewChains(t *testing.T) {
+	t.Parallel()
 	surface := func(id int64, provenance string) *db.Node {
 		return makeTestNode(t, id, db.KindFact, "confirmed", map[string]any{"provenance": provenance, "outcome": "positive",
 			"summary": fmt.Sprintf("https://h%03d.example.test/mcp exposes tools/list and a chatbot", id)})
@@ -315,6 +318,7 @@ func TestStagnationKnowsTheChainsWithoutAPlace(t *testing.T) {
 
 // A chain that only an unverified fact opens stands where its priority puts it.
 func TestUnverifiedChainsKeepTheirPriority(t *testing.T) {
+	t.Parallel()
 	fact := func(id int64, provenance, summary string) *db.Node {
 		return makeTestNode(t, id, db.KindFact, "confirmed", map[string]any{"provenance": provenance, "outcome": "positive", "summary": summary})
 	}
@@ -357,6 +361,7 @@ func TestAgentHintsPushNoOperatorHintOut(t *testing.T) {
 // does not fold the recorded one behind it away, the other way round it does. The digest
 // of the folded ones quotes the newest recorded one.
 func TestCompactionKeepsTheRecordedFactOfAnEndpoint(t *testing.T) {
+	t.Parallel()
 	const rec, unv, relayed = factProvenanceRecorded, factProvenanceUnverified, "recorded, but the words of the target"
 	row := func(id int, provenance string) map[string]any {
 		m := map[string]any{"id": id, "summary": fmt.Sprintf("GET https://app.example.test/login answers %d", id), "provenance": provenance, "outcome": "positive"}

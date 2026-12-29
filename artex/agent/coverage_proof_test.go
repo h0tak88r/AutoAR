@@ -13,6 +13,7 @@ import (
 )
 
 func TestCoverageSurfaceMatchesRequests(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		surface, vector, request string
 		discovery, want          bool
@@ -47,6 +48,7 @@ func TestCoverageSurfaceMatchesRequests(t *testing.T) {
 }
 
 func TestCoverageSurfaceNamedInText(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		surface, text string
 		want          bool
@@ -274,6 +276,7 @@ func TestGoalModeCoverageAsksForNoProof(t *testing.T) {
 // The parameter texts stored by an earlier version are replaced, those an operator
 // wrote are kept.
 func TestRecordCoverageUpgradesStoredParameterTexts(t *testing.T) {
+	t.Parallel()
 	tool := NewToolSet(nil, "worker").recordCoverage()
 	describe := func(stored map[string]string) map[string]string {
 		props := map[string]any{}
@@ -297,6 +300,7 @@ func TestRecordCoverageUpgradesStoredParameterTexts(t *testing.T) {
 }
 
 func TestCoverageNodeCitations(t *testing.T) {
+	t.Parallel()
 	for text, want := range map[string][]string{
 		"fact 12":                              {"12"},
 		"Fact #12 and finding node id 7":       {"12", "7"},

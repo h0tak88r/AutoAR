@@ -32,6 +32,7 @@ func openProxyPool(t *testing.T) *DB {
 }
 
 func TestNormalizeProxyAddress(t *testing.T) {
+	t.Parallel()
 	ok := map[string]string{
 		"http://proxy.example":                 "http://proxy.example:80",
 		"  HTTP://Proxy.Example:3128/ ":        "http://proxy.example:3128",

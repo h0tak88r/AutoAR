@@ -73,12 +73,14 @@ func raceLockDownKeyDir(t *testing.T, keyDir string, race func(), check func() b
 // a file of its own, a symlink or a hard link to a host file, and nothing. The
 // host file keeps its mode and content however the swaps land.
 func TestLockDownKeyDirKeyLinkRace(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("long race test")
 	}
 	for _, name := range []string{"jwt.key", "secret.key"} {
 		for _, kind := range []string{"symlink", "hardlink"} {
 			t.Run(name+"/"+kind, func(t *testing.T) {
+				t.Parallel()
 				outside := t.TempDir()
 				victim := filepath.Join(outside, "host-file")
 				writeMode(t, victim, 0o644) // content "key"
@@ -116,6 +118,7 @@ func TestLockDownKeyDirKeyLinkRace(t *testing.T) {
 // a symlink to a directory elsewhere holding jwt.key and secret.key, and back.
 // That directory and its keys keep their modes and content.
 func TestLockDownKeyDirSymlinkSwapRace(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("long race test")
 	}

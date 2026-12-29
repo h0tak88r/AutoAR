@@ -194,6 +194,30 @@ function makeMockFile(name, bytes) {
   };
 }
 
+for (const status of [401, 403]) {
+  test(`chunked upload: HTTP ${status} stops retries and cleans up the session`, async () => {
+    const s = setup(false, (url, init) => {
+      if (url === "/hunt/api/uploads/init") {
+        return { ok: true, json: async () => ({ uploadId: "u1", chunkSize: 4, totalChunks: 1 }) };
+      }
+      if (init.method === "DELETE") return { ok: true };
+      return { ok: false, status, json: async () => ({ error: "denied" }) };
+    });
+    await assert.rejects(
+      s.api.chatUpload("task", "7", [makeMockFile("sample.txt", 4)], { threshold: 1, baseDelayMs: 0 }),
+      { status, message: status === 401 ? "Unauthorized" : "denied" },
+    );
+    assert.deepEqual(
+      s.requests.map(({ init, url }) => [init.method, url]),
+      [
+        ["POST", "/hunt/api/uploads/init"],
+        ["PUT", "/hunt/api/uploads/u1/chunks/0"],
+        ["DELETE", "/hunt/api/uploads/u1"],
+      ],
+    );
+  });
+}
+
 test("chunked upload: bounded concurrency across multiple files, out-of-order/retry, and progress", async () => {
   const sessions = new Map();
   let nextId = 1;

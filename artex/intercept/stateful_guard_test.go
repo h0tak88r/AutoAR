@@ -534,6 +534,7 @@ func TestLeaseStatusesSortingAndStaleFlag(t *testing.T) {
 // forms curl and wget accept (attached -d values, --json, -T, --post-data,
 // --method) do.
 func TestClassifyHTTPActionCommandFlags(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		command  string
 		mutating bool
@@ -576,6 +577,7 @@ func TestClassifyHTTPActionCommandFlags(t *testing.T) {
 // A first read-only curl -f call is not refused for a missing baseline, and it
 // records the baseline.
 func TestStatefulGuardAllowsCurlFailFlagWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 	input := json.RawMessage(`{"command":"curl -f https://target.lab.local/health"}`)
@@ -596,6 +598,7 @@ func TestStatefulGuardAllowsCurlFailFlagWithoutBaseline(t *testing.T) {
 // the dash, lets them through as read-only, which skips the baseline gate and
 // records the mutation itself as the baseline.
 func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		command  string
 		mutating bool
@@ -651,6 +654,7 @@ func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
 // An attached-value upload is refused for a missing baseline instead of being
 // recorded as the read-only baseline for the host.
 func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 	input := json.RawMessage(`{"command":"curl -Tshell.php https://target.lab.local/upload/"}`)
@@ -667,6 +671,7 @@ func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
 // for a missing baseline instead of being recorded as the read-only baseline
 // for the host, the same double fail-open the attached-body-flag case guards.
 func TestStatefulGuardRefusesClusteredMethodFlagWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 	input := json.RawMessage(`{"command":"curl -sSX POST https://target.lab.local/api/promote"}`)
@@ -683,6 +688,7 @@ func TestStatefulGuardRefusesClusteredMethodFlagWithoutBaseline(t *testing.T) {
 // missing baseline instead of being recorded as the read-only baseline for
 // the host, the same double fail-open the clustered method case guards.
 func TestStatefulGuardRefusesClusteredBodyFlagWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 	input := json.RawMessage(`{"command":"curl -sd a=1 https://target.lab.local/api"}`)
@@ -699,6 +705,7 @@ func TestStatefulGuardRefusesClusteredBodyFlagWithoutBaseline(t *testing.T) {
 // found only when the code is decoded. Such a call needs a baseline and never
 // becomes one; a GET records it.
 func TestStatefulGuardReadsPyExecCode(t *testing.T) {
+	t.Parallel()
 	const host = "target.lab.local"
 	wrap := func(params json.RawMessage) json.RawMessage {
 		out, _ := json.Marshal(map[string]any{"tool_name": "py_exec", "params": params})
@@ -737,6 +744,7 @@ func TestStatefulGuardReadsPyExecCode(t *testing.T) {
 // A multi-host mutating command blocked on a later host must not leak leases
 // for earlier free hosts, while preserving any lease the caller already held.
 func TestCheckStatefulToolMultiHostLeaseAcquisitionIsAtomic(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	g.RecordBaseline("task-1", "a.lab.local")
 	g.RecordBaseline("task-1", "b.lab.local")
@@ -825,6 +833,7 @@ func TestWaitForMutationLeaseCancelledDoesNotAcquire(t *testing.T) {
 }
 
 func TestClassifyHTTPActionADBCommandsAndCompoundMutations(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		tool      string
@@ -1003,6 +1012,7 @@ func TestClassifyHTTPActionADBCommandsAndCompoundMutations(t *testing.T) {
 }
 
 func TestStatefulGuardAllowsADBDeeplinkWithoutPoisoningBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 
@@ -1027,6 +1037,7 @@ func TestStatefulGuardAllowsADBDeeplinkWithoutPoisoningBaseline(t *testing.T) {
 }
 
 func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
+	t.Parallel()
 	readOnlyCases := []struct {
 		name      string
 		command   string
@@ -1377,6 +1388,7 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 }
 
 func TestCheckStatefulToolClassifiesWireToolRequests(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire", 7)
 
@@ -1399,6 +1411,7 @@ func TestCheckStatefulToolClassifiesWireToolRequests(t *testing.T) {
 }
 
 func TestWireStatefulClassificationUsesOnlyDeclaredURLsAndToolShapes(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-shape", 7)
 
@@ -1445,6 +1458,7 @@ func TestWireStatefulClassificationUsesOnlyDeclaredURLsAndToolShapes(t *testing.
 }
 
 func TestWireStatefulMutationHostsOnlyRequireBaselineAndLease(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-mix", 7)
 	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://a.example.test/"}`), "", "")
@@ -1469,6 +1483,7 @@ func TestWireStatefulMutationHostsOnlyRequireBaselineAndLease(t *testing.T) {
 }
 
 func TestStatefulLeaseConflictMarksCoordinationError(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	now := time.Date(2026, 12, 25, 13, 0, 0, 0, time.UTC)
 	g.SetClock(func() time.Time { return now })
@@ -1517,6 +1532,7 @@ func TestStatefulLeaseConflictMarksCoordinationError(t *testing.T) {
 }
 
 func TestCoordinationErrorIsScopedToCall(t *testing.T) {
+	t.Parallel()
 	run := WithCoordinationErrorMarks(t.Context())
 	call := WithCoordinationCall(run, "first")
 	for range 2 {
@@ -1534,6 +1550,7 @@ func TestCoordinationErrorIsScopedToCall(t *testing.T) {
 }
 
 func TestCheckStatefulBaselineDoesNotAcquireWireLease(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-preflight", 7)
 	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://a.example.test/"}`), "", "")
@@ -1547,6 +1564,7 @@ func TestCheckStatefulBaselineDoesNotAcquireWireLease(t *testing.T) {
 }
 
 func TestWireStatefulClassifiesRawWireAndRequestSequences(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-raw", 7)
 
@@ -1638,6 +1656,7 @@ func TestWireStatefulClassifiesRawWireAndRequestSequences(t *testing.T) {
 }
 
 func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-custom", 7)
 	req := json.RawMessage(`{"method":"MOVE","url":"http://app.example.test/resource"}`)
@@ -1650,6 +1669,7 @@ func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
 }
 
 func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-placeholder", 9)
 
@@ -1687,6 +1707,7 @@ func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.
 // it must not record the baseline that a later HTTP mutation checks, while a
 // real HTTP read in the same compound command still does.
 func TestStatefulGuardSQLMapDirectDoesNotRecordBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 
@@ -1765,6 +1786,7 @@ func TestStatefulGuardSQLMapDirectDoesNotRecordBaseline(t *testing.T) {
 // an HTTP assignment sharing a statement, a variable name, or a loop
 // variable with a database connection keeps its host.
 func TestStatefulGuardLocalOnlyAndSQLMapAssignmentFiltering(t *testing.T) {
+	t.Parallel()
 	classify := func(command string) ([]string, bool) {
 		input, _ := json.Marshal(map[string]string{"command": command})
 		return ClassifyHTTPAction("Bash", input, "", "")
@@ -1884,6 +1906,7 @@ func TestStatefulGuardLocalOnlyAndSQLMapAssignmentFiltering(t *testing.T) {
 // parent host is not required; reads before the assignment, or
 // after a conditional one, can still reach the parent value.
 func TestStatefulGuardNestedShellPositionalAndChildAssignment(t *testing.T) {
+	t.Parallel()
 	classify := func(command string) ([]string, bool) {
 		input, _ := json.Marshal(map[string]string{"command": command})
 		return ClassifyHTTPAction("Bash", input, "", "")
@@ -1976,6 +1999,7 @@ func TestStatefulGuardNestedShellPositionalAndChildAssignment(t *testing.T) {
 // guaranteed loop item, do replace the parent value, so the earlier
 // preview-only value still drops there.
 func TestStatefulGuardTemporaryAndConditionalAssignmentsKeepParentHost(t *testing.T) {
+	t.Parallel()
 	classify := func(command string) ([]string, bool) {
 		input, _ := json.Marshal(map[string]string{"command": command})
 		return ClassifyHTTPAction("Bash", input, "", "")
@@ -2038,6 +2062,7 @@ func TestStatefulGuardTemporaryAndConditionalAssignmentsKeepParentHost(t *testin
 }
 
 func TestADBShellTrailingValueFlagsDoNotPanic(t *testing.T) {
+	t.Parallel()
 	cases := []string{
 		`adb shell -e`,
 		`adb exec-out -e`,

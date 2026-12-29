@@ -85,6 +85,7 @@ func TestLLMModelsDialGuardRefusesReservedRanges(t *testing.T) {
 // (a fake-IP resolver), as it may in RFC 1918 space. The other reserved ranges
 // and the metadata address inside 100.64.0.0/10 are never allowed.
 func TestLLMModelsPrivateEndpointListCoversSharedRanges(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	for a, wantBlocked := range map[string]bool{
 		"100.64.0.1":         false,

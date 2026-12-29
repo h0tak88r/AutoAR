@@ -3,6 +3,7 @@ package server
 import "testing"
 
 func TestParseTriageMinConfidence(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		raw    string
 		want   float64

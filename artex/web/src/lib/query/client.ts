@@ -11,7 +11,7 @@ export function createQueryClient() {
   return new QueryClient({
     queryCache: new QueryCache({
       onError: (error, query) => {
-        console.error(`Failed to load ${JSON.stringify(query.queryKey)}:`, error);
+        console.error(`Failed to load ${query.queryKey[0]}:`, "status" in error ? error.status : error.name);
         if (query.meta?.dropDataOn404 && "status" in error && error.status === 404) query.setState({ data: undefined });
       },
     }),

@@ -11,6 +11,7 @@ import (
 )
 
 func TestCompactNodeSaysWhatIsProven(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct {
 		kind, payload string
 		want          map[string]any
@@ -43,6 +44,7 @@ func TestCompactNodeSaysWhatIsProven(t *testing.T) {
 // Claims with a recorded exchange come first, whichever worker is the newest,
 // and one that a later exchange backs is not shown as unproven.
 func TestUnprovenClaimsComeLast(t *testing.T) {
+	t.Parallel()
 	project := func(debriefs ...*Debrief) (out []string) {
 		t.Helper()
 		var intents []*db.Node
@@ -82,6 +84,7 @@ func TestUnprovenClaimsComeLast(t *testing.T) {
 }
 
 func TestProofRejected(t *testing.T) {
+	t.Parallel()
 	rejected := map[int64]bool{1: true, 2: true}
 	for name, c := range map[string]struct {
 		cap  capabilityPayload

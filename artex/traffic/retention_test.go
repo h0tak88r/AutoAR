@@ -11,6 +11,7 @@ import (
 // recorded before the cutoff go away, newer rows stay, and the count reports
 // exactly what was removed.
 func TestDeleteOlderThanRemovesOnlyOldExchanges(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	tr.record(newFlow("old.example.com", "GET", "/old", nil, []byte("old"), withRespType("application/octet-stream")))
 	tr.record(newFlow("new.example.com", "GET", "/new", nil, []byte("new"), withRespType("application/octet-stream")))
@@ -37,6 +38,7 @@ func TestDeleteOlderThanRemovesOnlyOldExchanges(t *testing.T) {
 // A non-positive cutoff would delete the entire store; retention callers must
 // opt in with a real time boundary.
 func TestDeleteOlderThanRejectsNonPositiveCutoff(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	tr.record(newFlow("keep.example.com", "GET", "/", nil, []byte("keep"), withRespType("application/octet-stream")))
 	for _, cutoff := range []int64{0, -1} {
@@ -52,6 +54,7 @@ func TestDeleteOlderThanRejectsNonPositiveCutoff(t *testing.T) {
 // A legacy host directory shared by an expired and a retained exchange must
 // survive retention: staging the whole directory would remove retained bodies.
 func TestDeleteOlderThanKeepsLegacyTreeWithRetainedRow(t *testing.T) {
+	t.Parallel()
 	tr, dir := openTraffic(t)
 	const host = "mixed.example.com"
 	legacyDir := filepath.Join(dir, sanitize(host))

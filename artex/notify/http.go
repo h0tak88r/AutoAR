@@ -389,7 +389,7 @@ func doRequest(ctx context.Context, client *http.Client, method, url string, hea
 	defer resp.Body.Close()
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, respBodyLimit))
 	if readErr != nil {
-		return nil, fmt.Errorf("failed to read response: %w", readErr)
+		return nil, withRetryAfter(resp, fmt.Errorf("failed to read response: %w", readErr))
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return raw, nil
@@ -405,12 +405,65 @@ func doRequest(ctx context.Context, client *http.Client, method, url string, hea
 		detail = fmt.Sprintf("(HTTP %d): %s", resp.StatusCode, snippet(raw))
 	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout {
-		return nil, fmt.Errorf("peer rate limit or timeout %s", detail)
+		return nil, withRetryAfter(resp, fmt.Errorf("peer rate limit or timeout %s", detail))
 	}
 	if resp.StatusCode >= 500 {
-		return nil, fmt.Errorf("peer server error %s", detail)
+		return nil, withRetryAfter(resp, fmt.Errorf("peer server error %s", detail))
 	}
 	return nil, Permanent(fmt.Errorf("peer rejected the request %s", detail))
+}
+
+type retryAfterError struct {
+	error
+	delay time.Duration
+}
+
+func (e *retryAfterError) Unwrap() error { return e.error }
+
+// RetryAfter returns the peer's requested delay for a failed delivery, or zero
+// when normal backoff applies. The dispatcher schedules the retry without sleeping.
+func RetryAfter(err error) time.Duration {
+	var hint *retryAfterError
+	if errors.As(err, &hint) {
+		return hint.delay
+	}
+	return 0
+}
+
+func withRetryAfter(resp *http.Response, err error) error {
+	if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable {
+		return err
+	}
+	values := resp.Header.Values("Retry-After")
+	if len(values) != 1 {
+		return err
+	}
+	if delay := retryAfterDelay(values[0], time.Now()); delay > 0 {
+		return &retryAfterError{error: err, delay: delay}
+	}
+	return err
+}
+
+// Bound how long a remote receiver can postpone a notification. Clamp seconds
+// before conversion to time.Duration so a large value cannot wrap around.
+const maxRetryAfter = 24 * time.Hour
+
+func retryAfterDelay(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if strings.Trim(value, "0123456789") == "" {
+		seconds, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || seconds > uint64(maxRetryAfter/time.Second) {
+			return maxRetryAfter
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil && at.After(now) {
+		return min(at.Sub(now), maxRetryAfter)
+	}
+	return 0
 }
 
 // snippet compresses a response body into a one-line short text for error

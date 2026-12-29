@@ -55,6 +55,7 @@ func TestSharedBrowserToolPanelBoundary(t *testing.T) {
 }
 
 func TestSharedBrowserToolRejectsFilesystemArgs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		label   string
 		tool    string
@@ -161,6 +162,7 @@ func TestSharedBrowserBlocksEvaluateInRequiredSandbox(t *testing.T) {
 }
 
 func TestSandboxCheckBrowserInputEnforcesDenyRules(t *testing.T) {
+	t.Parallel()
 	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{
 		TaskID:       "deny-rule-test",
 		ScopeDomains: []string{"example.com"},

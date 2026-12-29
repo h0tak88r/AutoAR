@@ -803,6 +803,7 @@ func TestDeletedBranchKeepsAKnownFinding(t *testing.T) {
 }
 
 func TestCancelIntentDeletionSetPreservesReReportedFindings(t *testing.T) {
+	t.Parallel()
 	t.Run("preserves re-reported finding with higher ID while deleting own findings and facts", func(t *testing.T) {
 		// branch 10 re-reported finding 20 (created without an intent after branch 10)
 		// and legacy finding 5 (older than branch 10), created finding 21, and yields older fact 4.

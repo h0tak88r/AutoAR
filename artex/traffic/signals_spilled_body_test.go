@@ -20,6 +20,7 @@ import (
 // signalMaxBodyParse bytes of every text response, so they must read the blob,
 // not the preview.
 func TestTrafficSignalsReadSpilledResponseBody(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const aws = "AKIAIOSFODNN7SPILLED"
 	// The key sits past the 8 KiB inline preview but well inside the 128 KiB
@@ -73,6 +74,7 @@ func TestTrafficSignalsReadSpilledResponseBody(t *testing.T) {
 // When the blob of a spilled body cannot be opened, the detectors still scan
 // the inline preview, as they did before spilled bodies were read.
 func TestTrafficSignalsFallBackToPreviewWhenBlobMissing(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const aws = "AKIAIOSFODNN7PREVIEW"
 	// The key sits inside the inline preview; the padding spills the body.
@@ -105,6 +107,7 @@ func TestTrafficSignalsFallBackToPreviewWhenBlobMissing(t *testing.T) {
 // once the blob is back, the next scan reads it and finds what lies past the
 // preview.
 func TestTrafficSignalsRescanAfterBlobRestored(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const aws = "AKIAIOSFODNN7RESTORE"
 	head := strings.Repeat("var a=1;\n", 2000) // past the inline preview
@@ -150,6 +153,7 @@ func TestTrafficSignalsRescanAfterBlobRestored(t *testing.T) {
 // exchange has no inline preview to fall back on, so the body is scanned once
 // the blob is back.
 func TestTrafficSignalsRescanAfterBlobRestoredWithoutPreview(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const aws = "AKIAIOSFODNN7NOPREVW"
 	body := `var k="` + aws + `";` + "\n" + strings.Repeat("/* pad */\n", (maxInlineBody/10)+100)
@@ -197,12 +201,13 @@ func TestTrafficSignalsRescanAfterBlobRestoredWithoutPreview(t *testing.T) {
 // A healthy blob whose Content-Encoding the scanner cannot decode is a
 // permanent condition, not a storage fallback: the report stays cacheable.
 func TestTrafficSignalsCacheUnsupportedEncodingSpill(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if err := tr.RecordExternal(ExternalExchange{
 		Method:          "GET",
-		URL:             "https://zstd.example.test/static/app.js",
+		URL:             "https://compress.example.test/static/app.js",
 		Status:          200,
-		ResponseHeaders: map[string]string{"Content-Type": "application/javascript", "Content-Encoding": "zstd"},
+		ResponseHeaders: map[string]string{"Content-Type": "application/javascript", "Content-Encoding": "compress"},
 		ResponseBody:    pseudoRandomText(maxInlineBody * 2),
 	}); err != nil {
 		t.Fatal(err)
@@ -211,7 +216,7 @@ func TestTrafficSignalsCacheUnsupportedEncodingSpill(t *testing.T) {
 	if err := tr.db.QueryRow(`SELECT COUNT(*) FROM exchange_bodies WHERE resp_blob IS NOT NULL`).Scan(&blobs); err != nil || blobs != 1 {
 		t.Fatalf("fixture not spilled: blobs=%d err=%v", blobs, err)
 	}
-	if _, err := tr.Signals(context.Background(), "zstd.example.test", 50); err != nil {
+	if _, err := tr.Signals(context.Background(), "compress.example.test", 50); err != nil {
 		t.Fatal(err)
 	}
 	tr.sigCacheMu.Lock()
@@ -226,6 +231,7 @@ func TestTrafficSignalsCacheUnsupportedEncodingSpill(t *testing.T) {
 // not ok, for both plain and gzip bodies, so the scan does not cache a report
 // built from a partial prefix.
 func TestReadSignalBlobPrefixReportsReadErrors(t *testing.T) {
+	t.Parallel()
 	failing := func(data []byte) io.Reader {
 		return io.MultiReader(bytes.NewReader(data), iotest.ErrReader(errors.New("i/o error")))
 	}

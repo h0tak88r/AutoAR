@@ -92,6 +92,7 @@ func markerURL(tr *Traffic, proxyURL string, port int) string {
 }
 
 func TestCaptureMarkerMatchesSandbox(t *testing.T) {
+	t.Parallel()
 	if CaptureMarkerUser != sandbox.CaptureMarkerUser {
 		t.Fatalf("traffic marker %q, sandbox marker %q", CaptureMarkerUser, sandbox.CaptureMarkerUser)
 	}
@@ -101,6 +102,7 @@ func TestCaptureMarkerMatchesSandbox(t *testing.T) {
 }
 
 func TestCaptureDirectLeg(t *testing.T) {
+	t.Parallel()
 	const peer = "172.30.0.7:40000"
 	tr := &Traffic{captureToken: "tok"}
 	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -146,6 +148,7 @@ func TestCaptureDirectLeg(t *testing.T) {
 // the recording proxy dials no target for it. An unmarked connection is not
 // sent there.
 func TestCaptureChainedConnectionUsesDirectLeg(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "plain %s %s", r.Host, r.URL.Path)
 	}))
@@ -214,6 +217,7 @@ func TestCaptureChainedConnectionUsesDirectLeg(t *testing.T) {
 
 // The marker is consumed by the recording proxy: the target never sees it.
 func TestCaptureMarkerNotForwarded(t *testing.T) {
+	t.Parallel()
 	var gotAuth string
 	var mu sync.Mutex
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -246,6 +250,7 @@ func TestCaptureMarkerNotForwarded(t *testing.T) {
 
 // An exchange recorded on an attributed chained connection carries the task id.
 func TestRecordViewsStampsTaskID(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	u, err := url.Parse("http://task.example/")
 	if err != nil {
@@ -265,6 +270,7 @@ func TestRecordViewsStampsTaskID(t *testing.T) {
 // A marker that names a task attributes the recorded exchange and the API
 // filter selects it.
 func TestCaptureMarkerAttributesTask(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "attributed")
 	}))
@@ -298,6 +304,7 @@ func TestCaptureMarkerAttributesTask(t *testing.T) {
 // The task id is captured when the request starts; a client disconnect before
 // the response is recorded must not drop the attribution.
 func TestTaskIDSurvivesConnClose(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	cc := &mproxy.ClientConn{Id: uuid.New()}
 	tr.routes.Store(cc.Id, &upstreamRoute{taskID: "42"})
@@ -355,6 +362,7 @@ func TestFlowDurationExcludesPacingWait(t *testing.T) {
 // large bodies, incomplete responses) must not leave entries in flowTasks, and
 // recorded streams must consume and stamp their task id.
 func TestFlowTasksReleasedWithoutRecording(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	cc := &mproxy.ClientConn{Id: uuid.New()}

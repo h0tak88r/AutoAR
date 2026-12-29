@@ -51,6 +51,7 @@ func checkZip(t *testing.T, raw []byte) error {
 // A skill archive is a handful of markdown files. An upload that declares
 // gigabytes, or thousands of entries, was accepted and read.
 func TestSkillZipRefusesAnOversizedArchive(t *testing.T) {
+	t.Parallel()
 	bomb := buildBoundedZip(t, []rawEntry{{name: "SKILL.md", size: 4 << 30, body: "x"}})
 	if err := checkZip(t, bomb); err == nil {
 		t.Fatal("an entry declaring 4 GiB was accepted")
@@ -70,6 +71,7 @@ func TestSkillZipRefusesAnOversizedArchive(t *testing.T) {
 // Two entries at the same path, and a path that climbs out of the archive, are
 // not a skill either.
 func TestSkillZipRefusesDuplicateAndUnsafeNames(t *testing.T) {
+	t.Parallel()
 	dup := buildBoundedZip(t, []rawEntry{
 		{name: "SKILL.md", size: 1, body: "a"},
 		{name: "skill.md", size: 1, body: "b"},
@@ -87,6 +89,7 @@ func TestSkillZipRefusesDuplicateAndUnsafeNames(t *testing.T) {
 
 // The ordinary archive still loads.
 func TestSkillZipAcceptsAnOrdinaryArchive(t *testing.T) {
+	t.Parallel()
 	ok := buildBoundedZip(t, []rawEntry{
 		{name: "SKILL.md", size: 4, body: "body"},
 		{name: "docs/notes.md", size: 4, body: "note"},
@@ -99,6 +102,7 @@ func TestSkillZipAcceptsAnOrdinaryArchive(t *testing.T) {
 // Case-insensitive duplicate paths have to fold the way a filesystem does: a
 // Greek final sigma is the same letter as sigma, so Σ.md and ς.md are one path.
 func TestSkillZipRefusesFoldedDuplicateNames(t *testing.T) {
+	t.Parallel()
 	dup := buildBoundedZip(t, []rawEntry{
 		{name: "Σ.md", size: 1, body: "a"},
 		{name: "ς.md", size: 1, body: "b"},
@@ -112,6 +116,7 @@ func TestSkillZipRefusesFoldedDuplicateNames(t *testing.T) {
 // one file there: an archive holding both writes two bodies to one path, and
 // which one wins depends on the order of the entries.
 func TestSkillZipRefusesWindowsEquivalentNames(t *testing.T) {
+	t.Parallel()
 	dup := buildBoundedZip(t, []rawEntry{
 		{name: "docs/notes.md", size: 1, body: "a"},
 		{name: "docs/notes.md. ", size: 1, body: "b"},

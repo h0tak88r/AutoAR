@@ -6,6 +6,7 @@ import (
 )
 
 func TestCompileDesyncProbeSmuggledHostOverridesOnlySmuggled(t *testing.T) {
+	t.Parallel()
 	carrier := RawHTTPRequest{
 		Method: "POST", URL: "http://127.0.0.1:9/car",
 		Headers: []Header{{Name: "Host", Value: "carrier.example"}, {Name: "Content-Length", Value: "1"}},
@@ -48,6 +49,7 @@ func TestCompileDesyncProbeSmuggledHostOverridesOnlySmuggled(t *testing.T) {
 }
 
 func TestCompileDesyncProbeSmuggledHostRewritesRawWire(t *testing.T) {
+	t.Parallel()
 	carrier := RawHTTPRequest{Method: "POST", URL: "http://127.0.0.1:9/car", Body: []byte("x")}
 	follower := RawHTTPRequest{Method: "GET", URL: "/witness"}
 	compile := func(raw string) (DesyncCompiled, error) {

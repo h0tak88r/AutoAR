@@ -675,14 +675,16 @@ func promoteSingleHostIPContext(ctx context.Context, ex execContexter, taskID in
 		ctx = context.Background()
 	}
 	// Before deleting a legacy single-host cidr twin when an ip row already exists,
-	// carry the operator's approval, its manual provenance and its reason over to
-	// the surviving ip row. Only a twin the operator approved carries them.
+	// carry the operator's approval and its manual provenance over to the surviving
+	// ip row. Keep an existing manual or auto row's non-empty reason (auto rows
+	// carry first-writer asset/intent provenance) and fall back to the cidr twin's
+	// reason when empty; only a twin the operator approved carries them.
 	if _, err := ex.ExecContext(ctx, `UPDATE task_scope i
 		SET source = 'manual',
 		    approved_by_operator = TRUE,
 		    expanded = FALSE,
 		    reason = CASE
-		        WHEN i.source = 'manual' THEN COALESCE(NULLIF(i.reason, ''), c.reason)
+		        WHEN i.source IN ('manual', 'auto') THEN COALESCE(NULLIF(i.reason, ''), c.reason)
 		        ELSE COALESCE(NULLIF(c.reason, ''), i.reason)
 		    END
 		FROM task_scope c
@@ -725,14 +727,16 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 		return promoteSingleHostIPContext(context.Background(), exc, taskID, netStr, src)
 	}
 	// Before deleting a legacy single-host cidr twin when an ip row already exists,
-	// carry the operator's approval, its manual provenance and its reason over to
-	// the surviving ip row. Only a twin the operator approved carries them.
+	// carry the operator's approval and its manual provenance over to the surviving
+	// ip row. Keep an existing manual or auto row's non-empty reason (auto rows
+	// carry first-writer asset/intent provenance) and fall back to the cidr twin's
+	// reason when empty; only a twin the operator approved carries them.
 	if _, err := ex.Exec(`UPDATE task_scope i
 		SET source = 'manual',
 		    approved_by_operator = TRUE,
 		    expanded = FALSE,
 		    reason = CASE
-		        WHEN i.source = 'manual' THEN COALESCE(NULLIF(i.reason, ''), c.reason)
+		        WHEN i.source IN ('manual', 'auto') THEN COALESCE(NULLIF(i.reason, ''), c.reason)
 		        ELSE COALESCE(NULLIF(c.reason, ''), i.reason)
 		    END
 		FROM task_scope c

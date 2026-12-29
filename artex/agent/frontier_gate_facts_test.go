@@ -22,6 +22,7 @@ func gateRoutes(spots []FrontierBlindSpot) []string {
 
 // Only the routes a fact affirms to be decoys leave the check.
 func TestDecoyMentionHidesOnlyTheRoutesItNames(t *testing.T) {
+	t.Parallel()
 	const m, site = "SUSPECTED_DECOY_TRAP", "https://" + gateHost
 	st := 200
 	onRoute := func(path string) *FactObservationScope {
@@ -165,6 +166,7 @@ func TestDecoyHostIsAskedAboutOnce(t *testing.T) {
 // A lead that only assumes a power on an unknown host does not hold every host
 // open; what is confirmed there, or assumed on the host itself, does.
 func TestAssumedLeadOnAnUnknownHostHoldsNoHost(t *testing.T) {
+	t.Parallel()
 	done := makeHostDoneIntents(t, 100, "https://target.test", hostZeroGainMinRuns)
 	finding := func(class, summary string) []*db.Node {
 		return []*db.Node{makeTestNode(t, 10, db.KindFinding, "confirmed", map[string]any{"vulnclass": class, "summary": summary})}

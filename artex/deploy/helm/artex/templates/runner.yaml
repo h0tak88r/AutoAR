@@ -178,6 +178,12 @@ spec:
               value: {{ .Values.sandbox.worker.cpuLimit | quote }}
             - name: ARTEX_KUBE_WORKER_MEMORY_LIMIT
               value: {{ .Values.sandbox.worker.memoryLimit | quote }}
+            {{- with .Values.sandbox.worker.heavyMemoryMiB }}
+            - name: ARTEX_WORKER_HEAVY_MEMORY_MIB
+              value: {{ . | int64 | quote }}
+            - name: ARTEX_KUBE_WORKER_HEAVY_MEMORY_REQUEST_MIB
+              value: {{ $.Values.sandbox.worker.heavyMemoryRequestMiB | default 128 | int64 | quote }}
+            {{- end }}
             - name: ARTEX_LANDLOCK
               value: {{ .Values.sandbox.landlock | default "enforce" | quote }}
             - name: ARTEX_KUBE_DNS_NAMESPACE

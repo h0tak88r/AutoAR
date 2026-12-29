@@ -313,6 +313,8 @@ type SandboxRunInfo struct {
 	// NeverCIDRs are additional infrastructure hard-deny CIDRs that override
 	// ScopeCIDRs on panel-side egress checks.
 	NeverCIDRs []string
+	// WorkerMemoryProfile carries the task's immutable worker memory profile.
+	WorkerMemoryProfile sandbox.WorkerMemoryProfile
 }
 
 type sandboxCtxKey struct{}
@@ -424,15 +426,16 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		capCfg.CallToken = meta.callToken
 	}
 	req := sandbox.ExecRequest{
-		Argv:         argv,
-		ExecID:       meta.execID,
-		Workdir:      containerWorkdir(info.TaskDir, workingDir),
-		TimeoutMS:    timeoutMS,
-		Env:          sandbox.FilterPanelEnv(env),
-		ScopeDomains: info.ScopeDomains,
-		ScopeCIDRs:   info.ScopeCIDRs,
-		DenyRules:    info.DenyRules,
-		Capture:      capCfg,
+		Argv:                argv,
+		ExecID:              meta.execID,
+		Workdir:             containerWorkdir(info.TaskDir, workingDir),
+		TimeoutMS:           timeoutMS,
+		Env:                 sandbox.FilterPanelEnv(env),
+		ScopeDomains:        info.ScopeDomains,
+		ScopeCIDRs:          info.ScopeCIDRs,
+		DenyRules:           info.DenyRules,
+		Capture:             capCfg,
+		WorkerMemoryProfile: sandbox.WireWorkerMemoryProfile(info.WorkerMemoryProfile),
 	}
 	if info.PinPathGrants != nil {
 		grants, release, err := info.PinPathGrants(ctx)

@@ -10,6 +10,7 @@ import (
 )
 
 func TestProofSelectionTierAndExplicitRoles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		role     string
 		tier     int
@@ -37,6 +38,7 @@ func TestProofSelectionTierAndExplicitRoles(t *testing.T) {
 }
 
 func TestDBDecoyTrafficCheckerConcurrent(t *testing.T) {
+	t.Parallel()
 	d := &DB{}
 	if d.decoyTrafficChecker() != nil {
 		t.Fatal("initial checker should be nil")

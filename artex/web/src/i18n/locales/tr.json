@@ -3270,5 +3270,6 @@
   "While it does not answer, the automatic model works in its place.": "Yanıt vermediği sürece yerine otomatik model çalışır.",
   "{name} (no key yet)": "{name} (henüz anahtar yok)",
   "Save model": "Modeli kaydet",
-  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "Bir görevin notlarını arka planda okur, olgular ve açık sorular ekler. Görevin içinde açılır."
+  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "Bir görevin notlarını arka planda okur, olgular ve açık sorular ekler. Görevin içinde açılır.",
+  "Enter it as KEY=VALUE": "KEY=VALUE biçiminde girin"
 }

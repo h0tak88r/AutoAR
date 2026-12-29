@@ -183,6 +183,7 @@ func TestCoverageModeOpenFrontierFailsIdleRound(t *testing.T) {
 }
 
 func TestRenderCoverageFrontierEnvelope(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	rep := db.BuildFrontierSummary(db.TaskModeCoverage, "web_api", []string{"idor_bola"}, []db.FrontierCell{
 		{Surface: "https://api.example.com/orders", RiskArea: "idor_bola", State: db.FrontierStateUntested, Actor: "user_a"},
@@ -440,7 +441,7 @@ func TestWorkerIntentAutoScopeSeedsOnlyDeclaredScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeIntentAutoScope(as, task.ID, assets, true)
+	writeIntentAutoScope(as, task.ID, 0, assets, true)
 	rep, err := as.CoverageFrontierSummary(task.ID, 20)
 	if err != nil {
 		t.Fatal(err)
@@ -451,6 +452,7 @@ func TestWorkerIntentAutoScopeSeedsOnlyDeclaredScope(t *testing.T) {
 }
 
 func TestWorkerCoverageFrontierBlock(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 
 	// Goal mode and empty coverage mode must produce zero prompt overhead.

@@ -9,6 +9,7 @@ import (
 )
 
 func TestCleanRoomRecordInTheSnapshot(t *testing.T) {
+	t.Parallel()
 	raw, err := withCleanRoomRecord([]byte(`{"finding":{"id":1},"constraints":[]}`), CleanRoomRecord{EvidenceVersion: 3, PoELevel: 4, Quotes: []string{"a\x00b"}})
 	if err != nil {
 		t.Fatal(err)

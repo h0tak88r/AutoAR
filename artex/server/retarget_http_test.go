@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -115,6 +116,9 @@ func TestRetargetTaskHTTPHandler(t *testing.T) {
 	if resp.StaleIntents != 1 {
 		t.Fatalf("expected 1 stale intent stopped, got %d", resp.StaleIntents)
 	}
+	if strings.Contains(rec200.Body.String(), "stale_intents_warning") {
+		t.Fatalf("unexpected warning: %s", rec200.Body.String())
+	}
 
 	node, err := task.Store.GetNode(intentID)
 	if err != nil || node == nil {
@@ -122,5 +126,102 @@ func TestRetargetTaskHTTPHandler(t *testing.T) {
 	}
 	if node.State != "stopped" {
 		t.Fatalf("expected stale intent stopped, got %q", node.State)
+	}
+}
+
+// The retarget is saved before the old intents are stopped. If that second step
+// fails, the response still says the task was retargeted, and adds a warning.
+func TestRetargetTaskHTTPWarnsWhenIntentsAreNotStopped(t *testing.T) {
+	skipWithoutDSN(t)
+
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	if m.pg == nil {
+		db.SkipNoPG(t)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	h := s.Handler()
+	tok, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, warning string
+		stopped       int
+		breakIntents  func(t *testing.T, ids []int64)
+	}{
+		// Go cannot read an infinite timestamp, so the row fails the scan.
+		{"read fails", "read active intents", 0, func(t *testing.T, ids []int64) {
+			if _, err := m.pg.Exec(`UPDATE exploration_nodes SET created_at='infinity' WHERE id=$1`, ids[1]); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"stop fails", "(and 1 more)", 1, func(t *testing.T, ids []int64) {
+			// An interrupted run leaves its constraint behind.
+			if _, err := m.pg.Exec(`ALTER TABLE exploration_nodes DROP CONSTRAINT IF EXISTS retarget_test`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.pg.Exec(fmt.Sprintf(`ALTER TABLE exploration_nodes ADD CONSTRAINT retarget_test CHECK (id NOT IN (%d,%d) OR state<>'stopped')`, ids[1], ids[2])); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := m.pg.Exec(`ALTER TABLE exploration_nodes DROP CONSTRAINT retarget_test`); err != nil {
+					t.Error(err)
+				}
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, err := m.CreateTaskWithOptions("retarget-warning", "Audit https://old.example.test/api", db.TaskCreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+			var ids []int64
+			for _, path := range []string{"a", "b", "c"} {
+				id, err := task.Store.AddIntent(map[string]any{"summary": "Poll https://old.example.test/" + path}, 0, nil, "planner")
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids = append(ids, id)
+			}
+			tc.breakIntents(t, ids)
+
+			req := httptest.NewRequest("POST", "/api/tasks/"+task.ID+"/retarget", bytes.NewBufferString(`{"old_host":"old.example.test","new_base_url":"https://new.example.test"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+tok)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 for a saved retarget, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				UpdatedGoal  string `json:"updated_goal"`
+				StaleIntents int    `json:"stale_intents"`
+				Warning      string `json:"stale_intents_warning"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(resp.UpdatedGoal, "new.example.test") || resp.StaleIntents != tc.stopped {
+				t.Fatalf("unexpected retarget response: %+v", resp)
+			}
+			if !strings.Contains(resp.Warning, tc.warning) {
+				t.Fatalf("warning %q does not contain %q", resp.Warning, tc.warning)
+			}
+			var summary string
+			if err := m.pg.QueryRow(`SELECT summary FROM activity WHERE exploration_id=$1 AND summary LIKE 'Task retargeted%'`, task.Store.ID()).Scan(&summary); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(summary, "may still be active") {
+				t.Fatalf("activity %q hides the failure", summary)
+			}
+		})
 	}
 }

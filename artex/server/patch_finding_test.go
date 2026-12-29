@@ -17,6 +17,7 @@ import (
 // The Manager has no database here, so any write panics; a request whose
 // severity or report_state is invalid must be answered 400 without reaching it.
 func TestPatchFindingValidatesEveryFieldBeforeWriting(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		body string
@@ -51,6 +52,7 @@ func TestPatchFindingValidatesEveryFieldBeforeWriting(t *testing.T) {
 // Malformed requests and single invalid fields stay client errors without
 // touching the database.
 func TestPatchFindingRequestValidation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		body string

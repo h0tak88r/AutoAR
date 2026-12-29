@@ -165,6 +165,7 @@ func TestFailLoopErrorMatchesSentinel(t *testing.T) {
 }
 
 func TestCanonicalToolInput(t *testing.T) {
+	t.Parallel()
 	if got, want := canonicalToolInput(`{ "command" : "ls /x" , "b":1}`), `{"b":1,"command":"ls /x"}`; got != want {
 		t.Fatalf("canonicalToolInput = %q, want %q", got, want)
 	}
@@ -177,6 +178,7 @@ func TestCanonicalToolInput(t *testing.T) {
 }
 
 func TestCanonicalFailIdentityExtraTool(t *testing.T) {
+	t.Parallel()
 	aTool, aIn := canonicalFailIdentity("ExecuteExtraTool", `{"tool_name":"mcp__Camofox__evaluate_js","params":{"expression":"document.title","n":1}}`)
 	bTool, bIn := canonicalFailIdentity("ExecuteExtraTool", `{ "params": { "n": 1, "expression": "document.title" }, "tool_name": "MCP__camofox__evaluate_js" }`)
 	if aTool != bTool || aIn != bIn {
@@ -292,6 +294,7 @@ func TestFailLoopExtraTool(t *testing.T) {
 // captureRunSession but must not get the guard's early return, which would
 // skip their KindResult bookkeeping.
 func TestFailLoopGuardContextScoping(t *testing.T) {
+	t.Parallel()
 	if failLoopGuardFromContext(context.Background()) {
 		t.Fatal("failure-loop guard must be off by default")
 	}

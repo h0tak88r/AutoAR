@@ -329,6 +329,7 @@ func TestResumedTaskSettlesAtCreditedDeadline(t *testing.T) {
 // invalidates any predecessor token, and a stale exit cannot clear the
 // replacement marker.
 func TestDeadlineCoordinatorRearmedAfterDoneRevival(t *testing.T) {
+	t.Parallel()
 	task := newTestTaskHandle("41", "done")
 	task.updateLifecycle(func(s *taskLifecycleState) {
 		s.TimeoutSeconds = 600

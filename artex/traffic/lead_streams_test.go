@@ -12,6 +12,7 @@ import (
 // The planner's leads of a stream are those of a full scan. The messages are read
 // again when there is a new one, and only then.
 func TestTaskLeadsReadStreamMessages(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	targets := domains("ws.test", "sse.test")
 	_, send := openWS(t, tr, "ws.test", "/live")
@@ -51,6 +52,7 @@ func TestTaskLeadsReadStreamMessages(t *testing.T) {
 }
 
 func TestTaskLeadsStreamBounds(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	targets := domains("many.test", "other.test")
 	leads := func(host string) int {
@@ -97,6 +99,7 @@ func TestTaskLeadsStreamBounds(t *testing.T) {
 // Streams that are busy enough to take the whole budget at every pass do not keep the
 // others of their host from being read. A host is not finished before all are.
 func TestTaskLeadsReadStreamsBesideBusyOnes(t *testing.T) {
+	t.Parallel()
 	big := "s2c " + strings.Repeat("y", signalMaxBodyParse)
 	for busy := 1; busy <= 3; busy++ {
 		tr, _ := openTraffic(t)
@@ -135,6 +138,7 @@ func TestTaskLeadsReadStreamsBesideBusyOnes(t *testing.T) {
 
 // A stream that had to wait has its turn, and then no advantage over the others.
 func TestTaskLeadsStreamWaitEnds(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	big := "s2c " + strings.Repeat("y", signalMaxBodyParse)
 	_, older := openWS(t, tr, "ws.test", "/older")
@@ -161,6 +165,7 @@ func TestTaskLeadsStreamWaitEnds(t *testing.T) {
 // A round that ends while messages are read has the leads of the exchanges, and says
 // that it is not finished.
 func TestTaskLeadsOutOfTimeInAStream(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	insertRow(t, tr, secretRow(1, "7", "ws.test", "/a"), secretRow(2, "7", "quiet.test", "/b"))
 	_, send := openWS(t, tr, "ws.test", "/live")
@@ -199,6 +204,7 @@ func TestTaskLeadsOutOfTimeInAStream(t *testing.T) {
 
 // A stored message that is missing hides no other, and is read once it is back.
 func TestTaskLeadsReadALostStreamMessageLater(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	_, send := openWS(t, tr, "lost.test", "/live")
 	send("s2c Traceback (most recent call last):", "s2c "+strings.Repeat("z", maxStreamInline)+" AKIAIOSFODNN7EXAMPLE")
@@ -223,6 +229,7 @@ func TestTaskLeadsReadALostStreamMessageLater(t *testing.T) {
 // What stands at the end of a long script is a low lead. The planner lists none, so
 // nothing is read or decoded for it.
 func TestTaskLeadsLeaveTheEndOfAScript(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	script := strings.Repeat("a", 2*signalMaxBodyParse) + "\n//# sourceMappingURL=app.js.map"
 	insertRow(t, tr, leadRow{id: "x-1", task: "7", host: "app.test", path: "/app.js", ts: 1, respHead: "Content-Type: application/javascript\n", respBody: script})

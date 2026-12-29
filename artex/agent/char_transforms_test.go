@@ -20,6 +20,7 @@ func rowsText(rows []charTransform) string {
 }
 
 func TestReflectedChars(t *testing.T) {
+	t.Parallel()
 	const img = `probe77<img src=x onerror=alert(1)>`
 	page := func(s string) string { return `<html><h1>Search</h1><p>You searched for ` + s + `</p></html>` }
 	text := func(s string) *string { return &s }
@@ -115,6 +116,7 @@ func TestReflectedChars(t *testing.T) {
 // A known change of the characters is applied to random values and has to come
 // back as such.
 func TestReflectedCharsFindsKnownChanges(t *testing.T) {
+	t.Parallel()
 	changes := map[string]struct {
 		result func(c string) string
 		apply  func(c string) string
@@ -166,6 +168,7 @@ func TestReflectedCharsFindsKnownChanges(t *testing.T) {
 }
 
 func TestReflectedCharsTakesAnyBytes(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(11))
 	pieces := []string{"word1", "word22", "<", ">", "\"", "'", "\\", "&lt;", "&amp;lt;", "%3C", "%", "\x00", "\xff", "\xc3\xa9", "\xe2\x82", " ", "\r\n", "+", "A", ""}
 	random := func(n int) string {

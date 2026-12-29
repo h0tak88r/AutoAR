@@ -8,6 +8,7 @@ import (
 // A scan that was cut short does not call a route a decoy or untried: the exchange
 // that says otherwise can be among the missing ones.
 func TestPartialFoldLeavesOutWhatIsReadFromAbsence(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	recordGuessedApp(t, tr, "7")
 	recordDeceptionExchange(t, tr, "7", "GET", "/.env", 200, nil, decoyMockHeaders(), "TOKEN=x")
@@ -30,6 +31,7 @@ func TestPartialFoldLeavesOutWhatIsReadFromAbsence(t *testing.T) {
 }
 
 func TestSignalURLPort(t *testing.T) {
+	t.Parallel()
 	for u, want := range map[string]string{
 		"https://app.test/a": "443", "ws://app.test": "80", "http://app.test:8080/a:1": "8080", "https://[::1]/": "443", "https://[::1]:8443/": "8443",
 		"https://alice:hunter2@app.test/a": "443", "https://alice:p@s:s@app.test/": "443", "https://alice:hunter2@app.test:8443?m=a@b:1": "8443",
@@ -42,6 +44,7 @@ func TestSignalURLPort(t *testing.T) {
 
 // Two exchanges hold the same lead once.
 func TestRowsShareTheirSignals(t *testing.T) {
+	t.Parallel()
 	a, b := PassiveSignal{Kind: "error_leak", Template: "/a", SampleID: "x-1"}, PassiveSignal{Kind: "error_leak", Template: "/a", SampleID: "x-2"}
 	if rowSignal(a) != rowSignal(b) {
 		t.Fatal("the lead is kept for each exchange")
@@ -50,6 +53,7 @@ func TestRowsShareTheirSignals(t *testing.T) {
 
 // A 403 to somebody says that a route checks credentials as much as a 401 does.
 func TestForgedJWTOnARouteThatForbids(t *testing.T) {
+	t.Parallel()
 	forged := "Authorization: Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0.\n"
 	for status, want := range map[int]string{401: "high", 403: "high", 404: "low"} {
 		tr, _ := openTraffic(t)

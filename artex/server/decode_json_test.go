@@ -6,6 +6,7 @@ import (
 )
 
 func TestDecodeStrMapJSONNull(t *testing.T) {
+	t.Parallel()
 	m := decodeStrMap(json.RawMessage("null"))
 	if m == nil {
 		t.Fatal("JSON null must decode to an empty map, not nil")

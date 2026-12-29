@@ -204,7 +204,7 @@ func (s *Store) Upload(ctx context.Context, uri, filename, checksum string) erro
 	if err != nil {
 		return fmt.Errorf("upload archive: %w", err)
 	}
-	if err := s.readVerified(ctx, key, io.Discard, checksum, info.Size(), true); err != nil {
+	if err := s.readVerifiedVersion(ctx, key, result.VersionID, io.Discard, checksum, info.Size(), true); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		// Versioned buckets require deleting the version just uploaded; an
@@ -221,13 +221,17 @@ func (s *Store) Upload(ctx context.Context, uri, filename, checksum string) erro
 }
 
 func (s *Store) readVerified(ctx context.Context, key string, out io.Writer, checksum string, expectedSize int64, requireEncryption bool) error {
+	return s.readVerifiedVersion(ctx, key, nil, out, checksum, expectedSize, requireEncryption)
+}
+
+func (s *Store) readVerifiedVersion(ctx context.Context, key string, versionID *string, out io.Writer, checksum string, expectedSize int64, requireEncryption bool) error {
 	if decoded, err := hex.DecodeString(checksum); err != nil || len(decoded) != sha256.Size {
 		return errors.New("invalid archive SHA-256")
 	}
 	if expectedSize < 0 {
 		return errors.New("invalid archive size")
 	}
-	object, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
+	object, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key), VersionId: versionID})
 	if err != nil {
 		return fmt.Errorf("inspect archive: %w", err)
 	}
@@ -245,7 +249,7 @@ func (s *Store) readVerified(ctx context.Context, key string, out io.Writer, che
 	h := sha256.New()
 	for offset := int64(0); offset < expectedSize; {
 		end := offset + min(archiveReadChunkSize, expectedSize-offset) - 1
-		data, err := s.readArchiveChunk(ctx, key, aws.ToString(object.ETag), offset, end, expectedSize)
+		data, err := s.readArchiveChunkVersion(ctx, key, versionID, aws.ToString(object.ETag), offset, end, expectedSize)
 		if err != nil {
 			return err
 		}
@@ -271,6 +275,10 @@ const (
 )
 
 func (s *Store) readArchiveChunk(ctx context.Context, key, etag string, start, end, total int64) ([]byte, error) {
+	return s.readArchiveChunkVersion(ctx, key, nil, etag, start, end, total)
+}
+
+func (s *Store) readArchiveChunkVersion(ctx context.Context, key string, versionID *string, etag string, start, end, total int64) ([]byte, error) {
 	var lastErr error
 	for attempt := range archiveReadAttempts {
 		if err := ctx.Err(); err != nil {
@@ -285,7 +293,7 @@ func (s *Store) readArchiveChunk(ctx context.Context, key, etag string, start, e
 			case <-timer.C:
 			}
 		}
-		data, retry, err := s.readArchiveChunkOnce(ctx, key, etag, start, end, total)
+		data, retry, err := s.readArchiveChunkOnce(ctx, key, versionID, etag, start, end, total)
 		if err == nil {
 			return data, nil
 		}
@@ -297,11 +305,11 @@ func (s *Store) readArchiveChunk(ctx context.Context, key, etag string, start, e
 	return nil, fmt.Errorf("read archive bytes %d-%d after %d attempts: %w", start, end, archiveReadAttempts, lastErr)
 }
 
-func (s *Store) readArchiveChunkOnce(ctx context.Context, key, etag string, start, end, total int64) ([]byte, bool, error) {
+func (s *Store) readArchiveChunkOnce(ctx context.Context, key string, versionID *string, etag string, start, end, total int64) ([]byte, bool, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	object, err := s.client.GetObject(requestCtx, &s3.GetObjectInput{
-		Bucket: aws.String(s.bucket), Key: aws.String(key), IfMatch: aws.String(etag),
+		Bucket: aws.String(s.bucket), Key: aws.String(key), VersionId: versionID, IfMatch: aws.String(etag),
 		Range: aws.String(fmt.Sprintf("bytes=%d-%d", start, end)),
 	}, func(o *s3.Options) {
 		// This loop owns both HTTP and interrupted-body retries: at most five

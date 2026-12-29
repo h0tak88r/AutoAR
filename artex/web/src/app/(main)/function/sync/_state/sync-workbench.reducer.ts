@@ -125,11 +125,15 @@ export function syncWorkbenchReducer(state: SyncWorkbenchState, action: SyncWork
     case "listLoadFinished":
       return { ...state, list: { ...state.list, loading: false } };
     case "allRowsToggled": {
-      // All rows checked → clear; otherwise check exactly this page's rows.
-      const next: SelectionAction<string> =
-        state.selection.size === action.ids.length
-          ? { type: "selection/cleared" }
-          : { type: "selection/set", ids: action.ids };
+      // Every visible row checked → clear; otherwise check exactly this
+      // page's rows. Membership, not count: homonymous rows share one ID
+      // (so the selection can be smaller than the row count while all rows
+      // are checked), and a refreshed list can have the same length as a
+      // stale selection without sharing any members.
+      const allSelected = action.ids.length > 0 && action.ids.every((id) => state.selection.has(id));
+      const next: SelectionAction<string> = allSelected
+        ? { type: "selection/cleared" }
+        : { type: "selection/set", ids: action.ids };
       return setSlice(state, "selection", selectionReducer(state.selection, next));
     }
     case "assetTypeToggled":

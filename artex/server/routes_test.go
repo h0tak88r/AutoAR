@@ -32,6 +32,7 @@ var wantPublicRoutes = []string{
 // Every API route is registered with a permission, and the public ones are
 // exactly the routes requireAuth exempts.
 func TestEveryRouteHasPermission(t *testing.T) {
+	t.Parallel()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
 	mux := s.apiRoutes()
 	if len(mux.perms) < 250 {
@@ -77,6 +78,7 @@ func TestEveryRouteHasPermission(t *testing.T) {
 // root.HandleFunc("/", ...). Any other root route, such as
 // root.HandleFunc("GET /api/leak", ...), would skip requireAuth.
 func TestNoRawRouteRegistration(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +137,7 @@ func rootRouteAllowed(method string, call *ast.CallExpr) bool {
 // The real handler answers 401 without a session for every authenticated
 // route, so the permission check is part of the production chain.
 func TestHandlerDeniesAuthenticatedRoutesWithoutSession(t *testing.T) {
+	t.Parallel()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
 	h := s.Handler()
 	wildcard := regexp.MustCompile(`\{[^}]*\}`)
@@ -227,6 +230,7 @@ func TestUntaggedRouteIsForbidden(t *testing.T) {
 }
 
 func TestHandleWithoutPermissionPanics(t *testing.T) {
+	t.Parallel()
 	defer func() {
 		if recover() == nil {
 			t.Fatal("handle with a zero permission did not panic")

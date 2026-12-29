@@ -453,6 +453,7 @@ func TestTaskLLMStreamMarkFailureAfterToolStartSkipsWorkerReplay(t *testing.T) {
 }
 
 func TestTaskLLMRuntimeErrorSkipsWorkerReplay(t *testing.T) {
+	t.Parallel()
 	partialStreamErr := &taskLLMError{
 		taskID:         "7",
 		chainExhausted: false,

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -270,21 +271,42 @@ func isHostTokenByte(b byte) bool {
 }
 
 func queryParameterLocation(command string, t TargetRequest) string {
+	// Match as the target normalizer does, with strings.ToLower, and slice
+	// command only at offsets mapped back from the lowered copy.
 	needle := strings.ToLower(t.Host)
-	lower := strings.ToLower(command)
+	if needle == "" {
+		return ""
+	}
+	lower, offsets := lowerWithOffsets(command)
 	for from := 0; ; {
 		i := strings.Index(lower[from:], needle)
 		if i < 0 {
 			return ""
 		}
 		i += from
-		start := strings.LastIndexAny(command[:i], " \t\r\n\"'") + 1
-		prefix := command[start:i]
+		at := offsets[i]
+		start := strings.LastIndexAny(command[:at], " \t\r\n\"'") + 1
+		prefix := command[start:at]
 		if m := queryNameRE.FindStringSubmatch(prefix); len(m) == 2 {
 			return m[1]
 		}
 		from = i + len(needle)
 	}
+}
+
+// lowerWithOffsets lowercases s rune by rune. offsets[i] is the position in s
+// of the rune that produced byte i of the result, since the two can differ in
+// byte length.
+func lowerWithOffsets(s string) (string, []int) {
+	var b strings.Builder
+	offsets := make([]int, 0, len(s))
+	for at, r := range s {
+		n, _ := b.WriteRune(unicode.ToLower(r))
+		for ; n > 0; n-- {
+			offsets = append(offsets, at)
+		}
+	}
+	return b.String(), offsets
 }
 
 type shellConnection struct {

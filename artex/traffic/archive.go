@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -151,11 +152,7 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 			if err != nil {
 				return 0, err
 			}
-			data, err := os.ReadFile(source)
-			if err != nil {
-				return 0, err
-			}
-			if err := os.WriteFile(filepath.Join(dir, "blobs", hash+".bin"), data, 0o600); err != nil {
+			if err := exportArchiveBlob(source, filepath.Join(dir, "blobs"), hash); err != nil {
 				return 0, err
 			}
 		}
@@ -168,6 +165,31 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 		return 0, err
 	}
 	return int64(len(snapshot.Exchanges)), nil
+}
+
+// Check the bytes as they are copied, before the task archive can replace hot
+// storage. A valid checksum for the outer package cannot detect a damaged
+// source blob, and ImportArchive would reject the package at restore time.
+func exportArchiveBlob(source, dir, hash string) error {
+	src, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.CreateTemp(dir, ".blob-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dst.Name())
+	h := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(dst, h), src)
+	if err := errors.Join(copyErr, dst.Close()); err != nil {
+		return err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != hash {
+		return fmt.Errorf("traffic blob checksum mismatch: %s", hash)
+	}
+	return os.Rename(dst.Name(), filepath.Join(dir, hash+".bin"))
 }
 
 // splitLegacyArchiveHTTP mirrors splitLegacyEvidence's line-based boundary.
@@ -447,7 +469,7 @@ func archiveIndexDecodes(header http.Header) bool {
 		return false
 	}
 	switch enc {
-	case "gzip", "x-gzip", "deflate", "br":
+	case "gzip", "x-gzip", "deflate", "br", "zstd":
 		return true
 	default:
 		return false

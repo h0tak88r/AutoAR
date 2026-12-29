@@ -10,6 +10,7 @@ import (
 // Approving a scope row that an agent requested with network_access wakes the
 // planner with an approval trigger naming the granted host (#1690).
 func TestOperatorScopeApprovalWakesPlanner(t *testing.T) {
+	t.Parallel()
 	task := &Task{ID: "901", notify: make(chan struct{}, 1)}
 	if !notifyScopeApproval(task, db.TaskScope{Kind: "subdomain", Domain: "api.example.test", ApprovedByOperator: true, ApprovedRequest: true}) {
 		t.Fatal("notifyScopeApproval reported no notification")
@@ -34,6 +35,7 @@ func TestOperatorScopeApprovalWakesPlanner(t *testing.T) {
 // A scope row the operator adds without a pending agent request is not an
 // approval, and a nil task is safe.
 func TestScopeApprovalIgnoresUnrequestedRow(t *testing.T) {
+	t.Parallel()
 	task := &Task{ID: "901", notify: make(chan struct{}, 1)}
 	if notifyScopeApproval(task, db.TaskScope{Kind: "subdomain", Domain: "api.example.test", ApprovedByOperator: true}) {
 		t.Fatal("an operator scope row nobody requested must not notify the planner")
@@ -48,6 +50,7 @@ func TestScopeApprovalIgnoresUnrequestedRow(t *testing.T) {
 
 // The trigger names an address for an IP row and a company id for a company row.
 func TestScopeApprovalTargetLabel(t *testing.T) {
+	t.Parallel()
 	id := int64(42)
 	cases := []struct {
 		name string

@@ -3,6 +3,7 @@ package agent
 import "testing"
 
 func TestNormalizeDiscoverySurfaceHost(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		surface string
 		want    string

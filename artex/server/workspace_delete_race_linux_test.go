@@ -21,6 +21,7 @@ import (
 // runs repeatedly, asserting that denied platform files under traffic/_ca
 // always survive untouched.
 func TestWsDeleteRenameExchangeRacePreservesDeniedFiles(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	caFile := filepath.Join(workDir, "traffic", "_ca", "mitmproxy-ca.pem")
 	mustWriteFile(t, caFile, "CA_PRIVATE_KEY")

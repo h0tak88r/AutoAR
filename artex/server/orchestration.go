@@ -7,9 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/netip"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -340,6 +346,396 @@ func (s *Server) toolListLLMProfiles() actool.CoreTool {
 		})
 }
 
+// isRFC2606ExampleDomain reports whether host is one of the RFC 2606 Section 3
+// reserved documentation domains (example.com, example.org, example.net) or a
+// subdomain of one.
+func isRFC2606ExampleDomain(host string) bool {
+	h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(host), "."), "*.")
+	switch h {
+	case "example.com", "example.org", "example.net":
+		return true
+	}
+	return strings.HasSuffix(h, ".example.com") ||
+		strings.HasSuffix(h, ".example.org") ||
+		strings.HasSuffix(h, ".example.net")
+}
+
+// spawnScriptFileExtensions are common script/document extensions that also
+// happen to be ICANN ccTLDs (.py, .sh, .pl, .rs, .md, .so). A bare 2-label
+// token like "harvest.py" in a command example must not be mistaken for a real
+// target host unless that host is explicitly in the caller's approved scope.
+var spawnScriptFileExtensions = map[string]bool{
+	"py": true,
+	"sh": true,
+	"pl": true,
+	"rs": true,
+	"md": true,
+	"so": true,
+}
+
+func looksLikeBareScriptFilename(host, portStr string) bool {
+	if portStr != "" || strings.Count(host, ".") != 1 {
+		return false
+	}
+	_, ext, ok := strings.Cut(host, ".")
+	return ok && spawnScriptFileExtensions[ext]
+}
+
+func hostCoveredByScopeDomains(host string, scopeDomains []string) bool {
+	h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(host), "."), "*.")
+	if h == "" {
+		return false
+	}
+	for _, entry := range scopeDomains {
+		if exact, ok := strings.CutPrefix(entry, "="); ok {
+			if h == db.DomainKey(exact) {
+				return true
+			}
+			continue
+		}
+		d := db.DomainKey(entry)
+		if d != "" && (h == d || strings.HasSuffix(h, "."+d)) {
+			return true
+		}
+	}
+	return false
+}
+
+func hostCoveredByApprovedTaskScopes(host string, scopes []db.TaskScope) bool {
+	h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(host), "."), "*.")
+	if h == "" {
+		return false
+	}
+	for _, sc := range scopes {
+		if !sc.ApprovedByOperator {
+			continue
+		}
+		d := db.DomainKey(sc.Domain)
+		if d == "" {
+			d = db.DomainKey(sc.Value)
+		}
+		if d == "" {
+			continue
+		}
+		switch sc.Kind {
+		case "exact_host":
+			if h == d {
+				return true
+			}
+		case "domain", "root_domain", "subdomain":
+			if h == d || strings.HasSuffix(h, "."+d) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var (
+	// reSpawnTaskURL matches http/https URLs case-insensitively and stops at
+	// comma/semicolon list delimiters or angle/backtick wrappers so adjacent
+	// URLs like "https://example.com,https://example.org" are parsed separately.
+	reSpawnTaskURL         = regexp.MustCompile("(?i)https?://[^\\s'\",;<>`]+")
+	reSpawnTaskBracketIPv6 = regexp.MustCompile(`\[([0-9a-fA-F:.]+(?:%[A-Za-z0-9._-]+)?)\](?::(\d{1,5}))?`)
+)
+
+func parseSpawnTaskIPv6Token(tok string) (string, bool) {
+	if !strings.Contains(tok, ":") {
+		return "", false
+	}
+	s := strings.TrimRight(tok, ".!?。，、；：！？")
+	if s == "" {
+		return "", false
+	}
+	tryParse := func(candidate string) (string, bool) {
+		if strings.Contains(candidate, "/") {
+			if pfx, err := netip.ParsePrefix(candidate); err == nil && pfx.Addr().Is6() && !pfx.Addr().IsUnspecified() {
+				return pfx.Addr().WithZone("").String(), true
+			}
+			return "", false
+		}
+		if addr, err := netip.ParseAddr(candidate); err == nil && addr.Is6() && !addr.IsUnspecified() {
+			return addr.WithZone("").String(), true
+		}
+		return "", false
+	}
+	if ip, ok := tryParse(s); ok {
+		return ip, true
+	}
+	if strings.HasSuffix(s, ":") && !strings.HasSuffix(s, "::") {
+		if ip, ok := tryParse(strings.TrimSuffix(s, ":")); ok {
+			return ip, true
+		}
+	}
+	return "", false
+}
+
+func isSpawnTaskIPv6Delim(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '\'', '"', '`', '=', '@':
+		return true
+	}
+	return false
+}
+
+func isASCIIHostLabelChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+func singleLabelScopeHosts(scopeDomains []string, scopes []db.TaskScope) map[string]bool {
+	var hosts map[string]bool
+	add := func(raw string) {
+		h := strings.TrimPrefix(strings.TrimSpace(raw), "=")
+		h = strings.TrimPrefix(strings.TrimRight(db.DomainKey(h), "."), "*.")
+		if h == "" || strings.ContainsAny(h, ".:/") {
+			return
+		}
+		if hosts == nil {
+			hosts = make(map[string]bool)
+		}
+		hosts[h] = true
+	}
+	for _, entry := range scopeDomains {
+		add(entry)
+	}
+	for _, sc := range scopes {
+		if !sc.ApprovedByOperator {
+			continue
+		}
+		switch sc.Kind {
+		case "exact_host", "domain", "root_domain", "subdomain":
+			if sc.Domain != "" {
+				add(sc.Domain)
+			} else {
+				add(sc.Value)
+			}
+		}
+	}
+	return hosts
+}
+
+// extractSpawnTaskHostTargets extracts candidate target hosts from spawn_task's
+// description/goal text, separating RFC 2606 example domains from real targets.
+// Email addresses (user@example.com) and bare script filenames not covered by
+// caller scope are ignored.
+func extractSpawnTaskHostTargets(inCallerScope func(string) bool, singleLabelHosts map[string]bool, texts ...string) (exampleHosts, nonExampleHosts []string) {
+	seenExample := map[string]bool{}
+	seenOther := map[string]bool{}
+	addHost := func(raw string, isIP bool) {
+		h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(raw), "."), "*.")
+		if h == "" {
+			return
+		}
+		if !isIP && isRFC2606ExampleDomain(h) {
+			if !seenExample[h] {
+				seenExample[h] = true
+				exampleHosts = append(exampleHosts, h)
+			}
+			return
+		}
+		if !seenOther[h] {
+			seenOther[h] = true
+			nonExampleHosts = append(nonExampleHosts, h)
+		}
+	}
+
+	for _, text := range texts {
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		urlRanges := reSpawnTaskURL.FindAllStringIndex(text, -1)
+		overlapsURL := func(start, end int) bool {
+			for _, r := range urlRanges {
+				if start < r[1] && end > r[0] {
+					return true
+				}
+			}
+			return false
+		}
+		for _, r := range urlRanges {
+			m := trimURLTail(text[r[0]:r[1]])
+			u, err := url.Parse(m)
+			if err != nil || u.Host == "" {
+				continue
+			}
+			host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+			if host == "" {
+				continue
+			}
+			_, ipErr := netip.ParseAddr(host)
+			addHost(host, ipErr == nil || net.ParseIP(host) != nil)
+		}
+		for _, idx := range reIPPort.FindAllStringSubmatchIndex(maskIPv4PrefixedHosts(text), -1) {
+			if overlapsURL(idx[0], idx[1]) {
+				continue
+			}
+			host := text[idx[2]:idx[3]]
+			if net.ParseIP(host) != nil {
+				addHost(host, true)
+			}
+		}
+		for _, idx := range reSpawnTaskBracketIPv6.FindAllStringSubmatchIndex(text, -1) {
+			if overlapsURL(idx[0], idx[1]) {
+				continue
+			}
+			if addr, err := netip.ParseAddr(text[idx[2]:idx[3]]); err == nil && addr.Is6() && !addr.IsUnspecified() {
+				addHost(addr.WithZone("").String(), true)
+			}
+		}
+		for i := 0; i < len(text); {
+			r, size := utf8.DecodeRuneInString(text[i:])
+			if isSpawnTaskIPv6Delim(r) {
+				i += size
+				continue
+			}
+			start := i
+			for i < len(text) {
+				r, size = utf8.DecodeRuneInString(text[i:])
+				if isSpawnTaskIPv6Delim(r) {
+					break
+				}
+				i += size
+			}
+			end := i
+			if overlapsURL(start, end) {
+				continue
+			}
+			if ip, ok := parseSpawnTaskIPv6Token(text[start:end]); ok {
+				addHost(ip, true)
+			}
+		}
+		for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
+			if overlapsURL(idx[0], idx[1]) {
+				continue
+			}
+			hostStart, hostEnd := idx[2], idx[3]
+			before := text[:hostStart]
+			if strings.HasSuffix(before, "@") || (strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "*.")) {
+				continue
+			}
+			host := db.DomainKey(text[hostStart:hostEnd])
+			portStr := ""
+			if idx[4] >= 0 && idx[5] >= 0 {
+				portStr = text[idx[4]:idx[5]]
+			}
+			if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, nil, false) {
+				continue
+			}
+			if !isRFC2606ExampleDomain(host) && looksLikeBareScriptFilename(host, portStr) && (inCallerScope == nil || !inCallerScope(host)) {
+				continue
+			}
+			addHost(host, false)
+		}
+		if len(singleLabelHosts) > 0 {
+			for i := 0; i < len(text); {
+				if !isASCIIHostLabelChar(text[i]) {
+					i++
+					continue
+				}
+				start := i
+				for i < len(text) && isASCIIHostLabelChar(text[i]) {
+					i++
+				}
+				end := i
+				if overlapsURL(start, end) {
+					continue
+				}
+				tok := strings.ToLower(text[start:end])
+				if !singleLabelHosts[tok] {
+					continue
+				}
+				if start > 0 {
+					prevByte := text[start-1]
+					if prevByte == '.' || prevByte == '@' || prevByte == '/' || prevByte == '\\' {
+						continue
+					}
+					if prevRune, _ := utf8.DecodeLastRuneInString(text[:start]); unicode.IsLetter(prevRune) || unicode.IsDigit(prevRune) {
+						continue
+					}
+				}
+				if end < len(text) {
+					nextByte := text[end]
+					if nextByte == '@' {
+						continue
+					}
+					if nextByte == '.' && end+1 < len(text) {
+						nextAfterDot, _ := utf8.DecodeRuneInString(text[end+1:])
+						if nextAfterDot == '-' || nextAfterDot == '_' || unicode.IsLetter(nextAfterDot) || unicode.IsDigit(nextAfterDot) {
+							continue
+						}
+					}
+					if nextRune, _ := utf8.DecodeRuneInString(text[end:]); unicode.IsLetter(nextRune) || unicode.IsDigit(nextRune) {
+						continue
+					}
+				}
+				addHost(tok, false)
+			}
+		}
+	}
+	return exampleHosts, nonExampleHosts
+}
+
+func checkSpawnTaskPlaceholderScope(description, goal string, scopeDomains, scopeCIDRs []string, scopes []db.TaskScope) error {
+	hasCallerScope := len(scopeDomains) > 0 || len(scopeCIDRs) > 0
+	if !hasCallerScope {
+		for _, sc := range scopes {
+			if sc.ApprovedByOperator {
+				hasCallerScope = true
+				break
+			}
+		}
+	}
+	if !hasCallerScope {
+		return nil
+	}
+	inCallerScope := func(host string) bool {
+		return hostCoveredByScopeDomains(host, scopeDomains) || hostCoveredByApprovedTaskScopes(host, scopes)
+	}
+	singleLabelHosts := singleLabelScopeHosts(scopeDomains, scopes)
+	exampleHosts, nonExampleHosts := extractSpawnTaskHostTargets(inCallerScope, singleLabelHosts, description, goal)
+	if len(exampleHosts) == 0 || len(nonExampleHosts) > 0 {
+		return nil
+	}
+	var unapproved []string
+	for _, host := range exampleHosts {
+		if inCallerScope(host) {
+			continue
+		}
+		unapproved = append(unapproved, host)
+	}
+	if len(unapproved) == 0 {
+		return nil
+	}
+	return fmt.Errorf("refusing to spawn task targeting RFC 2606 placeholder domain(s) %v: not in the calling task's authorized scope; substitute the real in-scope target instead of documentation/example placeholders", unapproved)
+}
+
+func (s *Server) checkSpawnTaskPlaceholderDomain(ctx context.Context, callerID int64, description, goal string) error {
+	if callerID <= 0 || s == nil || s.m == nil || s.m.PG() == nil {
+		return nil
+	}
+	// Fast path: avoid DB lookups when the description/goal contains no RFC 2606
+	// example domain at all.
+	if ex, _ := extractSpawnTaskHostTargets(nil, nil, description, goal); len(ex) == 0 {
+		return nil
+	}
+	info, err := taskSandboxRunInfoCheckedContext(ctx, s.m.PG(), s.m.dir, strconv.FormatInt(callerID, 10))
+	if err != nil {
+		return fmt.Errorf("refusing to spawn task targeting RFC 2606 placeholder domain: unable to verify calling task scope: %w", err)
+	}
+	var scopes []db.TaskScope
+	if as := s.m.Assets(); as != nil {
+		rows, scopeErr := as.ListTaskScopeWithSources(callerID)
+		if scopeErr != nil {
+			return fmt.Errorf("refusing to spawn task targeting RFC 2606 placeholder domain: unable to verify calling task scope: %w", scopeErr)
+		}
+		scopes = rows
+	}
+	return checkSpawnTaskPlaceholderScope(description, goal, info.ScopeDomains, info.ScopeCIDRs, scopes)
+}
+
 func (s *Server) toolSpawnTask() actool.CoreTool {
 	return wrTool("spawn_task",
 		"Create a subtask and start its exploration engine; returns task_id. Use it to spin one piece of work (e.g. a challenge/a goal) off into an independent task. parent_ref is optional: set the parent task id of the current orchestration to link parent and child.",
@@ -444,6 +840,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 							blockRules = append(blockRules, db.TaskInterceptRuleInput{Enabled: r.Enabled, Action: r.Action, Kind: r.Kind, Pattern: r.Pattern, Note: r.Note})
 						}
 					}
+				}
+			}
+			if callerID > 0 {
+				if err := s.checkSpawnTaskPlaceholderDomain(ctx, callerID, a.Description, a.Goal); err != nil {
+					return actool.Errorf(err.Error()), nil
 				}
 			}
 			by := s.spawnStarter(ctx)

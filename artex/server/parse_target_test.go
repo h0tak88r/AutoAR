@@ -7,6 +7,7 @@ import (
 )
 
 func TestParseTargetURLFollowedByPunctuation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		text   string
 		scheme string
@@ -42,6 +43,7 @@ func TestParseTargetURLFollowedByPunctuation(t *testing.T) {
 }
 
 func TestGoalHostWithIPv4PrefixIsNotTheIP(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ target, host, targetURL string }{
 		{"10.0.0.1.nip.io:8080", "10.0.0.1.nip.io", "http://10.0.0.1.nip.io:8080"},
 		// With one label after the address, a port or a path shows that it is a host.
@@ -82,6 +84,7 @@ func TestGoalLongDottedRunIsLinear(t *testing.T) {
 }
 
 func TestGoalTargetIPv4Controls(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		text      string
 		scheme    string
@@ -125,6 +128,7 @@ func TestGoalTargetIPv4Controls(t *testing.T) {
 }
 
 func TestParseTargetSkipsAndroidPackagesAndKeepsWebDomains(t *testing.T) {
+	t.Parallel()
 	nonWebCases := []string{
 		"Assess Android APK oversecured.ovaa for security vulnerabilities",
 		"Audit b3nac.injuredandroid on emulator-5554",
@@ -169,6 +173,7 @@ func TestParseTargetSkipsAndroidPackagesAndKeepsWebDomains(t *testing.T) {
 }
 
 func TestParseTargetForTaskRespectsAppScopeAndAndroidProfile(t *testing.T) {
+	t.Parallel()
 	// Even when a package ID ends in a real ICANN gTLD (.shop, .app, .bank),
 	// matching an app scope or running under android_apk must never seed it as
 	// a web service/domain asset.

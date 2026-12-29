@@ -3,6 +3,7 @@ package db
 import "testing"
 
 func TestNormalizeSeverity(t *testing.T) {
+	t.Parallel()
 	for input, want := range map[string]string{
 		"CRITICAL":      SeverityCritical,
 		" High ":        SeverityHigh,

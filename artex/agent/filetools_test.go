@@ -179,6 +179,7 @@ func checkRefusals(t *testing.T, f *confinedFixture) {
 // The refusal does not depend on privilege: the test user can read the key file
 // itself, and the tools still refuse every path that leads to it.
 func TestConfinedFileToolsRefuseOutsidePaths(t *testing.T) {
+	t.Parallel()
 	f := newConfinedFixture(t)
 	if _, err := os.ReadFile(f.secret); err != nil {
 		t.Fatalf("the process must be able to read the key itself: %v", err)
@@ -189,6 +190,7 @@ func TestConfinedFileToolsRefuseOutsidePaths(t *testing.T) {
 // As root the server can read any file; the tools must still refuse a root-only file
 // outside the working directory and the server's own environment.
 func TestConfinedFileToolsAsRoot(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() != 0 {
 		t.Skip("needs root")
 	}
@@ -208,6 +210,7 @@ func TestConfinedFileToolsAsRoot(t *testing.T) {
 }
 
 func TestConfinedFileToolsWorkInside(t *testing.T) {
+	t.Parallel()
 	f := newConfinedFixture(t)
 	ok := func(tool string, in map[string]any, want string) {
 		t.Helper()
@@ -238,6 +241,7 @@ func TestConfinedFileToolsWorkInside(t *testing.T) {
 // A hard link in the working directory to a file outside it is a second name for
 // that file: reading or writing through it is refused.
 func TestConfinedFileToolsRefuseHardLinks(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("link counts are unix-only")
 	}
@@ -278,6 +282,7 @@ func TestConfinedFileToolsRefuseHardLinks(t *testing.T) {
 // opened component by component, so the swapped directory cannot lead to / or to
 // the rest of the data directory.
 func TestConfinedFileToolsRunDirSymlinkSwap(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"/", filepath.Join("..", "keys"), filepath.Join("..", "..", "keys")} {
 		f := newConfinedFixture(t)
 		if err := os.RemoveAll(f.work); err != nil {
@@ -309,6 +314,7 @@ func TestConfinedFileToolsRunDirSymlinkSwap(t *testing.T) {
 // run directory path: os.Root would follow it, so the run directory is refused
 // instead. Here it points at a root-only file's directory (the MITM CA's).
 func TestConfinedFileToolsRunDirRelativeSymlinkInside(t *testing.T) {
+	t.Parallel()
 	f := newConfinedFixture(t)
 	ca := filepath.Join(f.base, "traffic", "_ca")
 	if err := os.MkdirAll(ca, 0o700); err != nil {
@@ -342,6 +348,7 @@ func TestConfinedFileToolsRunDirRelativeSymlinkInside(t *testing.T) {
 
 // The refusal tells the model how to recover without relaxing the root.
 func TestConfinedFileToolsRefusalNamesRelativePath(t *testing.T) {
+	t.Parallel()
 	f := newConfinedFixture(t)
 	f.work = filepath.Join(f.base, "sessions", "persisted-output-fixture")
 	if err := os.Mkdir(f.work, 0o755); err != nil {
@@ -383,6 +390,7 @@ func TestConfinedFileToolsRefusalNamesRelativePath(t *testing.T) {
 
 // Missing or misplaced working directories fail closed.
 func TestConfinedFileToolsNeedWorkDirUnderBase(t *testing.T) {
+	t.Parallel()
 	f := newConfinedFixture(t)
 	for _, dir := range []string{"", f.base, filepath.Dir(f.base)} {
 		f.tc = &actool.ToolContext{WorkingDir: dir}
@@ -395,6 +403,7 @@ func TestConfinedFileToolsNeedWorkDirUnderBase(t *testing.T) {
 // The model sees the SDK tools unchanged: same names, descriptions, prompts, schemas
 // and read-only flags. Only Read has one more, optional, parameter.
 func TestConfinedFileToolsKeepSDKContract(t *testing.T) {
+	t.Parallel()
 	sdk := map[string]actool.CoreTool{}
 	for _, tl := range actool.DefaultTools() {
 		sdk[tl.Name()] = tl
@@ -448,6 +457,7 @@ func (f *confinedFixture) grepWithLimits(t *testing.T, limits confinedGrepLimits
 }
 
 func TestConfinedGrepStreamsLargeLiterals(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	// Four files exceed both the old 16 MiB file and 64 MiB search limits.
 	// The first needle crosses a block boundary, the second ends at EOF.
@@ -469,6 +479,7 @@ func TestConfinedGrepStreamsLargeLiterals(t *testing.T) {
 }
 
 func TestConfinedGrepBlockBoundaries(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	// The newline fills the block. The following read must preserve context.
 	f.write(t, "a", strings.Repeat("x", (64<<10)-8)+"\nbefore\nneedle\nnearneedle\nnee\ndle")
@@ -490,6 +501,7 @@ func TestConfinedGrepBlockBoundaries(t *testing.T) {
 }
 
 func TestConfinedGrepCandidateLines(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	// The first literal straddles 64 KiB. Only the second passes the regex.
 	text := strings.Repeat("x\n", 32766) + "needle?\nneedle42\nNEEDLE77\n"
@@ -524,6 +536,7 @@ func TestConfinedGrepCandidateLines(t *testing.T) {
 }
 
 func TestConfinedGrepCountsLiteralLinesAcrossBlocks(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	// Split one match, then repeat it on the same line across a second
 	// block. Empty lines and a partial match before a newline do not count.
@@ -534,6 +547,7 @@ func TestConfinedGrepCountsLiteralLinesAcrossBlocks(t *testing.T) {
 }
 
 func TestConfinedGrepSkipsHugeFilesAndLongLines(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	// A sparse file over the size limit must be skipped before being read.
 	huge := f.write(t, "huge.txt", "MATCH huge\n")
@@ -569,6 +583,7 @@ func TestConfinedGrepSkipsHugeFilesAndLongLines(t *testing.T) {
 }
 
 func TestConfinedGrepContextMatchesSDKFormatting(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "ctx.txt", "before\nmatch\nafter\n")
 	out := f.call(t, "Grep", map[string]any{"pattern": "match", "path": "ctx.txt", "output_mode": "content", "-C": 1}).Flatten()
@@ -579,6 +594,7 @@ func TestConfinedGrepContextMatchesSDKFormatting(t *testing.T) {
 }
 
 func TestConfinedGrepMtimeOrder(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for i, file := range []string{"old.txt", "sub/new.txt"} {
 		name := f.write(t, file, "needle\n")
@@ -594,6 +610,7 @@ func TestConfinedGrepMtimeOrder(t *testing.T) {
 }
 
 func TestConfinedGrepMtimeBeyondUnixNano(t *testing.T) {
+	t.Parallel()
 	page := grepCollector{limit: 1}
 	page.addFile("a", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 0)
 	page.addFile("z", time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC), 0)
@@ -603,6 +620,7 @@ func TestConfinedGrepMtimeBeyondUnixNano(t *testing.T) {
 }
 
 func TestConfinedGrepPaginationAndValidation(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
 		f.write(t, name, "hit hit\n")
@@ -632,6 +650,7 @@ func TestConfinedGrepPaginationAndValidation(t *testing.T) {
 }
 
 func TestConfinedGrepPageDefaults(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "a.txt", strings.Repeat("hit\n", 251))
 	out := f.call(t, "Grep", map[string]any{"pattern": "hit", "output_mode": "content"}).Flatten()
@@ -645,6 +664,7 @@ func TestConfinedGrepPageDefaults(t *testing.T) {
 }
 
 func TestConfinedGrepScanBudget(t *testing.T) {
+	t.Parallel()
 	// With only two slots, the filesystem decides which two entries we see.
 	// Sorting that subset does not make repeated scans safe for pagination.
 	f := newGrepFixture(t)
@@ -695,6 +715,7 @@ func TestConfinedGrepScanBudget(t *testing.T) {
 }
 
 func TestConfinedGrepExplicitHugeFileIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	huge := f.write(t, "huge.txt", "needle\n")
 	if err := os.Truncate(huge, confinedGrepMaxFileSize+1); err != nil {
@@ -707,6 +728,7 @@ func TestConfinedGrepExplicitHugeFileIsRefused(t *testing.T) {
 }
 
 func TestConfinedGrepMultilineDenseAndZeroWidth(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "dense.txt", strings.Repeat("a\n", 5000))
 	limits := defaultConfinedGrepLimits
@@ -728,6 +750,7 @@ func TestConfinedGrepMultilineDenseAndZeroWidth(t *testing.T) {
 }
 
 func TestConfinedGrepRejectsExcessiveContext(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	tooMany := confinedGrepMaxContext + 1
 	for _, key := range []string{"-A", "-B", "-C"} {
@@ -739,6 +762,7 @@ func TestConfinedGrepRejectsExcessiveContext(t *testing.T) {
 }
 
 func TestConfinedGrepNoticesStayVisibleUnderCaptureLimit(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "many.txt", strings.Repeat("needle line\n", 200))
 	for _, cap := range []int{512, 1201, 2000} {
@@ -754,6 +778,7 @@ func TestConfinedGrepNoticesStayVisibleUnderCaptureLimit(t *testing.T) {
 }
 
 func TestConfinedGrepByteBudgetAndCounters(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, name := range []string{"a.txt", "b.txt"} {
 		f.write(t, name, "needle\n")
@@ -771,6 +796,7 @@ func TestConfinedGrepByteBudgetAndCounters(t *testing.T) {
 }
 
 func TestConfinedGrepCountsDirectoriesInEntryBudget(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, name := range []string{"d1", "d2", "d3"} {
 		f.write(t, filepath.Join("dirs", name, "x.txt"), "needle\n")
@@ -784,6 +810,7 @@ func TestConfinedGrepCountsDirectoriesInEntryBudget(t *testing.T) {
 }
 
 func TestConfinedGrepZeroWidthMultilineConsistentModes(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "zw.txt", "a\nb\n")
 	cases := []struct {
@@ -803,6 +830,7 @@ func TestConfinedGrepZeroWidthMultilineConsistentModes(t *testing.T) {
 }
 
 func TestConfinedGrepMultilineFileLimit(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "small.txt", "a\nb\n")
 	limits := defaultConfinedGrepLimits
@@ -818,6 +846,7 @@ func TestConfinedGrepMultilineFileLimit(t *testing.T) {
 }
 
 func TestConfinedGrepPathOrderAcrossPages(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	// Previous versions sorted by the complete displayed path before paging.
 	for _, name := range []string{"a/b.txt", "aa.txt", "a.txt"} {
@@ -836,6 +865,7 @@ func TestConfinedGrepPathOrderAcrossPages(t *testing.T) {
 }
 
 func TestConfinedGrepLargeDirectoryDeterministicOrder(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	// Create in reverse order so traversal order cannot accidentally equal lexical
 	// order, and use count mode (files_with_matches sorts by mtime independently).
@@ -856,6 +886,7 @@ func TestConfinedGrepLargeDirectoryDeterministicOrder(t *testing.T) {
 }
 
 func TestConfinedGrepRegexWorkBudget(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "dense.txt", strings.Repeat("a\n", 100))
 	limits := defaultConfinedGrepLimits
@@ -867,6 +898,7 @@ func TestConfinedGrepRegexWorkBudget(t *testing.T) {
 }
 
 func TestConfinedGrepBinaryAfterRegexBudget(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "a", "hit\n")
 	f.write(t, "b", "hit\n")
@@ -880,6 +912,7 @@ func TestConfinedGrepBinaryAfterRegexBudget(t *testing.T) {
 }
 
 func TestConfinedGrepDepthLimitReportsIncomplete(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "a/b/c/deep.txt", "needle\n")
 	limits := defaultConfinedGrepLimits
@@ -891,6 +924,7 @@ func TestConfinedGrepDepthLimitReportsIncomplete(t *testing.T) {
 }
 
 func TestConfinedGrepZeroWidthEOFPolicy(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "eofnl.txt", "a\n")
 	f.write(t, "eof.txt", "a")
@@ -914,6 +948,7 @@ func TestConfinedGrepZeroWidthEOFPolicy(t *testing.T) {
 }
 
 func TestConfinedGrepMultilineEOFAtMatchCap(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	lines := strings.Repeat("a\n", 500)
 	f.write(t, "a.txt", lines)
@@ -948,6 +983,7 @@ func TestConfinedGrepMultilineEOFAtMatchCap(t *testing.T) {
 }
 
 func TestConfinedGrepMixedWorkspace(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for name, data := range map[string]string{
 		"a.bin": "needle\x00" + strings.Repeat("x", 2<<20),
@@ -970,6 +1006,7 @@ func TestConfinedGrepMixedWorkspace(t *testing.T) {
 }
 
 func TestConfinedGrepCancelled(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "in.txt", "hello\nworld\n")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1006,6 +1043,7 @@ func TestConfinedGrepWaitIsCancellable(t *testing.T) {
 }
 
 func TestConfinedGrepSmallDisplayDoesNotSpillOrRepeatOffset(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.tc.MaxOutputChars, f.tc.OutputDir = 48, t.TempDir()
 	f.write(t, "small.txt", strings.Repeat("hello", 50))
@@ -1017,6 +1055,7 @@ func TestConfinedGrepSmallDisplayDoesNotSpillOrRepeatOffset(t *testing.T) {
 }
 
 func TestConfinedGrepSingleLineRegexBudget(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "in.txt", "hello\nworld\n")
 	limits := defaultConfinedGrepLimits
@@ -1028,6 +1067,7 @@ func TestConfinedGrepSingleLineRegexBudget(t *testing.T) {
 }
 
 func TestConfinedGrepMinifiedRegex(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for name, text := range map[string]string{
 		"a.js": strings.Repeat("x", 1<<19) + "needle" + strings.Repeat("y", 1<<19),
@@ -1059,6 +1099,7 @@ func TestConfinedGrepMinifiedRegex(t *testing.T) {
 }
 
 func TestConfinedGrepSkippedDirectory(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "deps/vendor/a.go", "needle")
 	search := func(path string) string {
@@ -1073,6 +1114,7 @@ func TestConfinedGrepSkippedDirectory(t *testing.T) {
 }
 
 func TestConfinedGrepNewestPageAndFilters(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for i, name := range []string{"a.js", "b.js", "c.js", "d.js", "other.go"} {
 		p := f.write(t, filepath.Join("docs", name), "needle")
@@ -1091,6 +1133,7 @@ func TestConfinedGrepNewestPageAndFilters(t *testing.T) {
 }
 
 func TestConfinedGrepContextWrap(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "ctx.txt", "1\n2\n3\nhit\n5\nhit\n7\n8\n9\nhit\n")
 	out := f.call(t, "Grep", map[string]any{"pattern": "hit", "path": "ctx.txt", "output_mode": "content", "-B": 2}).Flatten()
@@ -1100,6 +1143,7 @@ func TestConfinedGrepContextWrap(t *testing.T) {
 }
 
 func TestConfinedGrepPageDisplacedByFooter(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.tc.MaxOutputChars = 512
 	f.write(t, "a.txt", strings.Repeat(strings.Repeat("a", 500)+"\n", 2))
@@ -1124,6 +1168,7 @@ func TestConfinedGrepPageDisplacedByFooter(t *testing.T) {
 }
 
 func TestConfinedGrepUsesOpenedFileTime(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	w := f.openRoot(t)
 	file := f.write(t, "hit.txt", "needle")
@@ -1147,6 +1192,7 @@ func TestConfinedGrepUsesOpenedFileTime(t *testing.T) {
 }
 
 func TestConfinedGrepFileGrowth(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	w := f.openRoot(t)
 	// Pass stale file info without depending on a concurrent writer. A late
@@ -1171,6 +1217,7 @@ func TestConfinedGrepFileGrowth(t *testing.T) {
 }
 
 func TestConfinedGrepSkippedSymlink(t *testing.T) {
+	t.Parallel()
 	f := newConfinedFixture(t)
 	out := f.call(t, "Grep", map[string]any{"pattern": "hello", "glob": "lnin"}).Flatten()
 	if !strings.Contains(out, "skipped 1 symlink") || strings.Contains(out, "lnin\n") {
@@ -1183,6 +1230,7 @@ func TestConfinedGrepSkippedSymlink(t *testing.T) {
 }
 
 func TestConfinedGrepRankedPathBudget(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	// A shorter but older path cannot fill the gap left by an evicted newer one.
 	// A later, newer match can still join the prefix.
@@ -1202,6 +1250,7 @@ func TestConfinedGrepRankedPathBudget(t *testing.T) {
 }
 
 func TestConfinedGrepNoPartialFilePage(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, name := range []string{strings.Repeat("a", 40), strings.Repeat("b", 40)} {
 		f.write(t, name, "needle")
@@ -1221,6 +1270,7 @@ func TestConfinedGrepNoPartialFilePage(t *testing.T) {
 }
 
 func TestConfinedGrepIncompleteScanNoOffset(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, name := range []string{"a.txt", "b.txt"} {
 		f.write(t, name, "needle")
@@ -1237,6 +1287,7 @@ func TestConfinedGrepIncompleteScanNoOffset(t *testing.T) {
 }
 
 func TestConfinedReadRejectsOversizedFile(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	bigPath := filepath.Join(f.work, "oversized.txt")
 	fh, err := os.Create(bigPath)

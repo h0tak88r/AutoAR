@@ -13,7 +13,10 @@ suffixes() { sed -e 's/#.*//' -e 's/[[:space:]]//g' lists/base-domains.txt lists
 
 declare -A ip2name
 if [ -f "$LOG" ]; then
-  while read -r name ip; do ip2name[$ip]="$name"; done < <(awk '/ reply / && / is [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {for(i=1;i<=NF;i++) if($i=="reply"){print $(i+1), $NF}}' "$LOG")
+  while read -r name ip; do ip2name[$ip]="$name"; done < <(awk '
+    NF >= 4 && $NF ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $(NF-1) == "is" &&
+      $(NF-3) ~ /^(reply|cached)$/ {print $(NF-2), $NF}
+  ' "$LOG")
 fi
 
 echo "=== 1) Connections flagged by the firewall (since: $SINCE) ==="

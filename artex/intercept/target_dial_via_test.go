@@ -7,6 +7,7 @@ import (
 )
 
 func TestPinnedDialerViaOpensOnlyPinnedAddress(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.pin("app.example.com", 443, "203.0.113.7")

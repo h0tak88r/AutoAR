@@ -72,7 +72,7 @@ async function send(url: string, path: string, init?: RequestInit): Promise<Resp
   });
   if (r.status === 401) {
     goToLogin();
-    throw new Error(t("Unauthorized"));
+    throw new ApiError(t("Unauthorized"), r.status);
   }
   if (r.status === 403) {
     throw new ForbiddenError(forbiddenMessage(await errorMessage(r, ""), init?.method, path));

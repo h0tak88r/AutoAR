@@ -17,6 +17,7 @@ const bbotFixture = `{"type":"DNS_NAME","data":"www.example.com","host":"www.exa
 `
 
 func TestParseBbotJSONLTypedOnly(t *testing.T) {
+	t.Parallel()
 	res, err := parseBbotJSONL(strings.NewReader(bbotFixture))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -74,6 +75,7 @@ func TestParseBbotJSONLTypedOnly(t *testing.T) {
 
 // The typed url of an in-scope URL event loses its userinfo, keeps its query.
 func TestParseBbotURLUserinfo(t *testing.T) {
+	t.Parallel()
 	res, err := parseBbotJSONL(strings.NewReader(`{"type":"URL","host":"www.example.com","url":"https://scanuser:s3cr3t@www.example.com/app?id=7","scope_distance":0}` + "\n"))
 	if err != nil || len(res.InScope) != 1 {
 		t.Fatalf("parse: %v, %+v", err, res)

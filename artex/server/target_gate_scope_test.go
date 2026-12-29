@@ -51,6 +51,7 @@ func (p *innerHooksProbe) Stop(context.Context, []llm.Message) (bool, []string, 
 // hand the call, on the caller's context, to the inner hooks and return their
 // decision unchanged — a block decided by the Guard must not be lost on the way.
 func TestSteerHooksForwardInnerBlock(t *testing.T) {
+	t.Parallel()
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7"})
 	noSteer := func() (string, bool) { return "", false }
 	input := []byte(`{"command":"curl https://app.example.com/"}`)

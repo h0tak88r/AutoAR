@@ -36,6 +36,7 @@ func TestLockCompanyCtxHonorsCancellation(t *testing.T) {
 // TestLockCompanyCtxAcquiresWhenFree checks the normal path: a free gate is
 // acquired without error and can be released.
 func TestLockCompanyCtxAcquiresWhenFree(t *testing.T) {
+	t.Parallel()
 	m := &Manager{}
 	if err := m.lockCompanyCtx(context.Background()); err != nil {
 		t.Fatalf("lockCompanyCtx on a free gate: %v", err)

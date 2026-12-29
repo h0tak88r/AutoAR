@@ -173,6 +173,7 @@ func eachProofMode(t *testing.T, fn func(t *testing.T, nonStreaming bool)) {
 // After the call that completes the task the model is not asked again, neither
 // for a closing sentence nor for a compaction summary.
 func TestTerminalProofEndsTheRun(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"goal_met", "prove_goal"} {
 		t.Run(tool, func(t *testing.T) {
 			eachProofMode(t, func(t *testing.T, nonStreaming bool) {
@@ -197,6 +198,7 @@ func TestTerminalProofEndsTheRun(t *testing.T) {
 // Everything short of a clean, accepted proof leaves the model its next turn,
 // with the compaction it would have had.
 func TestTerminalProofLeavesTheModelItsTurn(t *testing.T) {
+	t.Parallel()
 	refusedButMet := func(_ context.Context, tsx *ToolSet) actool.Result {
 		tsx.GoalMet = true
 		return actool.Errorf("refused")
@@ -230,6 +232,7 @@ func TestTerminalProofLeavesTheModelItsTurn(t *testing.T) {
 
 // A cap on one turn does not hold back a proof given on a later one.
 func TestTerminalProofAfterACutTurn(t *testing.T) {
+	t.Parallel()
 	eachProofMode(t, func(t *testing.T, nonStreaming bool) {
 		run := runProof(t, nonStreaming, proofTools{"goal_met": settles, "note": answers("ok")}, nil,
 			proofTurn{calls: []string{"note"}, stop: "max_tokens"}, proofTurn{calls: []string{"goal_met"}})
@@ -242,6 +245,7 @@ func TestTerminalProofAfterACutTurn(t *testing.T) {
 // A streamed tool can run before the model call fails. The failed turn is not in
 // the conversation, so the retry goes to the model; its own proof ends the run.
 func TestTerminalProofOfAFailedModelCallDoesNotCount(t *testing.T) {
+	t.Parallel()
 	goalMetDone := make(chan struct{}, 2)
 	settleSignal := func(ctx context.Context, tsx *ToolSet) actool.Result {
 		res := settles(ctx, tsx)
@@ -267,6 +271,7 @@ func TestTerminalProofOfAFailedModelCallDoesNotCount(t *testing.T) {
 // Even when an earlier turn had a partial prove_goal retained in history, a
 // failed later model call that flipped GoalMet must not suppress the retry.
 func TestTerminalProofOfAFailedModelCallAfterPartialProofDoesNotCount(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	settled := make(chan struct{}, 2)
 	prove := func(ctx context.Context, tsx *ToolSet) actool.Result {
@@ -296,6 +301,7 @@ func TestTerminalProofOfAFailedModelCallAfterPartialProofDoesNotCount(t *testing
 // A sibling interrupted by the run's time budget gets an error result from the
 // harness: the model gets its wrap-up turn.
 func TestTerminalProofWithAnInterruptedSibling(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	defer close(release)
 	hang := func(context.Context, *ToolSet) actool.Result {
@@ -314,6 +320,7 @@ func TestTerminalProofWithAnInterruptedSibling(t *testing.T) {
 // The proof may come on the last turn of the budget: the wrap-up prompt then
 // follows it, and is not sent. The run keeps the reason it ended for.
 func TestTerminalProofOnTheLastTurn(t *testing.T) {
+	t.Parallel()
 	run := runProof(t, false, proofTools{"goal_met": settles}, func(o *agentcore.Options) {
 		o.MaxTurns = 1
 		o.Settlement = &harness.Settlement{Prompt: "wrap up", MaxTurns: 1}
@@ -336,6 +343,7 @@ func (h stopAgainHooks) Stop(context.Context, []llm.Message) (bool, []string, st
 // Once over, the run stays over: a Stop hook that asks for more is answered
 // locally too.
 func TestTerminalProofStaysReached(t *testing.T) {
+	t.Parallel()
 	eachProofMode(t, func(t *testing.T, nonStreaming bool) {
 		var stops atomic.Int64
 		run := runProof(t, nonStreaming, proofTools{"goal_met": settles}, func(o *agentcore.Options) {
@@ -386,6 +394,7 @@ func (c *viewCompactor) View(_ context.Context, msgs []llm.Message) []llm.Messag
 // A host compactor (noa) keeps its per-request view, and one without a view does
 // not get one. Without any context management the proof still ends the run.
 func TestTerminalProofKeepsTheCompactorOfTheRun(t *testing.T) {
+	t.Parallel()
 	turns := []proofTurn{{calls: []string{"note"}}, {calls: []string{"goal_met"}}}
 	tools := proofTools{"goal_met": settles, "note": answers("ok")}
 	with := &viewCompactor{}

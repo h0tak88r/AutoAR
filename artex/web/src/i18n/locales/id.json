@@ -3270,5 +3270,6 @@
   "While it does not answer, the automatic model works in its place.": "Selama model ini tidak menjawab, model otomatis bekerja menggantikannya.",
   "{name} (no key yet)": "{name} (belum ada kunci)",
   "Save model": "Simpan model",
-  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "Membaca catatan tugas di latar belakang dan menambahkan fakta serta pertanyaan terbuka. Diaktifkan di dalam tugas."
+  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "Membaca catatan tugas di latar belakang dan menambahkan fakta serta pertanyaan terbuka. Diaktifkan di dalam tugas.",
+  "Enter it as KEY=VALUE": "Tulis sebagai KEY=VALUE"
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -215,5 +216,82 @@ func TestListenerAddrAndAnonymizedIP(t *testing.T) {
 	}
 	if got := AnonymizeRemoteIP("task-a", "198.51.100.12:1234"); got == "" || strings.Contains(got, "198.51.100.12") {
 		t.Fatalf("AnonymizeRemoteIP leaked raw address: %q", got)
+	}
+}
+
+// Probes of a deleted task must not count against the limit of the others.
+func TestReleaseTaskFreesItsProbes(t *testing.T) {
+	st, err := NewStoreWithSecret("https://cb.example.test", []byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := st.Allocate("101", 1, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := st.Allocate("202", 1, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []Probe{gone, kept} {
+		if _, ok := st.RecordCallback(p.Token, "GET", "/oob/"+p.Token, "203.0.113.5:1"); !ok {
+			t.Fatalf("callback for task %s refused", p.TaskID)
+		}
+	}
+	gen := st.Generation()
+	st.ReleaseTask("101")
+	if st.ValidToken(gone.Token) || len(st.Interactions("101")) != 0 {
+		t.Fatal("the released task still has probes or callbacks")
+	}
+	if !st.ValidToken(kept.Token) || len(st.Interactions("202")) != 1 {
+		t.Fatal("releasing one task changed another one")
+	}
+	if st.Generation() == gen {
+		t.Fatal("cached signals would keep the callbacks of the released task")
+	}
+	if got := len(st.probes); got != 1 {
+		t.Fatalf("store holds %d probes, want 1", got)
+	}
+
+	gen = st.Generation()
+	st.ReleaseTask("303") // never had a probe
+	if st.Generation() != gen {
+		t.Fatal("releasing a task without probes changed the generation")
+	}
+	var none *Store
+	none.ReleaseTask("101") // the listener is off
+}
+
+// A full store refuses a new probe and never drops one of another task, which may
+// still be waiting for its callback. Releasing a task makes room again.
+func TestFullStoreKeepsProbesOfOtherTasks(t *testing.T) {
+	st, err := NewStoreWithSecret("https://cb.example.test", []byte("test-secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var probes []Probe
+	for i := range maxProbes {
+		p, err := st.Allocate(strconv.Itoa(1+i/maxTaskProbes), 1, "ssrf")
+		if err != nil {
+			t.Fatalf("probe %d: %v", i, err)
+		}
+		probes = append(probes, p)
+	}
+	if _, err := st.Allocate("900", 1, "ssrf"); err == nil {
+		t.Fatal("a full store accepted a probe")
+	}
+	for i, p := range probes {
+		if !st.ValidToken(p.Token) {
+			t.Fatalf("probe %d of task %s was dropped", i, p.TaskID)
+		}
+	}
+	st.ReleaseTask("1")
+	if _, err := st.Allocate("900", 1, "ssrf"); err != nil {
+		t.Fatalf("no room after a task was released: %v", err)
+	}
+	for _, p := range probes[maxTaskProbes:] {
+		if !st.ValidToken(p.Token) {
+			t.Fatalf("releasing task 1 dropped a probe of task %s", p.TaskID)
+		}
 	}
 }

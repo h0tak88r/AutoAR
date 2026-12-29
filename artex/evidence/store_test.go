@@ -269,6 +269,7 @@ func TestEvidenceManualBindUnassignedFinding(t *testing.T) {
 }
 
 func TestEvidencePrepareUnassignedOwnershipRules(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tr, err := traffic.Open(filepath.Join(dir, "traffic"), ":0")
 	if err != nil {
@@ -619,6 +620,7 @@ func TestEvidenceBindingRewrittenExchange(t *testing.T) {
 }
 
 func TestCopySnapshotsStagesAtomicallyAndVerifiesExisting(t *testing.T) {
+	t.Parallel()
 	src := &Store{Dir: t.TempDir()}
 	reqBody := []byte("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
 	respBody := []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
@@ -680,6 +682,7 @@ func TestCopySnapshotsStagesAtomicallyAndVerifiesExisting(t *testing.T) {
 }
 
 func TestCopySnapshotsCleansUpTempFileOnIncompleteCopy(t *testing.T) {
+	t.Parallel()
 	partialBody := []byte("GET / HTTP/1.1\r\n")
 	sum := sha256.Sum256(partialBody)
 	dest := t.TempDir()

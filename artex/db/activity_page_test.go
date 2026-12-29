@@ -180,6 +180,7 @@ func TestListByKindPage(t *testing.T) {
 // TestCollectKindPagesPastCap verifies multi-page accumulation past the old 1,000 cap
 // preserves every record including the oldest item.
 func TestCollectKindPagesPastCap(t *testing.T) {
+	t.Parallel()
 	const total = 1001
 	const pageSize = 1000
 	records := make([]*Node, 0, total)

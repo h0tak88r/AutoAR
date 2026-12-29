@@ -57,6 +57,7 @@ func wantRefused(t *testing.T, dataDir, what string) {
 // A symlinked traffic/ must not lead the chmod out of the data directory, onto a
 // host file that has the CA key's name.
 func TestLockDownCAKeyRefusesSymlinkedTrafficDir(t *testing.T) {
+	t.Parallel()
 	data, outside := t.TempDir(), t.TempDir()
 	victim := filepath.Join(outside, "_ca", "mitmproxy-ca.pem")
 	writeMode(t, victim, 0o644)
@@ -69,6 +70,7 @@ func TestLockDownCAKeyRefusesSymlinkedTrafficDir(t *testing.T) {
 
 // The same through a symlinked traffic/_ca/.
 func TestLockDownCAKeyRefusesSymlinkedCADir(t *testing.T) {
+	t.Parallel()
 	data, outside := t.TempDir(), t.TempDir()
 	victim := filepath.Join(outside, "mitmproxy-ca.pem")
 	writeMode(t, victim, 0o644)
@@ -84,6 +86,7 @@ func TestLockDownCAKeyRefusesSymlinkedCADir(t *testing.T) {
 
 // A symlink in place of the key itself, pointing at a host file.
 func TestLockDownCAKeyRefusesSymlinkedKeyOutside(t *testing.T) {
+	t.Parallel()
 	data, outside := t.TempDir(), t.TempDir()
 	victim := filepath.Join(outside, "host-file")
 	writeMode(t, victim, 0o644)
@@ -100,6 +103,7 @@ func TestLockDownCAKeyRefusesSymlinkedKeyOutside(t *testing.T) {
 // A hard link shares its inode, and so its mode, with a file outside the data
 // directory: a chmod through it changes that file too.
 func TestLockDownCAKeyRefusesHardlinkedKey(t *testing.T) {
+	t.Parallel()
 	data, outside := t.TempDir(), t.TempDir()
 	victim := filepath.Join(outside, "host-file")
 	writeMode(t, victim, 0o644)
@@ -115,6 +119,7 @@ func TestLockDownCAKeyRefusesHardlinkedKey(t *testing.T) {
 
 // A directory with the key's name is not a key.
 func TestLockDownCAKeyRefusesDirectoryKey(t *testing.T) {
+	t.Parallel()
 	data := t.TempDir()
 	key := caKeyPath(data)
 	if err := os.MkdirAll(key, 0o755); err != nil {
@@ -130,6 +135,7 @@ func TestLockDownCAKeyRefusesDirectoryKey(t *testing.T) {
 // A FIFO with the key's name is refused, and opening it must not block on a
 // missing writer.
 func TestLockDownCAKeyRefusesFIFOKey(t *testing.T) {
+	t.Parallel()
 	data := t.TempDir()
 	key := caKeyPath(data)
 	if err := os.MkdirAll(filepath.Dir(key), 0o755); err != nil {
@@ -163,6 +169,7 @@ func TestLockDownCAKeyRefusesFIFOKey(t *testing.T) {
 // Nothing to tighten is not an error: no key yet, no traffic tree yet, no data
 // directory yet (first start).
 func TestLockDownCAKeyAbsentIsNil(t *testing.T) {
+	t.Parallel()
 	data := t.TempDir()
 	if err := LockDownCAKey(filepath.Join(data, "missing")); err != nil {
 		t.Errorf("missing data dir: %v", err)
@@ -180,6 +187,7 @@ func TestLockDownCAKeyAbsentIsNil(t *testing.T) {
 
 // A regular key at 0644 becomes 0600; one already at 0600 stays so, without error.
 func TestLockDownCAKeyTightensRegularKey(t *testing.T) {
+	t.Parallel()
 	data := t.TempDir()
 	key := caKeyPath(data)
 	writeMode(t, key, 0o644)
@@ -197,6 +205,7 @@ func TestLockDownCAKeyTightensRegularKey(t *testing.T) {
 // default data/ beside the executable: a non-default directory is locked down and
 // a key in a default-looking data/ next to it is left alone.
 func TestLockDownCAKeyUsesGivenDataDir(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	defaultKey := caKeyPath(filepath.Join(base, "data"))
 	writeMode(t, defaultKey, 0o644)
@@ -216,6 +225,7 @@ func TestLockDownCAKeyUsesGivenDataDir(t *testing.T) {
 // for the agents' tools, and the CA still loads. A key a 0.7.0 start already
 // tightened (0600) is accepted as it is.
 func TestLockDownCAKeyUpgradeFromOlderVersion(t *testing.T) {
+	t.Parallel()
 	data := t.TempDir()
 	caDir := filepath.Dir(caKeyPath(data))
 	if err := os.MkdirAll(caDir, 0o755); err != nil {
@@ -271,6 +281,7 @@ func TestLockDownCAKeyUpgradeFromOlderVersion(t *testing.T) {
 // on the host file. However often LockDownCAKey runs, the host file keeps its
 // mode. Bounded by an iteration count and a time budget.
 func TestLockDownCAKeyHardlinkUnlinkRace(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("long race test")
 	}
@@ -341,6 +352,7 @@ func TestLockDownCAKeyHardlinkUnlinkRace(t *testing.T) {
 // A key directory that is a symlink to a directory elsewhere is refused (the start
 // fails) instead of chmodding that directory and the key files in it.
 func TestLockDownKeyDirRefusesSymlinkedKeyDir(t *testing.T) {
+	t.Parallel()
 	outside := filepath.Join(t.TempDir(), "elsewhere")
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatal(err)
@@ -367,6 +379,7 @@ func TestLockDownKeyDirRefusesSymlinkedKeyDir(t *testing.T) {
 
 // A key directory that is not a directory is refused.
 func TestLockDownKeyDirRefusesNonDirectory(t *testing.T) {
+	t.Parallel()
 	keyDir := filepath.Join(t.TempDir(), "keys")
 	writeMode(t, keyDir, 0o644)
 	if err := LockDownKeyDir(keyDir); err == nil {
@@ -378,6 +391,7 @@ func TestLockDownKeyDirRefusesNonDirectory(t *testing.T) {
 // A key file hard-linked to a host file is refused, and the host file keeps its
 // mode.
 func TestLockDownKeyDirRefusesHardlinkedKey(t *testing.T) {
+	t.Parallel()
 	victim := filepath.Join(t.TempDir(), "host-file")
 	writeMode(t, victim, 0o644)
 	keyDir := filepath.Join(t.TempDir(), "keys")
@@ -397,6 +411,7 @@ func TestLockDownKeyDirRefusesHardlinkedKey(t *testing.T) {
 
 // A key at 0644 becomes 0600 with its content intact.
 func TestLockDownKeyDirKeepsKeyContent(t *testing.T) {
+	t.Parallel()
 	keyDir := filepath.Join(t.TempDir(), "keys")
 	key := filepath.Join(keyDir, "secret.key")
 	writeMode(t, key, 0o644)

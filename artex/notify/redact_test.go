@@ -96,6 +96,7 @@ func TestChannelErrorsNeverLeakCredentials(t *testing.T) {
 // failure branch: URL validation failures, platform business errors, etc. also
 // send error text outward, and likewise must not carry credentials.
 func TestChannelErrorsNeverLeakCredentialsInPermanentPath(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		ch   Channel
@@ -128,6 +129,7 @@ func assertNoSecret(t *testing.T, text, secret string) {
 }
 
 func TestRedactRequestTargetKeepsOnlySchemeAndHost(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"https://oapi.dingtalk.com/robot/send?access_token=S1":    "https://oapi.dingtalk.com/…",
 		"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=S2": "https://qyapi.weixin.qq.com/…",
@@ -161,6 +163,7 @@ func TestRedactRequestTargetKeepsOnlySchemeAndHost(t *testing.T) {
 // TestRedactTransportErrorStripsURL targets the concrete *url.Error type: it is
 // what http.Client.Do returns, and the first scene of the leak.
 func TestRedactTransportErrorStripsURL(t *testing.T) {
+	t.Parallel()
 	inner := errors.New("dial tcp 127.0.0.1:1: connect: connection refused")
 	uerr := &url.Error{
 		Op:  "Post",
@@ -185,6 +188,7 @@ func TestRedactTransportErrorStripsURL(t *testing.T) {
 // custom errors that are not *url.Error (such as the errors returned by the
 // redirect policy) must likewise be stripped.
 func TestRedactURLsInTextHandlesFallback(t *testing.T) {
+	t.Parallel()
 	in := fmt.Sprintf("refusing cross-host redirect (a.example → http://b.example/bot%s/send)", leakProbeToken)
 	got := redactURLsInText(in)
 	assertNoSecret(t, got, leakProbeToken)
@@ -202,6 +206,7 @@ func TestRedactURLsInTextHandlesFallback(t *testing.T) {
 // listen on different ports of 127.0.0.1, and different ports mean different
 // Hosts — exactly a cross-host redirect.
 func TestCrossHostRedirectRefused(t *testing.T) {
+	t.Parallel()
 	var hit bool
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hit = true
@@ -230,6 +235,7 @@ func TestCrossHostRedirectRefused(t *testing.T) {
 // adding a trailing slash) must keep working, otherwise normal workflows would
 // be blocked along with the attack.
 func TestSameHostRedirectAllowed(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/robot/send" {
 			// Same-host, same-port redirect.

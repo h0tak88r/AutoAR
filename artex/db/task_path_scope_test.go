@@ -14,6 +14,7 @@ import (
 func allowPathReview(*sql.Tx) (bool, error) { return true, nil }
 
 func TestTaskPathScopeRejectsNULBeforeTransaction(t *testing.T) {
+	t.Parallel()
 	// A cancelled context would return context.Canceled on entering the transaction.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

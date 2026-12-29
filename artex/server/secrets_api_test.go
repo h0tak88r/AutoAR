@@ -358,6 +358,7 @@ func TestProxyPoolAPINeverReturnsAddress(t *testing.T) {
 // Every address the pool accepts is one the global proxy accepts, so
 // activating an entry can never fail validation.
 func TestProxyPoolAddressesAreValidGlobalProxies(t *testing.T) {
+	t.Parallel()
 	for _, in := range []string{"http://h.example", "HTTPS://u:p@H.example:8443/", "socks5://[2001:db8::1]", "socks5://u@10.0.0.1:9050"} {
 		norm, err := db.NormalizeProxyAddress(in)
 		if err != nil {
@@ -371,6 +372,7 @@ func TestProxyPoolAddressesAreValidGlobalProxies(t *testing.T) {
 
 // An unexpected store error answers a fixed message, never the error's text.
 func TestProxyPoolStoreErrorIsFixed(t *testing.T) {
+	t.Parallel()
 	rec := httptest.NewRecorder()
 	proxyPoolWriteErr(rec, errors.New("store failed near http://u:leak-pass@pp.example:3128"))
 	if rec.Code != 500 || strings.Contains(rec.Body.String(), "leak-pass") || !strings.Contains(rec.Body.String(), "proxy pool store error") {

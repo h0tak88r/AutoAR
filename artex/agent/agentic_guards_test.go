@@ -263,6 +263,7 @@ func TestAddHintRecordsOrigin(t *testing.T) {
 // is "the human" (#124, F6). The hint case never reads the store. Since F3 a hint
 // not written by the operator is framed as data.
 func TestRenderTriggersHintOrigin(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	framed := "\n" + env.wrap("hints", "h1") + "\n"
 	for origin, want := range map[string]string{

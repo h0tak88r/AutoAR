@@ -40,6 +40,7 @@ func specialisedTools() []string {
 // from noTargetTools, so one that is added later must be added there. Each works
 // through ExecuteExtraTool.
 func TestDeferrableBuiltinNames(t *testing.T) {
+	t.Parallel()
 	var got []string
 	for _, tool := range append(agent.NewToolSet(nil, "").WorkerTools(), traffic.SeedToolMetas()...) {
 		name := tool.Name()

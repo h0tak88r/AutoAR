@@ -3,6 +3,7 @@ package db
 import "testing"
 
 func TestReplaceHostCaseInsensitiveMatchesWholeHostOnly(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ text, old, new, want string }{
 		{"http://10.0.0.1/ and http://10.0.0.10/", "10.0.0.1", "10.0.0.5", "http://10.0.0.5/ and http://10.0.0.10/"},
 		{"notexample.com and Example.com:8080", "example.com", "new.com", "notexample.com and new.com:8080"},
@@ -30,6 +31,7 @@ func TestReplaceHostCaseInsensitiveMatchesWholeHostOnly(t *testing.T) {
 }
 
 func TestRetargetGoalSuffixMatchesWholeHostOnly(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ goal, want string }{
 		{"scan 10.0.0.9", "scan 10.0.0.1"},
 		{"scan 10.0.0.10", "scan 10.0.0.10 [Target: http://10.0.0.1/]"},

@@ -3,6 +3,7 @@ package agent
 import "testing"
 
 func TestContextWindowTokensDoesNotApplyCompactionFloor(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		k, wantTokens, wantCompaction int
 	}{

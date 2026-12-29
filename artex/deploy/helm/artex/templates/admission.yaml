@@ -74,6 +74,23 @@ esac; done; echo artex-probe:blocked` }}
 {{- $panelSel := dict "app.kubernetes.io/name" .Chart.Name "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "panel" }}
 {{- $defaultToleration := "has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.effect) && t.effect == 'NoExecute'" }}
 {{- $taskLabels := "{'artex.managed_by': 'artex-runner', 'artex.task_hash': %s.substring(8, 40), 'artex.component': %s.startsWith('artex-w-') ? 'worker' : 'egress-proxy'}" }}
+{{- $podLabels := printf $taskLabels "object.metadata.name" "object.metadata.name" }}
+{{- $heavy := .Values.sandbox.worker.heavyMemoryMiB | int64 }}
+{{- $standard := .Values.sandbox.worker.memoryLimit }}
+{{- $request := .Values.sandbox.worker.heavyMemoryRequestMiB | default 128 | int64 }}
+{{- if and (ne $request 128) (gt $request $heavy) }}
+{{- fail "sandbox.worker.heavyMemoryRequestMiB cannot exceed the enabled heavyMemoryMiB" }}
+{{- end }}
+{{- if $heavy }}
+{{- if not (regexMatch "^[1-9][0-9]{0,4}(Mi|Gi)$" $standard) }}
+{{- fail "sandbox.worker.memoryLimit must use whole Mi or Gi when heavyMemoryMiB is enabled" }}
+{{- end }}
+{{- $mib := mul (regexFind "^[0-9]+" $standard | int64) (ternary 1024 1 (hasSuffix "Gi" $standard)) }}
+{{- if or (lt $mib 128) (ge $mib $heavy) }}
+{{- fail "sandbox.worker.memoryLimit must be at least 128Mi and below heavyMemoryMiB" }}
+{{- end }}
+{{- $podLabels = printf "(variables.isHeavy ? %s, 'artex.worker_memory_profile': 'heavy'} : %s)" (trimSuffix "}" $podLabels) $podLabels }}
+{{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -94,6 +111,10 @@ spec:
   variables:
     - name: isWorker
       expression: "object.metadata.name.startsWith('artex-w-')"
+    {{- if $heavy }}
+    - name: isHeavy
+      expression: "variables.isWorker && has(object.metadata.labels) && 'artex.worker_memory_profile' in object.metadata.labels"
+    {{- end }}
     - name: c
       expression: "object.spec.containers[0]"
     - name: workerVolumes
@@ -122,8 +143,8 @@ spec:
   validations:
     - expression: {{ printf "object.metadata.name.matches('%s')" $podName | quote }}
       message: task pods are named artex-<w|p>-<task hash>-<generation>
-    - expression: {{ printf "has(object.metadata.labels) && object.metadata.labels == %s" (printf $taskLabels "object.metadata.name" "object.metadata.name") | quote }}
-      message: task pod labels are exactly artex.managed_by, artex.task_hash and artex.component of this pod
+    - expression: {{ printf "has(object.metadata.labels) && object.metadata.labels == %s" $podLabels | quote }}
+      message: task pods carry only their exact management, task, component and applicable worker profile labels
     # kubernetes.io/limit-ranger is added by the LimitRanger admission plugin.
     - expression: "has(object.metadata.annotations) && 'artex.task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.proxyAnnotations)) && (!('artex.landlock' in object.metadata.annotations) || object.metadata.annotations['artex.landlock'] in ['enforce', 'required', 'off']){{ if $capture }} && (!('artex.capture_ca' in object.metadata.annotations) || object.metadata.annotations['artex.capture_ca'] == '1'){{ end }}"
       message: task pod annotations are artex.task on both pods, artex.landlock (enforce, required or off){{ if $capture }} and artex.capture_ca (1){{ end }} on the worker, artex.scope_hash on the proxy, plus kubernetes.io/limit-ranger
@@ -168,8 +189,17 @@ spec:
     - expression: "!has(variables.c.livenessProbe) && !has(variables.c.startupProbe) && !has(variables.c.lifecycle) && (!has(variables.c.readinessProbe) || (!variables.isWorker && has(variables.c.readinessProbe.tcpSocket) && !has(variables.c.readinessProbe.tcpSocket.host)))"
       message: no liveness or startup probes or lifecycle hooks; only the proxy has a tcpSocket readiness probe, without a host
     # dyn(): the type checker does not model quantity maps (runtime is unaffected).
-    - expression: {{ printf "has(variables.c.resources) && !has(variables.c.resources.claims) && has(dyn(variables.c.resources).limits) && dyn(variables.c.resources).limits.all(k, k in ['cpu', 'memory', 'ephemeral-storage']) && (!has(dyn(variables.c.resources).requests) || dyn(variables.c.resources).requests.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])) && 'cpu' in dyn(variables.c.resources).limits && 'memory' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['cpu']).compareTo(quantity(variables.isWorker ? '%s' : '500m')) <= 0 && quantity(dyn(variables.c.resources).limits['memory']).compareTo(quantity(variables.isWorker ? '%s' : '256Mi')) <= 0 && (!variables.isWorker || ('ephemeral-storage' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['ephemeral-storage']).compareTo(quantity('1Gi')) <= 0))" .Values.sandbox.worker.cpuLimit .Values.sandbox.worker.memoryLimit | quote }}
-      message: CPU and memory limits are set and within the worker (or proxy) limits; the worker's ephemeral storage is at most 1Gi; no other resources (devices) and no resource claims
+    - expression: {{ printf "has(variables.c.resources) && !has(variables.c.resources.claims) && has(dyn(variables.c.resources).limits) && dyn(variables.c.resources).limits.all(k, k in ['cpu', 'memory', 'ephemeral-storage']) && (!has(dyn(variables.c.resources).requests) || dyn(variables.c.resources).requests.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])) && 'cpu' in dyn(variables.c.resources).limits && 'memory' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['cpu']).compareTo(quantity(variables.isWorker ? '%s' : '500m')) <= 0 && (!variables.isWorker || ('ephemeral-storage' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['ephemeral-storage']).compareTo(quantity('1Gi')) <= 0))" .Values.sandbox.worker.cpuLimit | quote }}
+      message: task pods must set CPU and memory limits, respect CPU and storage caps and use no other resources or claims
+    - expression: >-
+        {{- if $heavy }}
+        variables.isHeavy ?
+          (has(dyn(variables.c.resources).requests) && 'memory' in dyn(variables.c.resources).requests &&
+           quantity(dyn(variables.c.resources).requests['memory']).compareTo(quantity('{{ $request }}Mi')) == 0 &&
+           quantity(dyn(variables.c.resources).limits['memory']).compareTo(quantity('{{ $heavy }}Mi')) == 0) :
+        {{- end }}
+        quantity(dyn(variables.c.resources).limits['memory']).compareTo(quantity(variables.isWorker ? '{{ $standard }}' : '256Mi')) <= 0
+      message: memory must match the worker profile or stay within the proxy limit
     - expression: "has(object.spec.dnsPolicy) && (variables.isWorker ? (object.spec.dnsPolicy == 'None' && has(object.spec.dnsConfig) && has(object.spec.dnsConfig.nameservers) && object.spec.dnsConfig.nameservers == ['127.0.0.1'] && !has(object.spec.dnsConfig.searches) && !has(object.spec.dnsConfig.options)) : (object.spec.dnsPolicy == 'ClusterFirst' && has(object.spec.dnsConfig) && !has(object.spec.dnsConfig.nameservers) && !has(object.spec.dnsConfig.searches) && has(object.spec.dnsConfig.options) && size(object.spec.dnsConfig.options) == 1 && object.spec.dnsConfig.options[0].name == 'ndots' && has(object.spec.dnsConfig.options[0].value) && object.spec.dnsConfig.options[0].value == '1'))"
       message: the worker resolves nothing (nameserver 127.0.0.1); the proxy uses cluster DNS with only the option ndots:1
     - expression: "!has(object.spec.imagePullSecrets) && !has(object.spec.hostname) && !has(object.spec.subdomain) && !has(object.spec.hostAliases) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)"

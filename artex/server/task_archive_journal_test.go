@@ -10,6 +10,7 @@ import (
 // needs no database: on Windows the directory sync it ended with failed, so no
 // remote archive or remote deletion could start.
 func TestRemoteArchiveJournalWrite(t *testing.T) {
+	t.Parallel()
 	s := &Server{m: &Manager{dir: t.TempDir()}}
 	want := remoteArchiveJournal{ArchiveID: 7, URI: "s3://bucket/tasks/package.tar.zst", LocalPath: "package.tar.zst", Operation: "upload"}
 	name, err := s.writeRemoteArchiveJournal(want)

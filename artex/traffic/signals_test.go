@@ -37,6 +37,7 @@ func gzipBytes(t *testing.T, s string) string {
 }
 
 func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	noneJWT := makeTestJWT(map[string]any{"alg": "none", "typ": "JWT"}, map[string]any{"sub": "alice"}, "secret-sig-value")
 	jkuJWT := makeTestJWT(map[string]any{"alg": "RS256", "jku": "https://evil.example/jwks.json", "kid": "../../etc/passwd"}, map[string]any{"sub": "bob"}, "secret-sig-2")
@@ -364,6 +365,7 @@ func TestTrafficSignalsDetectorsAndRedaction(t *testing.T) {
 }
 
 func TestTrafficSignalsDeterminismWithManyParams(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var qs []string
 	var bodyParts []string
@@ -445,6 +447,7 @@ func TestTrafficSignalsPrefilterSpeedAndCache(t *testing.T) {
 }
 
 func TestTrafficSignalsToolContract(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var tool actool.CoreTool
 	for _, candidate := range tr.Tools() {
@@ -468,6 +471,7 @@ func TestTrafficSignalsToolContract(t *testing.T) {
 // A forged alg=none token proves nothing on a route that never checks
 // credentials. It is a high lead only where the same route refuses other requests.
 func TestTrafficSignalsAlgNoneNeedsARefusingRoute(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	forged := makeTestJWT(map[string]any{"alg": "none", "typ": "JWT"}, map[string]any{"sub": "admin", "exp": 2000000000}, "")
 	jsonCT := map[string]string{"Content-Type": "application/json"}
@@ -509,6 +513,7 @@ func TestTrafficSignalsAlgNoneNeedsARefusingRoute(t *testing.T) {
 }
 
 func TestTrafficSignalsCORSDefaultPortSameOrigin(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	for _, e := range []ExternalExchange{
 		{
@@ -569,6 +574,7 @@ func TestTrafficSignalsCORSDefaultPortSameOrigin(t *testing.T) {
 }
 
 func TestTrafficSignalsWeakJWTRedirectAndPublicRouteGating(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	probeJWT := makeTestJWT(
 		map[string]any{"alg": "RS256", "jku": "https://evil.example/jwks.json", "x5u": "https://evil.example/cert.pem", "kid": "../../etc/passwd"},
@@ -665,6 +671,7 @@ func TestTrafficSignalsWeakJWTRedirectAndPublicRouteGating(t *testing.T) {
 }
 
 func TestTrafficSignalsDeleteHostClearsCache(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if err := tr.RecordExternal(ExternalExchange{
 		Method:          "GET",
@@ -697,6 +704,7 @@ func TestTrafficSignalsDeleteHostClearsCache(t *testing.T) {
 }
 
 func TestTrafficSignalsNoSecretLeakInErrorsSourceMapsAndPaths(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 
 	errAWS := "AKIAIOSFODNN7LEAKERR"
@@ -933,6 +941,7 @@ func TestTrafficSignalsNoSecretLeakInErrorsSourceMapsAndPaths(t *testing.T) {
 }
 
 func TestTrafficSignalsDeleteHostConcurrentOverlapNoReintroduction(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if err := tr.RecordExternal(ExternalExchange{
 		Method:          "GET",
@@ -1014,6 +1023,7 @@ func TestTrafficSignalsDeleteHostConcurrentOverlapNoReintroduction(t *testing.T)
 }
 
 func TestTrafficSignalsPathSanitizationPreservesReadableRoutesAndMasksSecrets(t *testing.T) {
+	t.Parallel()
 	preserved := []string{
 		"/records/export",
 		"/records/search",
@@ -1059,6 +1069,7 @@ func TestTrafficSignalsPathSanitizationPreservesReadableRoutesAndMasksSecrets(t 
 }
 
 func TestTrafficSignalsMasksUpperSnakeSecretPathEndToEnd(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	fixtures := []ExternalExchange{
 		{
@@ -1123,6 +1134,7 @@ func TestTrafficSignalsMasksUpperSnakeSecretPathEndToEnd(t *testing.T) {
 // A header line writes a secret as "name: value", and the unquoted form of that
 // was not redacted: only "name=value" was.
 func TestRedactSignalTextColonSeparatedSecrets(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"password: hunter2":     "hunter2",
 		"token: abcdef123456":   "abcdef123456",
@@ -1152,6 +1164,7 @@ func TestRedactSignalTextColonSeparatedSecrets(t *testing.T) {
 // later fields, a host and port, and a value on the next line each survive or
 // redact as their own shape.
 func TestRedactSignalTextFieldBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		in       string
 		want     string

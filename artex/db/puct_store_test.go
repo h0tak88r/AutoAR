@@ -12,6 +12,7 @@ import (
 )
 
 func TestIntentReward(t *testing.T) {
+	t.Parallel()
 	all := IntentEvidence{ProvedFinding: true, Finding: true, Capability: true, AuthGapOrRoute: true, VerifiedFact: true, Negative: true}
 	for _, tc := range []struct {
 		name   string
@@ -39,6 +40,7 @@ func TestIntentReward(t *testing.T) {
 }
 
 func TestWithoutIntentRecord(t *testing.T) {
+	t.Parallel()
 	for _, tc := range [][2]string{
 		{`{"summary":"x"}`, `{"summary":"x"}`},
 		{`{"summary":"a<b> & \"puct\"","n":1.50}`, `{"summary":"a<b> & \"puct\"","n":1.50}`},

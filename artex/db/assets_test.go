@@ -850,6 +850,7 @@ func TestCompanyAttributionAtInsertTime(t *testing.T) {
 // =====================================================================
 
 func TestCalcCSegment(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		ip   string
 		want string
@@ -872,6 +873,7 @@ func TestCalcCSegment(t *testing.T) {
 // =====================================================================
 
 func TestMarshalStringArray(t *testing.T) {
+	t.Parallel()
 	got := marshalStringArray([]string{"a", "b", "c"})
 	if got != `{"a","b","c"}` {
 		t.Errorf("unexpected: %q", got)
@@ -898,6 +900,7 @@ func TestMarshalStringArray(t *testing.T) {
 // =====================================================================
 
 func TestNormalizeURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		raw  string
 		want string
@@ -1002,6 +1005,7 @@ func TestUpsertDefaultPortDedup(t *testing.T) {
 }
 
 func TestExplicitDefaultPortURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		in   string
 		want string
@@ -1077,6 +1081,7 @@ func TestUpsertDefaultPortRekeysLegacyRow(t *testing.T) {
 }
 
 func TestRemapArchiveAssetReferencesDedupsMergedAssets(t *testing.T) {
+	t.Parallel()
 	tables := map[string]json.RawMessage{
 		"exploration_anchors": json.RawMessage(`[{"node_id":1,"asset_id":10},{"node_id":1,"asset_id":11},{"node_id":2,"asset_id":11}]`),
 		"task_asset_links":    json.RawMessage(`[{"task_id":5,"asset_id":10,"source":"system","source_summary":""},{"task_id":5,"asset_id":11,"source":"manual","source_summary":"scope"}]`),

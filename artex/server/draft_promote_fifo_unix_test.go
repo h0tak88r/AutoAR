@@ -15,6 +15,7 @@ import (
 // a FIFO with no writer makes Open block, and promotion runs while task
 // creation holds the gate that also excludes unrelated task creation.
 func TestPromoteStagedUploadsDoesNotOpenAFifoLeftover(t *testing.T) {
+	t.Parallel()
 	s, dir := newStagedServer(t)
 	staged := filepath.Join(dir, "drafts", "dr_ab12", "uploads")
 	if err := os.MkdirAll(staged, 0o755); err != nil {

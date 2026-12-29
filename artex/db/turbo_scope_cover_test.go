@@ -7,6 +7,7 @@ import "testing"
 // it sits inside one granted CIDR, a company only when the operator granted
 // that company.
 func TestGrantsCoverScope(t *testing.T) {
+	t.Parallel()
 	grants := []ScopeEgress{
 		{Kind: "domain", Value: "example.com"},
 		{Kind: "domain", Value: "app.example.net"},

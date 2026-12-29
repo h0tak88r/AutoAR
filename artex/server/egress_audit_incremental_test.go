@@ -11,6 +11,7 @@ import (
 )
 
 func TestReadNewEgressLogIsIncrementalAndKeepsPartialTail(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
@@ -69,6 +70,7 @@ func TestReadNewEgressLogIsIncrementalAndKeepsPartialTail(t *testing.T) {
 }
 
 func TestMarkStartupTaskCapturesHistoricalCutoff(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
@@ -120,6 +122,7 @@ func TestMarkStartupTaskCapturesHistoricalCutoff(t *testing.T) {
 }
 
 func TestStagnationMarkStartupTaskNilAuditCursors(t *testing.T) {
+	t.Parallel()
 	l := &stagnationLink{m: &Manager{dir: t.TempDir()}}
 	l.markStartupTask("42")
 	if l.auditCursors["42"] == nil {
@@ -128,6 +131,7 @@ func TestStagnationMarkStartupTaskNilAuditCursors(t *testing.T) {
 }
 
 func TestReadNewEgressLogRefusesSymlink(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
@@ -148,6 +152,7 @@ func TestReadNewEgressLogRefusesSymlink(t *testing.T) {
 // A log file that did not exist at the first poll is a live log: its first
 // records must be read from offset zero when the proxy creates it.
 func TestReadNewEgressLogReadsNewFileFromZero(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cur := &egressAuditCursor{}
 	if _, err := readNewEgressLog(dir, "7", cur); err == nil {
@@ -179,6 +184,7 @@ func TestReadNewEgressLogReadsNewFileFromZero(t *testing.T) {
 // The suffix of an oversized line after the skipped scan window must be
 // discarded through its newline, not parsed as a standalone record.
 func TestReadNewEgressLogDiscardsOversizedLineSuffix(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
@@ -225,6 +231,7 @@ func TestReadNewEgressLogDiscardsOversizedLineSuffix(t *testing.T) {
 }
 
 func TestReadNewEgressLogSkipsOversizedLine(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {

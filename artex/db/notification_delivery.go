@@ -325,7 +325,8 @@ func loadDeliveriesTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]*Notifica
 //
 // CompleteDeliveries records the sent prefix and refunds the unsent tail of a
 // segmented digest in one statement. A crash cannot commit just the prefix.
-func (d *DB) CompleteDeliveries(ctx context.Context, ids []int64, leaseUntil time.Time, delivered int) error {
+// note is kept with the sent rows, for a message some recipients did not get.
+func (d *DB) CompleteDeliveries(ctx context.Context, ids []int64, leaseUntil time.Time, delivered int, note string) error {
 	if delivered <= 0 || delivered > len(ids) {
 		return fmt.Errorf("invalid delivered count %d for %d deliveries", delivered, len(ids))
 	}
@@ -336,12 +337,12 @@ func (d *DB) CompleteDeliveries(ctx context.Context, ids []int64, leaseUntil tim
 	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries d
 SET state = CASE WHEN item.pos <= $2 THEN $3 ELSE $4 END,
     sent_at = CASE WHEN item.pos <= $2 THEN now() ELSE NULL END,
-    last_error = CASE WHEN item.pos <= $2 THEN '' ELSE $5 END,
+    last_error = CASE WHEN item.pos <= $2 THEN $8 ELSE $5 END,
     attempts = CASE WHEN item.pos <= $2 THEN d.attempts ELSE GREATEST(d.attempts-1, 0) END,
     next_attempt_at = CASE WHEN item.pos <= $2 THEN d.next_attempt_at ELSE now() END
 FROM unnest($1::bigint[]) WITH ORDINALITY AS item(id, pos)
 WHERE d.id=item.id AND d.state=$6 AND d.next_attempt_at=$7`,
-		ids, delivered, NotifyStateSent, NotifyStatePending, reason, NotifyStateSending, leaseUntil)
+		ids, delivered, NotifyStateSent, NotifyStatePending, reason, NotifyStateSending, leaseUntil, truncateNotifyError(note))
 	return err
 }
 
@@ -444,8 +445,13 @@ JOIN notification_events e ON e.id = d.event_id`+where, args...).Scan(&total); e
 // truncateNotifyError truncates an error message to the length the column accepts.
 // Channel response bodies can be very long (especially when a generic webhook hits a
 // self-hosted service); not truncating would bloat the history list payload.
+//
+// It also cleans text PostgreSQL refuses (NUL, invalid UTF-8), such as a response
+// body in another encoding: a result that cannot be stored leaves the delivery
+// unfinished, and it is sent again.
 func truncateNotifyError(msg string) string {
 	const max = 500
+	msg = utf8Clean(msg)
 	if len(msg) <= max {
 		return msg
 	}

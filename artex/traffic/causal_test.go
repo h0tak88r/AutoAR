@@ -76,6 +76,7 @@ func causalTaskContainsString(task *causalTaskState, needle string) bool {
 }
 
 func TestCausalDirtyStateMutationDetectionAndNoRawCookies(t *testing.T) {
+	t.Parallel()
 	a := NewCausalAnalyzer()
 	const secretCookie = "sid=SUPER_SECRET_SESSION_COOKIE_123"
 	host, tmpl := "app.example.test", "/profile"
@@ -150,6 +151,7 @@ func TestCausalDirtyStateMutationDetectionAndNoRawCookies(t *testing.T) {
 }
 
 func TestCausalTaskIsolation(t *testing.T) {
+	t.Parallel()
 	a := NewCausalAnalyzer()
 	const cookie = "session=shared-cookie-value"
 	host := "app.example.test"
@@ -186,6 +188,7 @@ func TestCausalTaskIsolation(t *testing.T) {
 }
 
 func TestCausalTimingAnomaly(t *testing.T) {
+	t.Parallel()
 	a := NewCausalAnalyzer()
 	host, tmpl := "app.example.test", "/status"
 	for i := 0; i < 7; i++ {
@@ -221,6 +224,7 @@ func TestCausalTimingAnomaly(t *testing.T) {
 }
 
 func TestCausalProxyStackAndCandidateVhostBounds(t *testing.T) {
+	t.Parallel()
 	a := NewCausalAnalyzer()
 	host := "app.example.test"
 	headers := http.Header{
@@ -281,6 +285,7 @@ func TestCausalProxyStackAndCandidateVhostBounds(t *testing.T) {
 }
 
 func TestCausalObserverIntegrationThroughTraffic(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	u, err := url.Parse("http://app.example.test/profile")
 	if err != nil {
@@ -312,6 +317,7 @@ func TestCausalObserverIntegrationThroughTraffic(t *testing.T) {
 }
 
 func TestCausalDirtyStateHostScopingResourceIdentityAndOrdering(t *testing.T) {
+	t.Parallel()
 	const cookie = "sid=SHARED_SESSION"
 	t.Run("pending mutation is scoped to its host", func(t *testing.T) {
 		a := NewCausalAnalyzer()
@@ -380,6 +386,7 @@ func TestCausalDirtyStateHostScopingResourceIdentityAndOrdering(t *testing.T) {
 }
 
 func TestCausalFingerprintDropsResponseSecretsAndMatchesBounds(t *testing.T) {
+	t.Parallel()
 	const cookie = "sid=SHARED_SESSION"
 	secret := "tok_RESPONSE_SECRET_VALUE_1234567890"
 	a := NewCausalAnalyzer()
@@ -416,6 +423,7 @@ func TestCausalFingerprintDropsResponseSecretsAndMatchesBounds(t *testing.T) {
 }
 
 func TestCausalStateInvalidatedOnTrafficDeletion(t *testing.T) {
+	t.Parallel()
 	seed := func(t *testing.T, tr *Traffic) {
 		t.Helper()
 		u, err := url.Parse("http://app.example.test/profile")
@@ -476,6 +484,7 @@ func TestCausalStateInvalidatedOnTrafficDeletion(t *testing.T) {
 }
 
 func TestCausalProxyStackSignalIdentityTracksTopologyChanges(t *testing.T) {
+	t.Parallel()
 	a := NewCausalAnalyzer()
 	o := causalSample("5", "topo-1", "GET", "app.example.test", "/login", 200, `{"ok":true}`, http.Header{
 		"Content-Type": {"application/json"},
@@ -511,6 +520,7 @@ func TestCausalProxyStackSignalIdentityTracksTopologyChanges(t *testing.T) {
 }
 
 func TestCausalBaselineSurvivesUnchangedReadDuringPendingMutation(t *testing.T) {
+	t.Parallel()
 	const cookie = "sid=SHARED_SESSION"
 	a := NewCausalAnalyzer()
 	a.Observe(causalSample("1", "before", "GET", "app.example.test", "/profile", 200, `{"role":"user"}`, nil, cookie, 10))
@@ -530,6 +540,7 @@ func TestCausalBaselineSurvivesUnchangedReadDuringPendingMutation(t *testing.T) 
 }
 
 func TestCausalDirtyHostMapBounded(t *testing.T) {
+	t.Parallel()
 	const cookie = "sid=SHARED_SESSION"
 	a := NewCausalAnalyzer()
 	for i := 0; i < causalMaxDirtyHostsPerSess+25; i++ {
@@ -546,6 +557,7 @@ func TestCausalDirtyHostMapBounded(t *testing.T) {
 }
 
 func TestCausalFingerprintHandlesLargeJSONAndHTMLStructure(t *testing.T) {
+	t.Parallel()
 	const cookie = "sid=SHARED_SESSION"
 	jsonHeader := http.Header{"Content-Type": {"application/json"}}
 	t.Run("large JSON change after prefix", func(t *testing.T) {
@@ -600,6 +612,7 @@ func TestCausalFingerprintHandlesLargeJSONAndHTMLStructure(t *testing.T) {
 }
 
 func TestCausalTopologyRedactsQuotedAndJSONCredentials(t *testing.T) {
+	t.Parallel()
 	a := NewCausalAnalyzer()
 	headers := http.Header{
 		"Content-Type": {"text/plain"},
@@ -619,6 +632,7 @@ func TestCausalTopologyRedactsQuotedAndJSONCredentials(t *testing.T) {
 }
 
 func TestCausalSignalTemplatesSanitizeCredentialPaths(t *testing.T) {
+	t.Parallel()
 	const cookie = "sid=SHARED_SESSION"
 	a := NewCausalAnalyzer()
 	for i := 0; i < causalTimingWarmup; i++ {
@@ -644,6 +658,7 @@ func TestCausalSignalTemplatesSanitizeCredentialPaths(t *testing.T) {
 }
 
 func TestTrafficSignalsToolIncludesCausalLeads(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	u, err := url.Parse("http://app.example.test/profile")
 	if err != nil {
@@ -683,6 +698,7 @@ func TestTrafficSignalsToolIncludesCausalLeads(t *testing.T) {
 }
 
 func TestCausalVhostExtractionStripsUserinfoAndRejectsSecretsAndNoise(t *testing.T) {
+	t.Parallel()
 	a := NewCausalAnalyzer()
 	lowerJWT := "eyjhbgcioijiuzi1niJ9.eyjzdwiioiixmjm0nteyin0.abcdefghij1234567890"
 	cookieVal := "secret.cookie.tokenval"
@@ -769,6 +785,7 @@ func TestCausalVhostExtractionStripsUserinfoAndRejectsSecretsAndNoise(t *testing
 }
 
 func TestCausalRedactBeforeTruncateAndExpandedKVRedaction(t *testing.T) {
+	t.Parallel()
 	a := NewCausalAnalyzer()
 	task := a.taskLocked("8")
 	// Place secret crossing signalMaxDetailLen (200) so truncating first would
@@ -804,6 +821,7 @@ func TestCausalRedactBeforeTruncateAndExpandedKVRedaction(t *testing.T) {
 }
 
 func TestCausalCanonicalHostPortVhostAndGet404Accuracy(t *testing.T) {
+	t.Parallel()
 	const cookie = "sid=CANON_SESSION"
 	jsonHdr := func() http.Header { return http.Header{"Content-Type": {"application/json"}} }
 	makeObs := func(id, method, rawURL, host, reqHost, tmpl string, status int, body string) Observed {

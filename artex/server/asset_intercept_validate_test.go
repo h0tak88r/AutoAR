@@ -6,6 +6,7 @@ import "testing"
 // canonical target, silently failing open (GHSA-3vq4/GHSA-v6j2). Saving must
 // normalize the pattern to the spelling the matcher compares, or refuse it.
 func TestValidateAssetInterceptRuleCanonicalizes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		kind    string
@@ -59,6 +60,7 @@ func TestValidateAssetInterceptRuleCanonicalizes(t *testing.T) {
 // Malformed domain patterns are refused at the API instead of being stored in
 // a form no target has ("example.com.." used to be stored as "example.com.").
 func TestValidateAssetInterceptRuleRefusesMalformedDomains(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		kind    string
@@ -103,6 +105,7 @@ func TestValidateAssetInterceptRuleRefusesMalformedDomains(t *testing.T) {
 
 // Valid domains keep the canonical form they were stored with before.
 func TestValidateAssetInterceptRuleKeepsValidDomains(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		kind    string
 		pattern string
@@ -140,6 +143,7 @@ func TestValidateAssetInterceptRuleKeepsValidDomains(t *testing.T) {
 // The task-level rules reuse the same validator (task create, rule create and
 // update, templates).
 func TestValidateTaskInterceptRuleRefusesMalformedDomains(t *testing.T) {
+	t.Parallel()
 	for _, p := range []string{"example.com..", "a..example.com", "com", "192.0.2.1", "a b.example.com"} {
 		for _, action := range []string{"block", "allow"} {
 			req := taskInterceptRuleReq{Enabled: true, Action: action, Kind: "domain_suffix", Pattern: p}

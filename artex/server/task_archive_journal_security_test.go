@@ -13,6 +13,7 @@ import (
 // before any os.MkdirAll or os.Rename touches paths outside staging, while a
 // legitimate journal applies cleanly and the workspace API denies "archives".
 func TestTaskArchiveStageJournalRejectsHostilePaths(t *testing.T) {
+	t.Parallel()
 	t.Run("workspace_api_denies_archives", func(t *testing.T) {
 		dir := t.TempDir()
 		staging := filepath.Join(dir, "archives", "tasks", ".staging", "1")

@@ -247,6 +247,7 @@ func TestWorkerTraceDetailsShareOneBound(t *testing.T) {
 // The bound counts what the result holds: markup takes six bytes a character
 // there. A cut never leaves half a character.
 func TestStepDetailsAreMeasuredInTheResult(t *testing.T) {
+	t.Parallel()
 	steps := []map[string]any{
 		{"step_id": int64(1), "detail": strings.Repeat("<", 5000)},
 		{"step_id": int64(2), "detail": strings.Repeat("y", 5000)},
@@ -266,6 +267,7 @@ func TestStepDetailsAreMeasuredInTheResult(t *testing.T) {
 }
 
 func TestFairShareKeepsShortItemsWhole(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		sizes  []int
 		budget int
@@ -293,6 +295,7 @@ func TestFairShareKeepsShortItemsWhole(t *testing.T) {
 // agent must still see ids, be allowed to send it alone, and not be held at 5
 // steps. What an operator wrote stays.
 func TestStoredHistoryToolsAreUpgraded(t *testing.T) {
+	t.Parallel()
 	stored := func(raw string) map[string]any {
 		var schema map[string]any
 		if err := json.Unmarshal([]byte(raw), &schema); err != nil {

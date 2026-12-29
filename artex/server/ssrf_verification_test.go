@@ -14,6 +14,7 @@ import (
 )
 
 func TestSSRFVerificationURLValidation(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"", "https://src.example/verify?a=1&a=2&x=%2f", "http://10.1.2.3:8080/check", "http://[::1]:8080/check", "http://[1::2]:80/", "http://[::ffff:192.0.2.1]/", "https://verify.example/path?", "http://internal/verify", "https://src.example./verify"} {
 		if err := validateSSRFVerificationURL(raw); err != nil {
 			t.Errorf("valid URL %q: %v", raw, err)

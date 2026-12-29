@@ -165,7 +165,7 @@ func (t *bedrockGatewayTransport) RoundTrip(req *http.Request) (*http.Response, 
 		quotaExhausted := false
 		if resp.StatusCode == http.StatusTooManyRequests {
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-			quotaExhausted = IsQuotaExhaustedMessage(string(raw))
+			quotaExhausted = IsQuotaExhaustedResponse(resp.StatusCode, string(raw))
 		}
 		_ = resp.Body.Close()
 		message := fmt.Sprintf("Bedrock gateway returned HTTP %d", resp.StatusCode)

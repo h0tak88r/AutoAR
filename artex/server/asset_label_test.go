@@ -7,6 +7,7 @@ import (
 )
 
 func TestAssetLabelBracketsIPv6WithPort(t *testing.T) {
+	t.Parallel()
 	port := 8443
 	zero := 0
 	cases := []struct {

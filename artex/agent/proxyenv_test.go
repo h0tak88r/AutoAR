@@ -6,12 +6,14 @@ import (
 )
 
 func TestProxyEnvEmptyIsNil(t *testing.T) {
+	t.Parallel()
 	if env := proxyEnv("", ""); env != nil {
 		t.Fatalf("proxyEnv(\"\", \"\") = %v, want nil (direct)", env)
 	}
 }
 
 func TestProxyEnvSetsAllProxyForSocks5(t *testing.T) {
+	t.Parallel()
 	// Capture-off egress path: a socks5 proxy, no MITM CA. ALL_PROXY must be set
 	// (curl reads socks5 only from there), and no CA vars should appear.
 	env := proxyEnv("socks5://10.0.0.1:1080", "")
@@ -34,6 +36,7 @@ func TestProxyEnvSetsAllProxyForSocks5(t *testing.T) {
 }
 
 func TestProxyEnvInjectsCAWhenRecording(t *testing.T) {
+	t.Parallel()
 	env := proxyEnv("http://127.0.0.1:8788", "/data/ca.pem")
 	has := func(prefix string) bool {
 		for _, e := range env {
@@ -53,6 +56,7 @@ func TestProxyEnvInjectsCAWhenRecording(t *testing.T) {
 // Only the recording proxy (a CA is present) gets the pace marker; the global
 // proxy of the capture-off path is passed as configured.
 func TestProxyEnvMarksOnlyTheRecordingProxy(t *testing.T) {
+	t.Parallel()
 	proxyVars := map[string]bool{"HTTP_PROXY": true, "HTTPS_PROXY": true, "ALL_PROXY": true}
 	check := func(env []string, want, what string) {
 		t.Helper()

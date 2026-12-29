@@ -12,6 +12,7 @@ import (
 // synchronous and busy_timeout belong to a connection, so each one the pool
 // opens must have them.
 func TestIndexConnectionSettings(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	for _, h := range []struct {
 		name        string
@@ -41,6 +42,7 @@ func TestIndexConnectionSettings(t *testing.T) {
 // A data directory can have characters in its name that mean something in a DSN.
 // Whatever file they lead to, a delete must find what was recorded.
 func TestBothHandlesOpenTheSameIndex(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("no such directory names")
 	}
@@ -60,6 +62,7 @@ func TestBothHandlesOpenTheSameIndex(t *testing.T) {
 // Every operation after which something is unlinked for good commits on the
 // handle that syncs. Without that handle it must fail and change nothing.
 func TestDeletesAndImportsCommitSynced(t *testing.T) {
+	t.Parallel()
 	src, _ := openTraffic(t)
 	src.record(newFlow("archived.example", "GET", "/", nil, []byte("archived")))
 	pkg := t.TempDir()

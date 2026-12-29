@@ -117,3 +117,40 @@ func TestConversationBatchDeleteReportsMissing(t *testing.T) {
 		t.Fatalf("missing conversation %s must include an error", fmt.Sprint(missing))
 	}
 }
+
+// Exercise both live readers concurrently with metadata PATCHes under -race.
+func TestTaskMetadataConcurrentQuietMode(t *testing.T) {
+	skipWithoutDSN(t)
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	task, err := m.CreateTask("quiet mode", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.DeleteTask(task.ID, DeleteTaskOptions{})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			_ = taskDTO(task, "")
+			_ = task.planQuietMode()
+		}
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	for _, quiet := range []bool{false, true} {
+		if _, err := m.UpdateTaskMetadata(task.ID, db.TaskPatch{PlanQuietMode: &quiet}); err != nil {
+			t.Fatal(err)
+		}
+		if taskDTO(task, "").PlanQuietMode != quiet || task.planQuietMode() != quiet {
+			t.Fatalf("live readers did not observe quiet mode %v", quiet)
+		}
+	}
+}

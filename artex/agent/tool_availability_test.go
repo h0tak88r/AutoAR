@@ -66,6 +66,7 @@ func fakeToolPATH(t *testing.T, names ...string) {
 }
 
 func TestRenderToolAvailability(t *testing.T) {
+	t.Parallel()
 	if got := renderToolAvailability(map[string]bool{}); got != "" {
 		t.Fatalf("empty environment = %q, want empty", got)
 	}

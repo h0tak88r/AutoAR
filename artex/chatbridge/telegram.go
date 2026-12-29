@@ -27,19 +27,25 @@ const (
 	// client timeout must stay above it, or every idle poll ends as an error.
 	telegramPollWindow   = 25 * time.Second
 	telegramClientWindow = telegramPollWindow + 15*time.Second
-	// telegramPollLimit caps one getUpdates batch.
+	// telegramPollLimit caps one getUpdates batch. Poll asks for fewer when the
+	// batch does not fit in telegramBodyLimit.
 	telegramPollLimit = 50
 	// telegramTextLimit is where a reply is cut, in UTF-16 code units: the Bot
 	// API limit is 4096 characters counted in UTF-16, and the cut is a little
 	// earlier to leave a margin.
 	telegramTextLimit = 4000
-	// telegramBodyLimit caps a response body; 50 text updates fit well inside.
+	// telegramBodyLimit caps a response body. A single update fits well inside, but a full
+	// batch may not: the Bot API escapes every non-ASCII character as \uXXXX, so
+	// a message of 4096 Cyrillic or Chinese characters takes 24 KiB.
 	telegramBodyLimit = 1 << 20
 	// telegramCallbackDataLimit is the Bot API limit of a button's data.
 	telegramCallbackDataLimit = 64
 	// telegramToastLimit is the Bot API limit of a callback notice.
 	telegramToastLimit = 200
 )
+
+// errTelegramBodyTooLarge reports a response over telegramBodyLimit.
+var errTelegramBodyTooLarge = fmt.Errorf("the response is larger than %d bytes", telegramBodyLimit)
 
 // telegramClient is shared by every Telegram call of the bridge. It carries
 // notify's dial guard and refuses cross-host redirects: the bot token is in
@@ -161,15 +167,24 @@ func (t telegramTransport) Identity(ctx context.Context, cfg map[string]any) (Id
 func (t telegramTransport) Poll(ctx context.Context, cfg map[string]any, offset int64) ([]Update, error) {
 	req := map[string]any{
 		"timeout":         int(telegramPollWindow / time.Second),
-		"limit":           telegramPollLimit,
 		"allowed_updates": []string{"message", "callback_query"},
 	}
 	if offset > 0 {
 		req["offset"] = offset
 	}
 	var raw []telegramUpdate
-	if err := t.call(ctx, cfg, "getUpdates", req, &raw); err != nil {
-		return nil, err
+	for limit := telegramPollLimit; ; limit /= 2 {
+		req["limit"] = limit
+		err := t.call(ctx, cfg, "getUpdates", req, &raw)
+		if err == nil {
+			break
+		}
+		// The cursor only advances past updates that were read, so giving up here
+		// would get the same oversized batch again on every poll. Messages from
+		// chats that are not allowed are in it too.
+		if !errors.Is(err, errTelegramBodyTooLarge) || limit == 1 {
+			return nil, err
+		}
 	}
 	out := make([]Update, 0, len(raw))
 	for _, r := range raw {
@@ -314,9 +329,12 @@ func (t telegramTransport) call(ctx context.Context, cfg map[string]any, method 
 		return fmt.Errorf("telegram %s: %s", method, notify.RedactTransportError(err))
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, telegramBodyLimit))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, telegramBodyLimit+1))
 	if err != nil {
 		return fmt.Errorf("telegram %s: read response: %w", method, err)
+	}
+	if len(raw) > telegramBodyLimit {
+		return fmt.Errorf("telegram %s: %w", method, errTelegramBodyTooLarge)
 	}
 
 	var env telegramResponse[json.RawMessage]

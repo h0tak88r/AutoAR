@@ -121,6 +121,7 @@ func TestCustomHTTPDirectDialPinned(t *testing.T) {
 // transport with the pinned dialer, no environment proxy, keep-alive off. Gate
 // on, the tool's own proxy is dialled through the pinned dialer too.
 func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	direct := httpExec{URL: "http://api.example.com/"}
 	proxied := httpExec{URL: direct.URL, Proxy: "http://127.0.0.1:1"}
@@ -155,6 +156,7 @@ func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
 // The proxy URL of the http tool's transport: an address with a scheme is kept
 // as is, a bare host:port gets "http://"; never a doubled scheme.
 func TestHTTPProxyTransportProxyScheme(t *testing.T) {
+	t.Parallel()
 	req := httptest.NewRequest("GET", "http://api.example.com/", nil)
 	for _, c := range []struct {
 		name, globalProxy string

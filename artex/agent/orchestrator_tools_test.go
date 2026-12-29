@@ -217,6 +217,7 @@ func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 }
 
 func TestAutoBuiltinSeedsAndPromptContract(t *testing.T) {
+	t.Parallel()
 	byKey := map[string]ToolSeed{}
 	for _, s := range BuiltinToolSeeds() {
 		byKey[s.Key] = s

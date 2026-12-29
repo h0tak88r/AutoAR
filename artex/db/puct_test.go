@@ -20,6 +20,7 @@ func TestPuctSchedulerEnabled(t *testing.T) {
 }
 
 func TestPuctKeys(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"": "", " App.Example.TEST. ": "app.example.test", "app.example.test:8443": "app.example.test", "[2001:DB8::1]:443": "2001:db8::1",
 		"[::1]": "::1", "2001:db8::1": "2001:db8::1", "::1": "::1", "10.0.0.5:80": "10.0.0.5", "android:pkg": "android:pkg",
@@ -71,6 +72,7 @@ func repeatOutcome(p PuctPath, reward float64, n int) []PuctOutcome {
 }
 
 func TestPuctOrderNeedsAReason(t *testing.T) {
+	t.Parallel()
 	items := []PuctItem{{Path: puctAt("a", "/x"), Priority: 5}, {Path: puctAt("b", "/y"), Priority: 5}, {Priority: 5}}
 	for name, s := range map[string]PuctState{
 		"nothing":                  {},
@@ -142,6 +144,7 @@ func wantScores(t *testing.T, what string, got []float64, want ...float64) {
 // The numbers are worked out by hand from
 // W/(N+1) + 1.25*P*sqrt(Nparent+1)/(1+N) - 0.15*S - 0.25*D.
 func TestPuctScores(t *testing.T) {
+	t.Parallel()
 	a, b := puctAt("a", "/x"), puctAt("b", "/y")
 	// Logits 4.5 and 3: P = 1/(1+e^-1.5) = 0.81757 and 0.18243.
 	items := []PuctItem{{Path: a, Priority: 9}, {Path: b, Priority: 6}}
@@ -198,6 +201,7 @@ func TestPuctScores(t *testing.T) {
 }
 
 func TestPuctSignals(t *testing.T) {
+	t.Parallel()
 	items := []PuctItem{{Path: puctAt("a", "/x")}, {Path: puctAt("a", "/y")}}
 	logits := func(signals ...PuctSignal) [2]float64 {
 		root, _ := puctTree(items, PuctState{Signals: signals})
@@ -232,6 +236,7 @@ func TestPuctSignals(t *testing.T) {
 }
 
 func TestPuctOrderTies(t *testing.T) {
+	t.Parallel()
 	why := PuctState{Outcomes: []PuctOutcome{{puctAt("a", "/none"), 0}, {puctAt("b", "/none"), 0}, {puctAt("c", "/none"), 0}}}
 	on := func(host, route string, prio int) PuctItem {
 		return PuctItem{Path: puctAt(host, route), Priority: prio}
@@ -268,6 +273,7 @@ func TestPuctOrderTies(t *testing.T) {
 }
 
 func TestPuctOrderSpreads(t *testing.T) {
+	t.Parallel()
 	var items []PuctItem
 	for _, host := range []string{"a", "b", "c"} {
 		for i := range 4 {
@@ -327,6 +333,7 @@ func randomPuct(r *rand.Rand, items, outcomes int) ([]PuctItem, PuctState) {
 }
 
 func TestPuctProperties(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(7))
 	bound := 1 + puctExplore*math.Sqrt(puctMaxParent+1) + puctStagnation + puctDeadEnds
 	for range 200 {
@@ -395,6 +402,7 @@ func BenchmarkPuctOrderFrontier(b *testing.B) {
 
 // The cells come in the order of the database: risk area, surface, actor, vector.
 func TestRankFrontierCells(t *testing.T) {
+	t.Parallel()
 	cell := func(surface, risk, state string) FrontierCell {
 		return FrontierCell{Surface: "https://" + surface, RiskArea: risk, State: state}
 	}

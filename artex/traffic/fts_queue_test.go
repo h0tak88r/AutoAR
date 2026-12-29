@@ -13,6 +13,7 @@ import (
 // A body search right after recording finds the exchange, though indexing
 // now happens on the background queue.
 func TestBodySearchSeesJustRecordedExchange(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if tr.ftsq == nil {
 		t.Skip("no full-text index in this build")
@@ -33,6 +34,7 @@ func TestBodySearchSeesJustRecordedExchange(t *testing.T) {
 // A queued entry whose exchange was deleted before the worker reached it is
 // dropped, so it cannot attach to a later exchange that reuses the rowid.
 func TestQueuedIndexSkipsDeletedExchange(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if tr.ftsq == nil {
 		t.Skip("no full-text index in this build")
@@ -53,6 +55,7 @@ func TestQueuedIndexSkipsDeletedExchange(t *testing.T) {
 // An exchange recorded but not yet indexed when the process stops is indexed
 // on the next Open instead of staying invisible to body search.
 func TestPendingIndexSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tr, err := Open(dir, "127.0.0.1:0")
 	if err != nil {
@@ -136,6 +139,7 @@ func indexed(t *testing.T, tr *Traffic, ids []string) []string {
 // A batch ends at its number of entries or at its bytes, keeps the order, and
 // an entry above the byte limit goes alone.
 func TestFTSBatchLimits(t *testing.T) {
+	t.Parallel()
 	const half, large = maxFTSBatchBytes / 2, 64 * maxFTSBatchBytes
 	repeat := func(n, size int) []int { return slices.Repeat([]int{size}, n) }
 	for name, c := range map[string]struct {
@@ -173,6 +177,7 @@ func TestFTSBatchLimits(t *testing.T) {
 
 // The queue knows the size of what it holds, or the byte limit means nothing.
 func TestQueuedJobsCarryTheirSize(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if tr.ftsq == nil {
 		t.Skip("no full-text index in this build")

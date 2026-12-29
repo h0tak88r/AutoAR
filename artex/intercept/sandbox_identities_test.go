@@ -7,6 +7,7 @@ import (
 )
 
 func TestSandboxIdentitiesMatchEveryValidatedAddress(t *testing.T) {
+	t.Parallel()
 	ip1 := netip.MustParseAddr("203.0.113.7")
 	ip2 := netip.MustParseAddr("203.0.113.8")
 	base := WithSandboxIdentities(context.Background(), " Example.COM. ", []netip.Addr{ip1, ip2, netip.MustParseAddr("::ffff:203.0.113.7")})

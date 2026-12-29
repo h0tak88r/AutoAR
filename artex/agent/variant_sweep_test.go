@@ -48,6 +48,7 @@ func sweeps(facts, findings, open []*db.Node, history chainHistory, routes ...sw
 const sweepID = "variant_sweep_sqli@" + chainHost
 
 func TestVariantSweepNamesTheRecordedSiblings(t *testing.T) {
+	t.Parallel()
 	findings := []*db.Node{sweepFinding(t, 10, nil), nil}
 	got := sweeps(nil, findings, nil, chainHistory{}, sweepEndpoints...)
 	if len(got) != 1 {
@@ -89,6 +90,7 @@ func TestVariantSweepNamesTheRecordedSiblings(t *testing.T) {
 }
 
 func TestVariantSweepLeavesOut(t *testing.T) {
+	t.Parallel()
 	for name, over := range map[string]map[string]any{
 		"a systemic weakness":            {"vulnclass": "misconfiguration", "name": "Missing HSTS header"},
 		"a server banner":                {"vulnclass": "information_disclosure", "name": "Server version disclosure"},
@@ -112,6 +114,7 @@ func TestVariantSweepLeavesOut(t *testing.T) {
 // A class the tables do not know shares one lead per host, and its own words are
 // what tells whether a sibling was tested.
 func TestVariantSweepOfAnUnknownClass(t *testing.T) {
+	t.Parallel()
 	limit := sweepFinding(t, 10, map[string]any{"vulnclass": "Missing_Rate-Limit", "name": "No limit on the search", "summary": "No limit on https://" + chainHost + "/api/orders/search"})
 	got := sweeps(nil, []*db.Node{limit}, nil, chainHistory{}, sweepEndpoints[1])
 	if len(got) != 1 || got[0].ID != "variant_sweep_other@"+chainHost || !strings.Contains(got[0].NextAction, "(missing rate limit)") {
@@ -131,6 +134,7 @@ func TestVariantSweepOfAnUnknownClass(t *testing.T) {
 }
 
 func TestVariantSweepRules(t *testing.T) {
+	t.Parallel()
 	for _, p := range findingPowers {
 		if isVariantSweepRule(variantSweepPrefix+p.class) == p.clue {
 			t.Errorf("class %s: rule known = %v", p.class, p.clue)
@@ -144,6 +148,7 @@ func TestVariantSweepRules(t *testing.T) {
 }
 
 func TestVariantSweepSkipsTestedSiblings(t *testing.T) {
+	t.Parallel()
 	findings := []*db.Node{sweepFinding(t, 10, nil)}
 	routes := sweepEndpoints[:2] // the finding itself and one sibling
 	for name, tc := range map[string]struct {
@@ -183,6 +188,7 @@ func TestVariantSweepSkipsTestedSiblings(t *testing.T) {
 }
 
 func TestVariantSweepIsDispatchedOnce(t *testing.T) {
+	t.Parallel()
 	f10, f30 := sweepFinding(t, 10, nil), sweepFinding(t, 30, nil)
 	carry := "look at the other routes [" + sweepID + "]"
 	steered := func(id, after int64) *db.Node {
@@ -220,6 +226,7 @@ func TestVariantSweepIsDispatchedOnce(t *testing.T) {
 // One lead per class and host, the newest finding first, and only in the room the
 // chains leave. The endpoints are read once, and only for a lead.
 func TestVariantSweepWindow(t *testing.T) {
+	t.Parallel()
 	withoutSources(t)
 	at := func(id int64, class, host string) *db.Node {
 		return makeTestNode(t, id, db.KindFinding, "confirmed", map[string]any{"vulnclass": class, "name": class, "summary": class + " on https://" + host + "/x"})
@@ -252,6 +259,7 @@ func TestVariantSweepWindow(t *testing.T) {
 }
 
 func TestSweptPlaces(t *testing.T) {
+	t.Parallel()
 	routes, params := sweptPlaces("IDOR on https://"+chainHost+":8443/users/42/files?Owner=1. See https://b.example.test/no?x=1 and https://"+chainHost+"/\n"+
 		"PUT /users/43/notes?page=2, parameter: note_id. GET /users/44/notes", chainHost)
 	if want := []string{"/users/{id}/files", "/users/{id}/notes"}; !slices.Equal(routes, want) {
@@ -277,6 +285,7 @@ func TestSweptPlaces(t *testing.T) {
 }
 
 func TestSweepRoutesOf(t *testing.T) {
+	t.Parallel()
 	param := func(names ...any) (out []map[string]any) {
 		for _, n := range names {
 			out = append(out, map[string]any{"name": n})

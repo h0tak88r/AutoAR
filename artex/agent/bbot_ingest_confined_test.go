@@ -78,6 +78,7 @@ func (f *bbotConfinedFixture) outsidePaths(t *testing.T) []string {
 // The path gate alone: every path that leads out of the run directory is refused,
 // and so is every path when the base or the working directory is missing or wrong.
 func TestOpenBbotOutputConfined(t *testing.T) {
+	t.Parallel()
 	f := newBbotConfinedFixture(t)
 	for _, p := range f.outsidePaths(t) {
 		if file, err := openBbotOutput(f.base, f.runDir, p); err == nil {
@@ -142,6 +143,7 @@ func TestOpenBbotOutputConfined(t *testing.T) {
 // in-scope event that is not an asset writes nothing, so a file inside the run
 // directory goes through the whole handler.
 func TestIngestBbotToolConfined(t *testing.T) {
+	t.Parallel()
 	f := newBbotConfinedFixture(t)
 	tsx := NewToolSet(&db.ExplorationStore{}, "worker-1")
 	tsx.SetAssetStore(&db.AssetStore{}, nil)

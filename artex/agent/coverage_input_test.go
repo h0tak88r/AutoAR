@@ -12,6 +12,7 @@ import (
 // input: the handler coerces a bare string into a one-element list wherever
 // the schema declares []string (#1197).
 func TestRecordCoverageAcceptsRawInput(t *testing.T) {
+	t.Parallel()
 	r, ok := NewToolSet(nil, "worker").recordCoverage().(interface{ AcceptsRawInput() bool })
 	if !ok || !r.AcceptsRawInput() {
 		t.Fatal("record_coverage does not report AcceptsRawInput; the harness would reject string slices before the coercion runs")
@@ -19,6 +20,7 @@ func TestRecordCoverageAcceptsRawInput(t *testing.T) {
 }
 
 func TestDecodeCoverageInputCoercesStringSlices(t *testing.T) {
+	t.Parallel()
 	// Every discovery_artifact list field as a bare string: all coerce to
 	// one-element lists and the artifact passes the completeness checks.
 	in := `{"surface":"/api","risk_area":"route_discovery","outcome":"no_issue_found","evidence":"fixture fact 12","discovery_artifact":{` +
@@ -64,6 +66,7 @@ func TestDecodeCoverageInputCoercesStringSlices(t *testing.T) {
 }
 
 func TestDecodeCoverageInputTypeErrorMessages(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ in, want string }{
 		{`{"surface":5}`, "surface: expected string, got number"},
 		{`{"outcome":true}`, "outcome: expected string, got bool"},

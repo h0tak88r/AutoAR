@@ -210,6 +210,7 @@ func TestTaskArchivePackageDirSwappedForInsideSymlink(t *testing.T) {
 // Symlinks already present to an outside file and an outside directory are skipped:
 // neither the file nor the directory's children are packed.
 func TestTaskArchivePackageSkipsOutsideSymlinks(t *testing.T) {
+	t.Parallel()
 	payload, outside := archiveSymlinkFixture(t)
 	if err := os.Symlink(filepath.Join(outside, "jwt.key"), filepath.Join(payload, "main", "key-link")); err != nil {
 		t.Fatal(err)
@@ -237,6 +238,7 @@ func TestTaskArchivePackageSkipsOutsideSymlinks(t *testing.T) {
 // may hold them (tool output, extracted target data), and refusing them would make
 // the task impossible to archive.
 func TestTaskArchivePackageKeepsNonUTF8Names(t *testing.T) {
+	t.Parallel()
 	payload, _ := archiveSymlinkFixture(t)
 	dir := filepath.Join(payload, "main", "\xfe-dir")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -263,6 +265,7 @@ func TestTaskArchivePackageKeepsNonUTF8Names(t *testing.T) {
 // Restoring never creates a link or writes outside the destination: a symlink or hard
 // link entry followed by a regular entry written through it, and nested ../ names.
 func TestTaskArchiveExtractRefusesLinksAndNestedTraversal(t *testing.T) {
+	t.Parallel()
 	type entry struct {
 		header tar.Header
 		body   string

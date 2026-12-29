@@ -18,7 +18,7 @@ func registerRealRecordingProxy(t *testing.T) *traffic.Traffic {
 	}
 	addr := ln.Addr().String()
 	ln.Close()
-	tr, err := traffic.Open(t.TempDir(), addr)
+	tr, err := openTestTraffic(t, t.TempDir(), addr)
 	if err != nil {
 		t.Fatal(err)
 	}

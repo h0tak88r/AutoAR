@@ -41,6 +41,7 @@ func activitySeqForTest(t *testing.T, ts *db.ExplorationStore) int64 {
 }
 
 func TestVerifiedScopePrincipalHashingAndModes(t *testing.T) {
+	t.Parallel()
 	const cookieA = "sid=SUPER_SECRET_COOKIE_ALPHA_123456"
 	const cookieB = "sid=SUPER_SECRET_COOKIE_BETA_654321"
 	mk := func(headers []wireCoverageHeader, method, url string) VerifiedScope {
@@ -111,6 +112,7 @@ func (s *scopedDebriefRecorder) TrafficScopeForTask(_ context.Context, _ int64, 
 }
 
 func TestVerifiedScopeFactMatchingAndDebriefLookupWithoutSecrets(t *testing.T) {
+	t.Parallel()
 	const cookie = "sid=LOCAL_SECRET_COOKIE_999999"
 	obs := scopesFromWireCall("RawHTTP", `{"method":"GET","url":"https://api.example.test/admin","headers":[{"name":"Cookie","value":"`+cookie+`"}]}`, `{"status":403,"exchange_id":"1700000000-0031"}`)
 	if len(obs) != 1 {
@@ -242,6 +244,7 @@ func TestDebriefFalsifiedClaimGetsVerifiedScopeFromSession(t *testing.T) {
 }
 
 func TestPlannerCompactionThresholdAndInvariants(t *testing.T) {
+	t.Parallel()
 	// Small graph: unchanged rendering.
 	small := map[string]any{
 		"task":                map[string]any{"goal": "small"},
@@ -355,6 +358,7 @@ func TestPlannerCompactionThresholdAndInvariants(t *testing.T) {
 }
 
 func TestPlannerCompactionPayloadStaysInsideDataEnvelope(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	doneIntents := make([]map[string]any, 0, 12)
 	for i := 0; i < 12; i++ {
@@ -409,6 +413,7 @@ func TestPlannerCompactionPayloadStaysInsideDataEnvelope(t *testing.T) {
 }
 
 func TestPositiveBypassNotTaggedNegativeAndSecretHostsPathsRedacted(t *testing.T) {
+	t.Parallel()
 	// Positive facts mentioning "403 bypass" or "not blocked" must never be
 	// classified as negative/blocking, whether outcome=verified or omitted.
 	for _, tc := range []struct {

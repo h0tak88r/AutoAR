@@ -19,6 +19,7 @@ import (
 )
 
 func TestChatMentionParsing(t *testing.T) {
+	t.Parallel()
 	refs, err := parseChatMentions("Analyze @[finding#12 same name] and @[endpoint#34 GET /api] @[finding#12 duplicate] user@example.com @finding")
 	if err != nil || len(refs) != 2 || refs[0].Kind != "finding" || refs[1].ID != 34 {
 		t.Fatalf("refs=%+v err=%v", refs, err)
@@ -207,6 +208,7 @@ func TestChatMentionWorkerReceivesServerDetails(t *testing.T) {
 }
 
 func TestChatMentionBoundedJSON(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("text", 10000)
 	items := make([]any, 102)
 	for i := range items {

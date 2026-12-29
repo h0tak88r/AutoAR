@@ -32,6 +32,7 @@ func serveUA(t *testing.T, userAgent string) string {
 }
 
 func TestUserAgentHeaderSetWhenConfigured(t *testing.T) {
+	t.Parallel()
 	const want = "artex-test-agent/1.2.3"
 	if got := serveUA(t, want); got != want {
 		t.Fatalf("User-Agent = %q, want %q", got, want)
@@ -39,6 +40,7 @@ func TestUserAgentHeaderSetWhenConfigured(t *testing.T) {
 }
 
 func TestUserAgentHeaderDefaultWhenEmpty(t *testing.T) {
+	t.Parallel()
 	// Empty = no override: the Go client's default UA must reach the server unchanged.
 	got := serveUA(t, "")
 	if !strings.HasPrefix(got, "Go-http-client/") {
@@ -47,6 +49,7 @@ func TestUserAgentHeaderDefaultWhenEmpty(t *testing.T) {
 }
 
 func TestValidateUserAgentRejectsNewline(t *testing.T) {
+	t.Parallel()
 	if _, err := ValidateUserAgent("good/1.0\r\nX-Injected: 1"); err == nil {
 		t.Fatalf("expected a newline-containing user agent to be rejected")
 	}
@@ -56,6 +59,7 @@ func TestValidateUserAgentRejectsNewline(t *testing.T) {
 // non-newline controls are rejected too, TAB included: a header value is one
 // printable token, not something to lay out with tabs.
 func TestValidateUserAgentRejectsControlCharacters(t *testing.T) {
+	t.Parallel()
 	for name, in := range map[string]string{
 		"NUL": "good/1.0\x00",
 		"US":  "good/1.0\x1f",
@@ -69,6 +73,7 @@ func TestValidateUserAgentRejectsControlCharacters(t *testing.T) {
 }
 
 func TestValidateUserAgentAcceptsPrintableToken(t *testing.T) {
+	t.Parallel()
 	const want = "MyTool/1.0 (contact-free)"
 	if ua, err := ValidateUserAgent("  " + want + "  "); err != nil || ua != want {
 		t.Fatalf("printable value: got (%q, %v), want (%q, nil)", ua, err, want)
@@ -76,12 +81,14 @@ func TestValidateUserAgentAcceptsPrintableToken(t *testing.T) {
 }
 
 func TestValidateUserAgentRejectsTooLong(t *testing.T) {
+	t.Parallel()
 	if _, err := ValidateUserAgent(strings.Repeat("a", MaxUserAgentLen+1)); err == nil {
 		t.Fatalf("expected a user agent longer than %d to be rejected", MaxUserAgentLen)
 	}
 }
 
 func TestValidateUserAgentTrimsAndAllowsEmpty(t *testing.T) {
+	t.Parallel()
 	if ua, err := ValidateUserAgent("   "); err != nil || ua != "" {
 		t.Fatalf("blank user agent: got (%q, %v), want (\"\", nil)", ua, err)
 	}

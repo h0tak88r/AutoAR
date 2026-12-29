@@ -64,6 +64,7 @@ func decodeSnapshot(t *testing.T, respHead string, raw []byte) (*evidence.Store,
 }
 
 func TestDecodeEvidenceBodyGzipQuoteFound(t *testing.T) {
+	t.Parallel()
 	// A body of a few dozen bytes is not worth deflating: some encoders emit a
 	// stored block instead, and then the round trip below tests nothing. Give
 	// the fixture enough redundancy that any encoder compresses it, and assert
@@ -92,6 +93,7 @@ func TestDecodeEvidenceBodyGzipQuoteFound(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyFoldedContentEncoding(t *testing.T) {
+	t.Parallel()
 	body := []byte(strings.Repeat(decodeHTML, 20))
 	raw := gzipBody(t, body)
 
@@ -139,6 +141,7 @@ func TestDecodeEvidenceBodyFoldedContentEncoding(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyTruncatedGzipFails(t *testing.T) {
+	t.Parallel()
 	raw := gzipBody(t, []byte(strings.Repeat(decodeHTML, 50)))
 	for _, cut := range []int{5, len(raw) / 2, len(raw) - 1} {
 		out, truncated, err := decodeEvidenceBody(decodeGzipHead, bytes.NewReader(raw[:cut]), verificationReadCap)
@@ -154,6 +157,7 @@ func TestDecodeEvidenceBodyTruncatedGzipFails(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyIdentityAndNoHeaderUnchanged(t *testing.T) {
+	t.Parallel()
 	raw := []byte(decodeHTML)
 	for _, head := range []string{
 		"",
@@ -169,6 +173,7 @@ func TestDecodeEvidenceBodyIdentityAndNoHeaderUnchanged(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyUnknownEncodingFails(t *testing.T) {
+	t.Parallel()
 	raw := gzipBody(t, []byte(decodeHTML))
 	for _, head := range []string{
 		"HTTP 200\nContent-Encoding: zstd\n",
@@ -183,6 +188,7 @@ func TestDecodeEvidenceBodyUnknownEncodingFails(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyTwoLayersFails(t *testing.T) {
+	t.Parallel()
 	raw := gzipBody(t, gzipBody(t, []byte(decodeHTML)))
 	for _, head := range []string{
 		"HTTP 200\nContent-Encoding: gzip, gzip\n",
@@ -196,6 +202,7 @@ func TestDecodeEvidenceBodyTwoLayersFails(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyOverLimitTruncated(t *testing.T) {
+	t.Parallel()
 	const limit = 1000
 	plain := []byte(strings.Repeat("0123456789", 500))
 	out, truncated, err := decodeEvidenceBody(decodeGzipHead, bytes.NewReader(gzipBody(t, plain)), limit)
@@ -210,6 +217,7 @@ func TestDecodeEvidenceBodyOverLimitTruncated(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyUppercaseHeader(t *testing.T) {
+	t.Parallel()
 	raw := gzipBody(t, []byte(decodeHTML))
 	for _, head := range []string{
 		"HTTP 200\nContent-Encoding: GZIP\n",
@@ -223,6 +231,7 @@ func TestDecodeEvidenceBodyUppercaseHeader(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyDeflate(t *testing.T) {
+	t.Parallel()
 	const head = "HTTP 200\nContent-Encoding: deflate\n"
 	bodies := map[string][]byte{
 		"zlib": compressBody(t, func(w io.Writer) io.WriteCloser { return zlib.NewWriter(w) }, []byte(decodeHTML)),
@@ -246,6 +255,7 @@ func TestDecodeEvidenceBodyDeflate(t *testing.T) {
 }
 
 func TestDecodeBoundResponseGzipTextIsSearchable(t *testing.T) {
+	t.Parallel()
 	store, snap := decodeSnapshot(t, decodeGzipHead, gzipBody(t, []byte(decodeHTML)))
 	bb, err := readBoundResponse(store, snap)
 	if err != nil {
@@ -260,6 +270,7 @@ func TestDecodeBoundResponseGzipTextIsSearchable(t *testing.T) {
 }
 
 func TestDecodeBoundResponseGzipBinaryStaysNonText(t *testing.T) {
+	t.Parallel()
 	binary := append([]byte("PNG\x00\x01\x02 user admin: x7 end of dump "), 0xff, 0xfe)
 	store, snap := decodeSnapshot(t, decodeGzipHead, gzipBody(t, binary))
 	bb, err := readBoundResponse(store, snap)
@@ -275,6 +286,7 @@ func TestDecodeBoundResponseGzipBinaryStaysNonText(t *testing.T) {
 }
 
 func TestDecodeBoundResponseBadGzipIsAnError(t *testing.T) {
+	t.Parallel()
 	raw := gzipBody(t, []byte(decodeHTML))
 	store, snap := decodeSnapshot(t, decodeGzipHead, raw[:len(raw)-4])
 	if bb, err := readBoundResponse(store, snap); err == nil {
@@ -291,6 +303,7 @@ func brotliBody(t *testing.T, data []byte) []byte {
 }
 
 func TestDecodeEvidenceBodyBrotli(t *testing.T) {
+	t.Parallel()
 	const head = "HTTP 200\nContent-Type: text/html\nContent-Encoding: br\n"
 	body := strings.Repeat(decodeHTML, 200)
 	raw := brotliBody(t, []byte(body))
@@ -344,6 +357,7 @@ func TestDecodeEvidenceBodyBrotli(t *testing.T) {
 // A response captured with Content-Encoding: gzip and no body at all (HEAD,
 // 304) is not a decode failure: it stays an empty body, without error.
 func TestDecodeEvidenceBodyEmptyBodyWithEncodingStaysEmpty(t *testing.T) {
+	t.Parallel()
 	for _, head := range []string{
 		decodeGzipHead,
 		"HTTP 304\r\nCONTENT-ENCODING: GZIP\r\n",
@@ -363,6 +377,7 @@ func TestDecodeEvidenceBodyEmptyBodyWithEncodingStaysEmpty(t *testing.T) {
 // only leads to unverified or not_assessed, never verified, so this is what
 // keeps an empty response (HEAD, 304) from verifying a finding.
 func TestDecodeBoundResponseEmptyBodyNeverMatchesQuote(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		head string
@@ -427,6 +442,7 @@ func storedBrotli(data []byte) []byte {
 }
 
 func TestCompressedBodyAboveReadCapIsReadToTheCap(t *testing.T) {
+	t.Parallel()
 	filler := strings.Repeat("0123456789abcde ", (verificationReadCap+1<<20)/16)
 	const late = "text behind the cap"
 	text := []byte(decodeHTML + filler + late)
@@ -439,6 +455,7 @@ func TestCompressedBodyAboveReadCapIsReadToTheCap(t *testing.T) {
 		"plain": {"HTTP 200\n", text},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if len(tc.raw) <= verificationReadCap {
 				t.Fatalf("fixture has only %d bytes", len(tc.raw))
 			}
@@ -460,6 +477,7 @@ func TestCompressedBodyAboveReadCapIsReadToTheCap(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyReadsNoFurtherThanTheLimit(t *testing.T) {
+	t.Parallel()
 	const limit = 1000
 	text := []byte(strings.Repeat("0123456789", 1<<20))
 	for _, tc := range []struct {
@@ -482,6 +500,7 @@ func TestDecodeEvidenceBodyReadsNoFurtherThanTheLimit(t *testing.T) {
 }
 
 func TestDecodeEvidenceBodyShortOrUnreadable(t *testing.T) {
+	t.Parallel()
 	const deflate = "HTTP 200\nContent-Encoding: deflate\n"
 	if out, _, err := decodeEvidenceBody(deflate, strings.NewReader("\x78"), verificationReadCap); err == nil || out != nil {
 		t.Fatalf("one-byte deflate body: out=%q err=%v, want an error and no bytes", out, err)

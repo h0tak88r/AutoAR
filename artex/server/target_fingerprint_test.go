@@ -30,6 +30,7 @@ func (f fingerprintRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, 
 }
 
 func TestProbeHeadThenGetDrainsFingerprintRecordLimit(t *testing.T) {
+	t.Parallel()
 	body := &countingReadCloser{Reader: bytes.NewReader(make([]byte, traffic.FingerprintRecordBodyLimit+1))}
 	client := &http.Client{Transport: fingerprintRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		resp := &http.Response{
@@ -57,6 +58,7 @@ func TestProbeHeadThenGetDrainsFingerprintRecordLimit(t *testing.T) {
 }
 
 func TestProbeHeadThenGetSlowDrainDoesNotStarveFollowingProbe(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
@@ -609,6 +611,7 @@ func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 }
 
 func TestFingerprintExtraProbesRespectPolicyUnit(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	hits := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -672,6 +675,7 @@ func TestFingerprintExtraProbesRespectPolicyUnit(t *testing.T) {
 }
 
 func TestFingerprintExtraProbesDistinguishSandboxDNSFromPolicyDenial(t *testing.T) {
+	t.Parallel()
 	noGate := func(context.Context, string, string, ...string) intercept.TargetResult {
 		return intercept.TargetResult{}
 	}
@@ -719,6 +723,7 @@ func TestFingerprintExtraProbesDistinguishSandboxDNSFromPolicyDenial(t *testing.
 }
 
 func TestFingerprintExtraProbesPropagatePolicyBlockedRedirects(t *testing.T) {
+	t.Parallel()
 	noGate := func(context.Context, string, string, ...string) intercept.TargetResult {
 		return intercept.TargetResult{}
 	}

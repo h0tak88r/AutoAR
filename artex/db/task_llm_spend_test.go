@@ -41,6 +41,7 @@ func TestTaskLLMSpendCountsJudgeNotChat(t *testing.T) {
 }
 
 func TestUsageCostMicrosMatchesPricingFormula(t *testing.T) {
+	t.Parallel()
 	priced := &LLMProfile{
 		Name:                "priced",
 		PriceInputPerM:      2.0,

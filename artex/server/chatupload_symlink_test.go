@@ -33,6 +33,7 @@ func buildUploadMultipart(t *testing.T, field, filename, content string) (*bytes
 // must fail with HTTP 500 and write zero files outside, while a normal upload
 // returns HTTP 200 and saves the file inside uploads/.
 func TestChatUploadRejectsSymlinkedUploadsDir(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	outsideDir := t.TempDir()
 

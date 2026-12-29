@@ -9,6 +9,7 @@ import (
 )
 
 func TestProcScanNeedsReadableStatus(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if _, err := findProcessesByUID(filepath.Join(dir, "missing"), 10001, 42); err == nil {
 		t.Fatal("missing process table accepted")
@@ -40,6 +41,7 @@ func TestProcScanNeedsReadableStatus(t *testing.T) {
 }
 
 func TestParseExecArgsAndFindExecTargets(t *testing.T) {
+	t.Parallel()
 	const idA = "0123456789abcdef0123456789abcdef"
 	const idB = "fedcba9876543210fedcba9876543210"
 	mode, _, timeout, argv, err := parseExecArgs([]string{"--landlock=off", "--exec-id=" + idA, "5000", "--", "echo", "hi"})

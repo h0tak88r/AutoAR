@@ -3,6 +3,7 @@ package server
 import "testing"
 
 func TestCurrentBuildInfoUsesInjectedIdentity(t *testing.T) {
+	t.Parallel()
 	bi := currentBuildInfo("main-test", "0123456789abcdef")
 	if bi.Version != "main-test" {
 		t.Fatalf("Version = %q, want main-test", bi.Version)
@@ -16,6 +17,7 @@ func TestCurrentBuildInfoUsesInjectedIdentity(t *testing.T) {
 }
 
 func TestCurrentBuildInfoDevWithoutRevision(t *testing.T) {
+	t.Parallel()
 	bi := currentBuildInfo("dev", "")
 	if bi.Version != "dev" {
 		t.Fatalf("Version = %q, want dev", bi.Version)

@@ -3,6 +3,7 @@ package intercept
 import "testing"
 
 func TestDeferrableBuiltin(t *testing.T) {
+	t.Parallel()
 	for name := range deferrableBuiltins {
 		if !DeferrableBuiltin(name) {
 			t.Errorf("%s is listed but has no effect: it is not in noTargetTools", name)

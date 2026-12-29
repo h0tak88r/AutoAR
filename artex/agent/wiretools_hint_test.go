@@ -7,6 +7,7 @@ import (
 )
 
 func TestRawHTTPHostMismatchHint(t *testing.T) {
+	t.Parallel()
 	err := errors.New(`Host header "haproxy:8001" does not match URL host "10.0.0.1:80"`)
 	got := rawHTTPHostMismatchHint(err)
 	if !strings.Contains(got, "desync_probe") || !strings.Contains(got, "raw_wire") {

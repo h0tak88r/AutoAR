@@ -306,6 +306,7 @@ func TestCheckpointCallsShowPyExecCode(t *testing.T) {
 }
 
 func TestCheckpointPieceIsOnePrintableLine(t *testing.T) {
+	t.Parallel()
 	if got := checkpointPiece("a\x00b\x1b[31mc\r\nd\xff", 100); got != "a b [31mc d?" {
 		t.Errorf("got %q", got)
 	}
@@ -317,6 +318,7 @@ func TestCheckpointPieceIsOnePrintableLine(t *testing.T) {
 // The agent's shell writes in the run directory: a link there, or a run directory
 // replaced by one, must not make the platform list what lies elsewhere.
 func TestExhaustedIntentCheckpointFollowsNoLink(t *testing.T) {
+	t.Parallel()
 	base, outside := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "ca.key"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)

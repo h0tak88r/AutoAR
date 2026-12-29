@@ -38,6 +38,7 @@ func guessedApp(headers ...string) []deceptionRecord {
 }
 
 func TestGuessedDecoyRoutes(t *testing.T) {
+	t.Parallel()
 	app := guessedApp()
 	with := func(rs ...deceptionRecord) []deceptionRecord { return append(guessedApp(), rs...) }
 	for _, tc := range []struct {
@@ -115,6 +116,7 @@ func TestGuessedDecoyRoutes(t *testing.T) {
 
 // The planner reads the routes out of details that are cut at a fixed length.
 func TestGuessedDecoySignalsNameEveryRoute(t *testing.T) {
+	t.Parallel()
 	records := guessedApp()
 	want := map[string]bool{}
 	for i := range 12 {
@@ -143,6 +145,7 @@ func TestGuessedDecoySignalsNameEveryRoute(t *testing.T) {
 // A path named in a comment is a lead under the looser rule, but a file that the
 // web server really hands out there stays a proof.
 func TestCommentedFileStaysProof(t *testing.T) {
+	t.Parallel()
 	app := guessedApp()
 	app[0].RespBody = append([]byte("<!-- /backup /trap -->"), app[0].RespBody...)
 	res := analyzeDeception(append(app, guessedRec("/backup", 200, "PK", "Server", "Apache/2.4"), guessedRec("/trap", 200, "x")))
@@ -177,6 +180,7 @@ func exchangeIDOf(t *testing.T, tr *Traffic, taskID, path string) string {
 }
 
 func TestSuspectedDecoysOfTask(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	ctx := context.Background()
 	recordGuessedApp(t, tr, "7")
@@ -239,6 +243,7 @@ func TestSuspectedDecoysOfTask(t *testing.T) {
 // carrying a sensitive segment (/reset/abcdef) keeps its confirmed-route
 // exemption while an unlinked decoy (/reset/zyxwvu) is flagged and redacted.
 func TestGuessedDecoyLinkedSensitivePathNotMarked(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	ctx := context.Background()
 	recordDeceptionExchange(t, tr, "11", "GET", "/", 200, nil, decoyBaselineHeaders(), `<a href="/a">a</a><a href="/b">b</a><a href="/c">c</a><a href="/d">d</a><a href="/reset/abcdef">reset</a>`)
@@ -286,6 +291,7 @@ func TestGuessedDecoyLinkedSensitivePathNotMarked(t *testing.T) {
 // must fail closed (marks stay nil) while ordinary Signals still falls back
 // to inline previews.
 func TestSuspectedDecoysFailsClosedWhenBaselineBlobMissing(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	ctx := context.Background()
 	// Place links beyond the 8 KiB inline preview but inside signalMaxBodyParse
@@ -328,6 +334,7 @@ func TestSuspectedDecoysFailsClosedWhenBaselineBlobMissing(t *testing.T) {
 // must still reconstruct the baseline instead of treating missing baseline
 // data as a clean verdict.
 func TestSuspectedDecoysReconstructsEvictedBaseline(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("root evicted while decoy remains in latest window", func(t *testing.T) {

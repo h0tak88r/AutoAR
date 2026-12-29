@@ -10,6 +10,7 @@ import (
 // a line that appears only in a request, or a capture outside the window, must
 // not classify a fact as target-authored (#124 row 1, step 3).
 func TestResponseContaining(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	tr.record(newFlow("target.example", "GET", "/login",
 		[]byte("request-only-marker-abc"),
@@ -40,6 +41,7 @@ func TestResponseContaining(t *testing.T) {
 // its preview, while the index covers the whole body up to maxIndexBody. A
 // line past the preview must still match.
 func TestResponseContainingMatchesSpilledBody(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	line := "root:x:0:0:root:/root:/bin/bash"
 	body := []byte(strings.Repeat("x", 20*1024) + "\n" + line + "\n" + strings.Repeat("y", 300*1024))

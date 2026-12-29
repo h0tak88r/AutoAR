@@ -23,6 +23,7 @@ func changePasswordRequest(remote, token string) *http.Request {
 }
 
 func TestPasswordChangeWaitBlocksByIPAndToken(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	s := &Server{pwdLimit: newLoginLimiter(clk.now)}
 	const tok = "stolen-session"

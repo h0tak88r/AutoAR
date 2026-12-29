@@ -8,6 +8,7 @@ import (
 )
 
 func TestCreateTaskRejectsTooManySourcesBeforeOpeningTransaction(t *testing.T) {
+	t.Parallel()
 	sourceIDs := make([]int64, MaxTaskSourceCount+1)
 	for i := range sourceIDs {
 		sourceIDs[i] = int64(i + 1)
@@ -22,6 +23,7 @@ func TestCreateTaskRejectsTooManySourcesBeforeOpeningTransaction(t *testing.T) {
 }
 
 func TestNormalizeTaskCompanyIDs(t *testing.T) {
+	t.Parallel()
 	got, err := NormalizeTaskCompanyIDs([]int64{4, 2, 4, 7, 2})
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +37,7 @@ func TestNormalizeTaskCompanyIDs(t *testing.T) {
 }
 
 func TestCreateTaskRejectsTooManyCompaniesBeforeOpeningTransaction(t *testing.T) {
+	t.Parallel()
 	companyIDs := make([]int64, MaxTaskCompanyCount+1)
 	for i := range companyIDs {
 		companyIDs[i] = int64(i + 1)

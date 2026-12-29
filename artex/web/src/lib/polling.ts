@@ -100,3 +100,16 @@ export function frameHidden(): boolean {
     return false;
   }
 }
+
+// Drain a completed turn's remaining pages before stopping. Only fast-follow
+// a page that advances the cursor, so a stale response cannot spin the poller.
+export function conversationPollDelay(
+  since: number,
+  page: { cursor: number; running: boolean; hasMore: boolean },
+  initialHistory: "loaded" | "failed",
+): number | null {
+  // A failed history request replays from zero. Pace the entire replay, even
+  // after the first page advances the cursor, without dropping the final page.
+  if (page.hasMore && page.cursor > since) return initialHistory === "loaded" ? 0 : 1000;
+  return page.running ? 1000 : null;
+}

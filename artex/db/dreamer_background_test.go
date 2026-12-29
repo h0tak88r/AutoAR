@@ -12,6 +12,7 @@ import (
 )
 
 func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "dreamer_background_upgrade")
 	d, task := dreamerUpgradeTask(t, dsn, 33)
 	t.Cleanup(func() {
@@ -997,6 +998,7 @@ func TestDreamerIgnoresReplayToolActivity(t *testing.T) {
 }
 
 func TestDreamerRecordAttribution(t *testing.T) {
+	t.Parallel()
 	payload := json.RawMessage(`{"proposals":[{"text":"First note"},{"text":"Second note"}]}`)
 	first := DreamerWriteback{Kind: KindFact, Payload: map[string]any{"summary": "First note"}}
 	second := DreamerWriteback{Kind: KindFact, Payload: map[string]any{"summary": "Second note"}}

@@ -10,6 +10,7 @@ import (
 // Deleting a conversation removes the spill directory of its chat session only: the
 // spills of another conversation and the session's run directory stay.
 func TestRemoveConversationSpill(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	s := &Server{m: &Manager{dir: dataDir}}
 	spill := agent.SessionSpillDir(dataDir, s.convBusyKey(5))

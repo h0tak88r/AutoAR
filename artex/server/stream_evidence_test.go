@@ -182,6 +182,7 @@ func TestVerificationOfBinaryMessages(t *testing.T) {
 // Like a binary body, a binary message proves nothing by itself and is no reason
 // against the rest of its exchange.
 func TestBinaryMessageIsNoReceipt(t *testing.T) {
+	t.Parallel()
 	const live, callback = "https://evidence.local/live", "https://evidence.local/callback/x"
 	for _, tc := range []struct {
 		url      string
@@ -207,6 +208,7 @@ func TestBinaryMessageIsNoReceipt(t *testing.T) {
 }
 
 func TestStreamMessages(t *testing.T) {
+	t.Parallel()
 	const transcript = "#3 bytes=22\nfirst  line\n#4th place\n#5 bytes=0 update\n\n#6 bytes=12\nlast #7 word\n"
 	want := []string{"first  line\n#4th place", "", "last #7 word"}
 	for ct, stream := range map[string]bool{"websocket": true, "Text/Event-Stream; charset=utf-8": true, "text/plain": false, "": false} {

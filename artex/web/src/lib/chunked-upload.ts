@@ -438,6 +438,8 @@ export async function uploadFilesChunked<T = Record<string, unknown>>(
           if (signal?.aborted || err instanceof UploadCancelledError) {
             throw new UploadCancelledError();
           }
+          // apiFetch throws on 401/403 before the response status check below.
+          if (err instanceof ApiError && !isRetryableStatus(err.status)) throw err;
           if (attempt < maxRetries) {
             const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
             await sleep(delay, signal);

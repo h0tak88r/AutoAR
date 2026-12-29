@@ -42,6 +42,7 @@ func TestAddScopeStoresCanonicalNetwork(t *testing.T) {
 }
 
 func TestIPToHostCIDRCanonical(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"10.0.0.1":        "10.0.0.1/32",
 		"::ffff:10.0.0.1": "10.0.0.1/32",
@@ -56,6 +57,7 @@ func TestIPToHostCIDRCanonical(t *testing.T) {
 }
 
 func TestParseTaskScopeIPCIDRRejectsOverbroad(t *testing.T) {
+	t.Parallel()
 	rejected := []struct {
 		kind, value string
 	}{

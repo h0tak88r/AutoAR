@@ -978,6 +978,7 @@ func replayBinding(role, target, answer string, edit func(*db.TrafficEvidenceSna
 }
 
 func TestReplayExchangeIsAPlainReadSentAsRecorded(t *testing.T) {
+	t.Parallel()
 	head := func(old, new string) func(*db.TrafficEvidenceSnapshot) {
 		return func(s *db.TrafficEvidenceSnapshot) { s.ReqHead = strings.Replace(s.ReqHead, old, new, 1) }
 	}
@@ -1127,6 +1128,7 @@ func asLink(snap *db.TrafficEvidenceSnapshot) {
 }
 
 func TestReplayExchangesAreBounded(t *testing.T) {
+	t.Parallel()
 	s := cleanRoomServer(t)
 	f := &db.DBFinding{VulnClass: "open redirect"}
 	redirect := func(role string, n int, to string) db.FindingTrafficBinding {
@@ -1196,6 +1198,7 @@ func freshReply(role, target string, status int, head, body string) (replayReply
 }
 
 func TestReplayReadsOnlyAnAnswerOfTheApplication(t *testing.T) {
+	t.Parallel()
 	r, err := freshReply("proof", "/a", 200, "X-Name: v\r\nTransfer-Encoding: chunked", "5\r\nhe  l\r\n0\r\n\r\n")
 	if err != nil || r.body.text != "he l" || !slices.Contains(r.body.head, "X-Name: v") || r.body.status != 200 || r.body.reason != "X" || string(r.answer.Body) != "he  l" {
 		t.Errorf("%+v %v", r.body, err)
@@ -1224,6 +1227,7 @@ func TestReplayReadsOnlyAnAnswerOfTheApplication(t *testing.T) {
 }
 
 func TestJudgeReplay(t *testing.T) {
+	t.Parallel()
 	type sent struct{ role, target, to, body string }
 	base := sent{"baseline", "/go?next=1", "/home", "moved to the start page"}
 	proof := sent{"proof", "/go?next=" + replayLanding, replayLanding, "moved to evil.example now"}
@@ -1268,6 +1272,7 @@ func TestJudgeReplay(t *testing.T) {
 }
 
 func TestReplayEvidenceIsBoundedAndHoldsNoSecret(t *testing.T) {
+	t.Parallel()
 	r := replayReply{replayExchange: replayExchange{role: "proof", snap: db.TrafficEvidenceSnapshot{SourceTrafficID: "old", Status: 200, ReqHead: "Cookie: sid=topsecret"}}, id: "new",
 		answer: traffic.AccessAnswer{Status: 204, Body: []byte("topsecret")}}
 	quotes := []string{"Set-Cookie: sid=topsecret; HttpOnly", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789", strings.Repeat("q", 100)}

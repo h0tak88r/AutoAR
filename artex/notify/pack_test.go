@@ -22,6 +22,7 @@ import (
 // were simply lost, and nowhere could you find out.
 
 func TestMarkdownBodyPacksWholeItemsWithinByteLimit(t *testing.T) {
+	t.Parallel()
 	// 200 digest items are guaranteed to far exceed WeCom's 4096 bytes.
 	m := batchMsg(200)
 	body, kept := markdownBody(m, weComMarkdownLimit)
@@ -53,6 +54,7 @@ func TestMarkdownBodyPacksWholeItemsWithinByteLimit(t *testing.T) {
 }
 
 func TestMarkdownBodyKeepsEverythingWhenUnderLimit(t *testing.T) {
+	t.Parallel()
 	m := batchMsg(3)
 	body, kept := markdownBody(m, 0) // 0 = unlimited
 	if kept != len(m.Items) {
@@ -64,6 +66,7 @@ func TestMarkdownBodyKeepsEverythingWhenUnderLimit(t *testing.T) {
 }
 
 func TestMarkdownBodyAlwaysKeepsAtLeastOneItem(t *testing.T) {
+	t.Parallel()
 	// When the budget is too small to fit even one item, still send one (with
 	// final truncation as the backstop). Otherwise a single oversized
 	// vulnerability would permanently jam the whole batch in place: never fitting
@@ -76,6 +79,7 @@ func TestMarkdownBodyAlwaysKeepsAtLeastOneItem(t *testing.T) {
 }
 
 func TestMarkdownBodySingleReturnsOne(t *testing.T) {
+	t.Parallel()
 	_, kept := markdownBody(singleMsg(), 4096)
 	if kept != 1 {
 		t.Fatalf("a single message should report 1 delivered, got %d", kept)
@@ -87,6 +91,7 @@ func TestMarkdownBodySingleReturnsOne(t *testing.T) {
 }
 
 func TestTelegramPackingUsesRuneBudget(t *testing.T) {
+	t.Parallel()
 	m := batchMsg(200)
 	text, kept := telegramHTML(m)
 	// Telegram limits by **character count**; measuring in bytes would cram a
@@ -107,6 +112,7 @@ func TestTelegramPackingUsesRuneBudget(t *testing.T) {
 // so packing must measure the escaped text: every item reported as kept has to
 // appear whole in the message, and the footer must survive.
 func TestTelegramPackingCountsEscapedText(t *testing.T) {
+	t.Parallel()
 	m := batchMsg(200)
 	m.WindowMinutes = 60
 	m.HomeURL = "https://artex.example.com/"
@@ -132,6 +138,7 @@ func TestTelegramPackingCountsEscapedText(t *testing.T) {
 }
 
 func TestTelegramTruncationKeepsLinks(t *testing.T) {
+	t.Parallel()
 	// With summary truncation disabled, the final message limit is the only
 	// guard. A digest also keeps its first item even when it alone is too big.
 	long := strings.Repeat("界&", telegramTextLimit)
@@ -170,6 +177,7 @@ func TestTelegramTruncationKeepsLinks(t *testing.T) {
 }
 
 func TestTelegramTruncationBalancesBoldTags(t *testing.T) {
+	t.Parallel()
 	m := singleMsg()
 	m.Items[0].Severity = ""
 	// Move the cut through the title, its closing tag and the field labels.
@@ -188,6 +196,7 @@ func TestTelegramTruncationBalancesBoldTags(t *testing.T) {
 }
 
 func TestTelegramOmitsOversizedLink(t *testing.T) {
+	t.Parallel()
 	// The URL fits on its own, but the escaped link leaves no room for a header.
 	url := "https://example.com/" + strings.Repeat("x", telegramTextLimit-100)
 	for _, m := range []Message{singleMsg(), batchMsg(2)} {
@@ -202,6 +211,7 @@ func TestTelegramOmitsOversizedLink(t *testing.T) {
 }
 
 func TestFeishuPackingReportsKept(t *testing.T) {
+	t.Parallel()
 	m := batchMsg(2000)
 	_, kept := feishuCard(m)
 	if kept <= 0 || kept >= len(m.Items) {
@@ -222,6 +232,7 @@ func TestFeishuPackingReportsKept(t *testing.T) {
 // on the wire, signature included. No item may be lost on the way: across the
 // messages, every item appears exactly once and in order.
 func TestFeishuDigestBodiesStayWithinCardLimit(t *testing.T) {
+	t.Parallel()
 	const total = 500
 
 	short := batchMsg(total)
@@ -246,6 +257,7 @@ func TestFeishuDigestBodiesStayWithinCardLimit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var raw []byte
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				raw, _ = io.ReadAll(r.Body)
@@ -316,6 +328,7 @@ func TestFeishuDigestBodiesStayWithinCardLimit(t *testing.T) {
 }
 
 func TestWebhookAndEmailReportAllItems(t *testing.T) {
+	t.Parallel()
 	// These two channels do not truncate the body; the whole batch counts as
 	// delivered.
 	m := batchMsg(7)
@@ -334,6 +347,7 @@ func TestWebhookAndEmailReportAllItems(t *testing.T) {
 // model output (the model reads the tested target's responses); asset names come
 // from the tested target's URLs.
 func TestMarkdownEscapesUntrustedContent(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		item  Item
@@ -409,6 +423,7 @@ func TestMarkdownEscapesUntrustedContent(t *testing.T) {
 // handled first, otherwise the backslashes added later get another layer and the
 // output ends up with double backslashes.
 func TestMarkdownEscapeBackslashFirst(t *testing.T) {
+	t.Parallel()
 	if got := markdownEscape(`a\b*c`); got != `a\\b\*c` {
 		t.Fatalf("wrong escape order, got %q", got)
 	}
@@ -419,6 +434,7 @@ func TestMarkdownEscapeBackslashFirst(t *testing.T) {
 // the shared title function, and Telegram messages ended up showing visible
 // backslashes like `\(1\)`).
 func TestTelegramTitleHasNoMarkdownEscapes(t *testing.T) {
+	t.Parallel()
 	m := Message{Items: []Item{{Severity: "high", Name: "alert(1) *important*"}}}
 	text, _ := telegramHTML(m)
 	if strings.Contains(text, `\(`) || strings.Contains(text, `\*`) {

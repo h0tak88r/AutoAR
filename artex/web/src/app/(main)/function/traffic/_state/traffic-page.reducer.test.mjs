@@ -96,46 +96,18 @@ test("task ID filters preserve exact int64 values and refuse malformed or out-of
   assert.equal(cleared.filters.applied.taskId, "");
 });
 
-test("changing a task filter resets page, rows and checked flows and ignores a stale response", () => {
-  const snapshot = { enabled: true, exchanges: [{ id: "old", task_id: "21" }] };
+test("changing a task filter resets the page and the checked flows", () => {
   const previous = reduce([
     input("taskId", "21"),
     { type: "filtersDebounced" },
-    { type: "trafficLoaded", traffic: snapshot, taskId: "21" },
     { type: "pagination/pageChanged", page: 2 },
     { type: "flowsSelectionChanged", ids: ["old"], checked: true },
   ]);
   const typed = reduce([input("taskId", "42")], previous);
-  assert.equal(typed.list.traffic, snapshot);
+  assert.equal(typed.selection.size, 1);
   const filtered = reduce([{ type: "filtersDebounced" }], typed);
   assert.equal(filtered.pagination.page, 0);
-  assert.equal(filtered.list.traffic, null);
   assert.equal(filtered.selection.size, 0);
-  assert.equal(reduce([{ type: "trafficLoaded", traffic: snapshot, taskId: "21" }], filtered), filtered);
-  const next = { enabled: true, exchanges: [{ id: "new", task_id: "42" }] };
-  assert.equal(reduce([{ type: "trafficLoaded", traffic: next, taskId: "42" }], filtered).list.traffic, next);
-});
-
-test("task history loading distinguishes a pending request, failed request and an empty result", () => {
-  const initial = createTrafficPageState();
-  assert.equal(initial.list.traffic, null);
-  assert.equal(initial.list.loadFailed, false);
-  const filtered = reduce([input("taskId", "42"), { type: "filtersDebounced" }], initial);
-  const stale = reduce([{ type: "trafficLoadFailed", taskId: "21" }], filtered);
-  assert.equal(stale, filtered);
-  const failed = reduce([{ type: "trafficLoadFailed", taskId: "42" }], filtered);
-  assert.equal(failed.list.traffic, null);
-  assert.equal(failed.list.loadFailed, true);
-  const retrying = reduce([{ type: "trafficLoadStarted", taskId: "42" }], failed);
-  assert.equal(retrying.list.loadFailed, false);
-  const empty = { enabled: false, count: 0, total: 0, exchanges: [] };
-  const loaded = reduce([{ type: "trafficLoaded", traffic: empty, taskId: "42" }], retrying);
-  assert.equal(loaded.list.traffic, empty);
-  assert.equal(loaded.list.loadFailed, false);
-  assert.equal(reduce([{ type: "trafficLoadFailed", taskId: "42" }], loaded), loaded);
-  const next = reduce([input("taskId", "43"), { type: "filtersDebounced" }], failed);
-  assert.equal(next.list.traffic, null);
-  assert.equal(next.list.loadFailed, false);
 });
 
 test("previous/next page clamp like the old functional updaters", () => {
@@ -153,42 +125,30 @@ test("previous/next page clamp like the old functional updaters", () => {
   assert.equal(trafficPageReducer(first, { type: "previousPageRequested" }), first);
 });
 
-test("detail lifecycle: loading resets the tab, stream exchanges open on Stream", () => {
+test("stream exchanges open on Stream once loaded", () => {
   const s = reduce([
-    { type: "inspectorChanged", patch: { tab: "replay" } },
-    { type: "detailLoadStarted" },
-    { type: "detailLoaded", detail: { req: "r", resp: "", stream_kind: "websocket" } },
-    { type: "detailLoadFinished" },
+    { type: "inspectorChanged", patch: { tab: "request" } },
+    { type: "detailLoaded", streamKind: "websocket" },
   ]);
   assert.equal(s.inspector.tab, "stream");
-  assert.equal(s.inspector.loading, false);
-  const plain = reduce([{ type: "detailLoadStarted" }, { type: "detailLoaded", detail: { req: "r", resp: "" } }]);
+  const plain = reduce([{ type: "detailLoaded" }]);
   assert.equal(plain.inspector.tab, "request");
-  const cleared = reduce([{ type: "inspectorChanged", patch: { tab: "response" } }, { type: "detailCleared" }], s);
-  assert.equal(cleared.inspector.tab, "request");
-  assert.equal(cleared.inspector.detail, null);
 });
 
-test("delete success clears selection, refetches from the first page; filter mode keeps picked hosts", () => {
+test("delete success returns to the first page; filter mode keeps picked hosts", () => {
   const base = reduce([
-    { type: "inspectorChanged", patch: { selected: { id: "x" } } },
     { type: "hostPickerChanged", patch: { selected: ["a"] } },
     { type: "hostPickerChanged", patch: { open: true } },
     { type: "pagination/pageChanged", page: 3 },
     { type: "deleteRequested", mode: "filter" },
-    { type: "request/started", key: "delete" },
   ]);
   const byFilter = trafficPageReducer(base, { type: "deleteSucceeded", mode: "filter" });
   assert.equal(byFilter.deleteMode, null);
-  assert.equal(byFilter.requests.delete.pending, true);
-  assert.equal(byFilter.inspector.selected, null);
   assert.equal(byFilter.pagination.page, 0);
-  assert.equal(byFilter.list.reloadTick, base.list.reloadTick + 1);
   assert.deepEqual(byFilter.hostPicker.selected, ["a"]);
   assert.equal(byFilter.hostPicker.open, true);
 
   const byHosts = trafficPageReducer(base, { type: "deleteSucceeded", mode: "selected" });
   assert.deepEqual(byHosts.hostPicker.selected, []);
   assert.equal(byHosts.hostPicker.open, false);
-  assert.equal(reduce([{ type: "request/finished", key: "delete" }], byHosts).requests.delete.pending, false);
 });

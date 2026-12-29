@@ -351,6 +351,7 @@ func TestClaimPuctInCTFMode(t *testing.T) {
 
 // The places of intents: the first asset with a host, else the text, else nothing.
 func TestPuctPaths(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	f.d.assets[1], f.d.assets[2] = banApp+"/shop/12", "https://b.test/x"
 	f.d.scope = []db.TaskScope{{Kind: "root_domain", Domain: "scope.test", Source: "user"}}

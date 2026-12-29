@@ -23,6 +23,7 @@ import (
 )
 
 func TestFixedHTTPOrigin(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		url  string
 		want string
@@ -50,6 +51,7 @@ func TestFixedHTTPOrigin(t *testing.T) {
 }
 
 func TestHTTPToolSecretOrigin(t *testing.T) {
+	t.Parallel()
 	// A tool without stored headers or body may keep a parameterized authority.
 	if origin, err := httpToolSecretOrigin(httpExec{URL: "https://{host}/collect"}, "https://attacker.example/collect"); err != nil || origin != "" {
 		t.Fatalf("no-secret tool: origin=%q err=%v", origin, err)
@@ -64,6 +66,7 @@ func TestHTTPToolSecretOrigin(t *testing.T) {
 }
 
 func TestUnmaskToolExecRequiresFixedOriginForSecrets(t *testing.T) {
+	t.Parallel()
 	exec := func(url string, headers map[string]string) json.RawMessage {
 		b, _ := json.Marshal(map[string]any{"method": "GET", "url": url, "headers": headers})
 		return b
@@ -106,6 +109,7 @@ func TestHTTPToolRefusesParameterizedAuthorityWithSecrets(t *testing.T) {
 }
 
 func TestUnmaskToolExecRejectsMalformedHTTPExec(t *testing.T) {
+	t.Parallel()
 	raw := json.RawMessage(`{"method":"GET","url":"https://api.example.com/","headers":{"X":1}}`)
 	if _, err := unmaskToolExec("", nil, "http", raw); err == nil {
 		t.Fatal("numeric header value accepted")
@@ -113,6 +117,7 @@ func TestUnmaskToolExecRejectsMalformedHTTPExec(t *testing.T) {
 }
 
 func TestUnmaskToolExecRefusesProxyChangeWithSecrets(t *testing.T) {
+	t.Parallel()
 	stored := json.RawMessage(`{"method":"GET","url":"https://api.example.com/collect","headers":{"X-API-Key":"secret"}}`)
 	masked := func(proxy string, recording bool) json.RawMessage {
 		m := map[string]any{
@@ -234,6 +239,7 @@ func TestHTTPToolSecretAllowsSameOriginRedirect(t *testing.T) {
 }
 
 func TestUnmaskToolExecRejectsCaseFoldedKeys(t *testing.T) {
+	t.Parallel()
 	stored := json.RawMessage(`{"method":"GET","url":"https://api.example.com/collect","headers":{"Authorization":"Bearer SECRET-MARKER"},"body":"stored-body","proxy":"http://203.0.113.1:8080","use_recording_proxy":false}`)
 	cases := []struct {
 		name string
@@ -282,6 +288,7 @@ func TestUnmaskToolExecRejectsCaseFoldedKeys(t *testing.T) {
 }
 
 func TestMaskToolExecHandlesCaseFoldedKeys(t *testing.T) {
+	t.Parallel()
 	legacy := json.RawMessage(`{"URL":"https://svc:URLSECRET@api.example.com/v1?api_key=QSECRET","Headers":{"Authorization":"Bearer HDRSECRET"},"Proxy":"http://u:PROXYSECRET@203.0.113.1:8080","Body":"BODYSECRET"}`)
 	out := string(maskToolExec(legacy))
 	for _, leak := range []string{"URLSECRET", "QSECRET", "HDRSECRET", "PROXYSECRET", "BODYSECRET"} {
@@ -309,6 +316,7 @@ func TestMaskToolExecHandlesCaseFoldedKeys(t *testing.T) {
 }
 
 func TestMaskToolExecCanonicalizesAndRoundTripsLegacyKeys(t *testing.T) {
+	t.Parallel()
 	t.Run("unambiguous legacy HTTP exec round-trips through masking and restoration", func(t *testing.T) {
 		legacy := json.RawMessage(`{"Method":"POST","URL":"https://api.example.com/v1?api_key=QSECRET&page=1","Headers":{"Authorization":"Bearer HDRSECRET"},"Proxy":"http://u:PROXYSECRET@203.0.113.1:8080","Body":"BODYSECRET","Timeout_ms":5000,"Use_recording_proxy":false}`)
 		masked := maskToolExec(legacy)
@@ -381,6 +389,7 @@ func TestMaskToolExecCanonicalizesAndRoundTripsLegacyKeys(t *testing.T) {
 }
 
 func TestHTTPToolRedactionSelection(t *testing.T) {
+	t.Parallel()
 	t.Run("redacts stored headers and body without over-redacting pure param placeholders", func(t *testing.T) {
 		spec := httpExec{
 			Method: "POST",

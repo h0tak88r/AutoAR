@@ -91,6 +91,7 @@ func sourceMapDetail(t *testing.T, status int, path, contentType, encoding, body
 // Bundlers write the directive on the last line, so the first 128 KiB of a
 // large script never hold it.
 func TestSourceMapDirectiveAtTheEndOfALongScript(t *testing.T) {
+	t.Parallel()
 	const end = mapDirective + "app.3f9c.js.map\n"
 	const size = 300 << 10
 	early := mapDirective + "vendor.js.map\n"
@@ -114,12 +115,13 @@ func TestSourceMapDirectiveAtTheEndOfALongScript(t *testing.T) {
 		{"the last directive counts", "", early + script(size, false, mapDirective+"chunk.js.map\n"+end), "app.3f9c.js.map"},
 		{"the start is used when the end has none", "", early + script(size, false, ""), "vendor.js.map"},
 		{"no directive", "", script(size, false, ""), ""},
-		{"unknown encoding", "zstd", script(size, false, end), ""},
+		{"unknown encoding", "compress", script(size, false, end), ""},
 		{"decompression bomb", "gzip", script(signalJSDecodeMax+size, false, end), ""},
 		{"longest script that is decoded", "gzip", script(signalJSDecodeMax, false, end), "app.3f9c.js.map"},
 		{"identity named", "identity", script(size, false, end), "app.3f9c.js.map"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if got := sourceMapDetail(t, 200, "/app.js", "application/javascript", tc.encoding, tc.body); got != tc.want {
 				t.Fatalf("source map = %q, want %q", got, tc.want)
 			}
@@ -140,6 +142,7 @@ func TestSourceMapDirectiveAtTheEndOfALongScript(t *testing.T) {
 // Every other response costs no read at all: a Traffic without a store would
 // panic on one.
 func TestScriptTailIsReadForLongScriptsOnly(t *testing.T) {
+	t.Parallel()
 	full := strings.Repeat(";", signalMaxBodyParse)
 	for _, tc := range []struct {
 		name, mime, path, prefix string
@@ -160,6 +163,7 @@ func TestScriptTailIsReadForLongScriptsOnly(t *testing.T) {
 // Decoding must leave a scan time for its other exchanges, so a host with many
 // large bundles has the end of its newest ones read only.
 func TestScanDecodesTheNewestScriptsOnly(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const size, fits = 6 << 20, 2
 	for i := range fits + 1 {
@@ -182,6 +186,7 @@ func TestScanDecodesTheNewestScriptsOnly(t *testing.T) {
 }
 
 func TestScriptTailDecodesWithinItsBudget(t *testing.T) {
+	t.Parallel()
 	const size = 300 << 10
 	body := script(size, false, mapDirective+"app.js.map\n")
 	raw := []byte(gzipBytes(t, body))

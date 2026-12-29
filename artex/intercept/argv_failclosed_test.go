@@ -12,6 +12,7 @@ import (
 // Every form below runs nmap, or may run it: a deny or ask argv rule on nmap
 // must not answer "no match".
 func TestArgvDenyAskRulesFailClosed(t *testing.T) {
+	t.Parallel()
 	matched := []string{
 		`$'nmap' -sV x.htb`,
 		`$'\x6emap' -sV x.htb`,
@@ -172,6 +173,7 @@ func TestArgvDenyAskRulesFailClosed(t *testing.T) {
 // Unknown options on a known wrapper are walked once per position, so the
 // walk stays linear; nested wrappers stay within the step bound.
 func TestArgvWrapperWalkIsBounded(t *testing.T) {
+	t.Parallel()
 	cmds := []string{
 		"nohup" + strings.Repeat(" -x", 48) + " nmap x.htb",
 		strings.Repeat("nohup -x ", 40) + "nmap x.htb",
@@ -197,6 +199,7 @@ func TestArgvWrapperWalkIsBounded(t *testing.T) {
 // A possible match asks at its rule's place in the order: a later deny still
 // decides, a later allow does not.
 func TestArgvPossibleMatchOrder(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		{ID: 1, Name: "deny nmap", Enabled: true, Priority: 100, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["nmap"]`, Action: "deny"},
@@ -225,6 +228,7 @@ func TestArgvPossibleMatchOrder(t *testing.T) {
 // line writes elsewhere than in command position: a deny or ask argv rule on
 // rm must not answer "no match".
 func TestArgvTrapAliasXargsRcfile(t *testing.T) {
+	t.Parallel()
 	matched := []string{
 		`trap 'rm -rf /tmp/x' EXIT`,
 		`trap -- 'rm -rf /tmp/x' EXIT INT`,
@@ -313,6 +317,7 @@ func TestArgvTrapAliasXargsRcfile(t *testing.T) {
 // longer than one word must still fail closed when that word becomes the
 // command at run time.
 func TestArgvXargsReplaceFailClosed(t *testing.T) {
+	t.Parallel()
 	for _, wrapper := range []string{"env", "sudo", "timeout 10", "command", "exec", "nice", "busybox"} {
 		for _, cmd := range []string{
 			`echo rm | xargs -I{} ` + wrapper + ` {} -rf /tmp/x`,
@@ -345,6 +350,7 @@ func TestArgvXargsReplaceFailClosed(t *testing.T) {
 // rule's own action; an xargs replace string in the program word asks, and the
 // ask of a deny rule times out to deny.
 func TestArgvTrapAndXargsReplaceThroughMatch(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		{ID: 1, Name: "deny rm", Enabled: true, Priority: 100, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["rm"]`, Action: "deny"},
@@ -360,6 +366,7 @@ func TestArgvTrapAndXargsReplaceThroughMatch(t *testing.T) {
 }
 
 func TestArgvAndDecodedParseErrorFailClosed(t *testing.T) {
+	t.Parallel()
 	// Complete statements before a trailing syntax error still execute in Bash
 	// and must match argv deny/ask rules directly; an unparseable fragment with
 	// no exact match must route to ask (timing out to deny for deny rules).
@@ -396,6 +403,7 @@ func TestArgvAndDecodedParseErrorFailClosed(t *testing.T) {
 }
 
 func TestArgvSplitBracePairFailClosed(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"deny", "ask"} {
 		for _, cmd := range []string{`{nmap,''} -V`, `n{m,""}ap -V`, `/usr/bin/{nmap,''} -V`} {
 			dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(cmd))
@@ -412,6 +420,7 @@ func TestArgvSplitBracePairFailClosed(t *testing.T) {
 }
 
 func TestShellSendHexAndCommandToolsMatchArgvAndDecodedRules(t *testing.T) {
+	t.Parallel()
 	hexOf := func(s string) []byte {
 		toks := make([]string, len(s))
 		for i := 0; i < len(s); i++ {

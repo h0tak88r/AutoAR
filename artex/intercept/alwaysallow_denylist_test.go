@@ -9,6 +9,7 @@ import (
 )
 
 func TestArgvAllowDenylist(t *testing.T) {
+	t.Parallel()
 	for _, prog := range []string{
 		"python", "python3", "python3.11", "/usr/bin/python3.11", "php8.2", "ruby3.2", "perl5", "pip3",
 		"env", "/usr/bin/env", "bash", "/bin/sh", "find", "rm", "mkfs", "mkfs.ext4", "/sbin/mkfs.xfs",
@@ -34,6 +35,7 @@ func TestArgvAllowDenylist(t *testing.T) {
 }
 
 func TestAlwaysAllowPrefix(t *testing.T) {
+	t.Parallel()
 	bash := func(cmd string) []byte {
 		b, _ := json.Marshal(map[string]string{"command": cmd})
 		return b
@@ -101,6 +103,7 @@ func TestAlwaysAllowPrefix(t *testing.T) {
 // The arity table is keyed by program name, so a path-qualified binary derives
 // the same prefix length as the bare name.
 func TestArgvPrefixLenUsesBasename(t *testing.T) {
+	t.Parallel()
 	if got := argvPrefixLen([]string{"/usr/bin/gh", "pr", "list"}); got != 3 {
 		t.Errorf("path-qualified gh prefix length = %d, want 3", got)
 	}
@@ -116,6 +119,7 @@ func TestArgvPrefixLenUsesBasename(t *testing.T) {
 // before the denylist, or written straight into the database), and only them:
 // an argv deny or ask rule for the same program still matches.
 func TestArgvDenylistAtMatching(t *testing.T) {
+	t.Parallel()
 	ask := db.InterceptRule{ID: 99, Name: "ask every Bash call", Enabled: true, Priority: -2000, MatchTarget: "tool_name",
 		MatchType: "string", Pattern: "Bash", Action: "ask"}
 	argv := func(id int64, pattern, action string) db.InterceptRule {

@@ -21,6 +21,7 @@ func webuiTestFS() fstest.MapFS {
 const testAssetPath = "_next/static/chunks/app.js"
 
 func TestServeWebAssetGzipAndValidators(t *testing.T) {
+	t.Parallel()
 	fsys := webuiTestFS()
 
 	req := httptest.NewRequest(http.MethodGet, "/"+testAssetPath, nil)
@@ -76,6 +77,7 @@ func TestServeWebAssetGzipAndValidators(t *testing.T) {
 }
 
 func TestServeWebAssetConditional(t *testing.T) {
+	t.Parallel()
 	fsys := webuiTestFS()
 
 	rec := httptest.NewRecorder()
@@ -98,6 +100,7 @@ func TestServeWebAssetConditional(t *testing.T) {
 }
 
 func TestServeWebAssetHonoursEncodingAndCachePolicy(t *testing.T) {
+	t.Parallel()
 	fsys := webuiTestFS()
 
 	// A client that does not accept gzip gets the raw bytes.
@@ -169,6 +172,7 @@ func bothRepresentations(t *testing.T, fsys fstest.MapFS) (rawETag, gzETag strin
 // bodies never share a strong validator: a request validated against one must
 // not be answered from the other.
 func TestServeWebAssetPerRepresentationETag(t *testing.T) {
+	t.Parallel()
 	fsys := webuiTestFS()
 	rawETag, gzETag, rawBody, gzBody := bothRepresentations(t, fsys)
 
@@ -225,6 +229,7 @@ func TestServeWebAssetPerRepresentationETag(t *testing.T) {
 // property: a client holding the gzip validator must not revalidate the raw
 // representation against it.
 func TestServeWebAssetConditionalIsPerRepresentation(t *testing.T) {
+	t.Parallel()
 	fsys := webuiTestFS()
 	rawETag, gzETag, _, _ := bothRepresentations(t, fsys)
 
@@ -256,12 +261,14 @@ func TestServeWebAssetConditionalIsPerRepresentation(t *testing.T) {
 }
 
 func TestServeWebAssetMissing(t *testing.T) {
+	t.Parallel()
 	if serveWebAsset(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/nope.js", nil), webuiTestFS(), "nope.js", false) {
 		t.Error("missing asset reported as served")
 	}
 }
 
 func TestGzipAcceptedPrecedenceAndQParams(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		header string
 		want   bool

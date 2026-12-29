@@ -412,6 +412,7 @@ func TestPasswordChangeRevokesSessions(t *testing.T) {
 // not give that login a token valid after the change: the version is read
 // before the hash.
 func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
+	t.Parallel()
 	hash, err := bcrypt.GenerateFromPassword([]byte("correct-horse-1"), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
@@ -481,6 +482,7 @@ func TestLogoutRevokesAfterClientLeaves(t *testing.T) {
 // A failed session lookup never accepts the token: requireAuth answers 503
 // and sessionOK is false.
 func TestSessionStoreErrorFailsClosed(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store, loginLimit: newLoginLimiter(time.Now)}
 	artex := artexUser(t, s)
@@ -513,6 +515,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 // Session rows are read at most once per sessionRecheck and touched at most
 // once per sessionTouchInterval, however many requests use the token.
 func TestSessionReadsAndTouchesLimited(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -558,6 +561,7 @@ func TestSessionReadsAndTouchesLimited(t *testing.T) {
 // A revocation written by another process (rotate-secrets, reset-password.sh)
 // is seen once sessionRecheck has passed.
 func TestSessionRevokedElsewhereSeenAfterRecheck(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -592,6 +596,7 @@ func expireCacheEntries(s *Server) {
 // check touches the row, so the second one has no touch due: without the
 // guard nothing else would see the revocation.
 func TestLogoutDuringCheckNotCached(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -629,6 +634,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 // A revocation written by another process between the row read and the
 // touch rejects the check and is not cached: the touch finds the row revoked.
 func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -657,6 +663,7 @@ func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
 // When the cache is full it keeps the entries still in use (trusted or
 // recently touched) and drops the stale ones.
 func TestSessionCacheKeepsInUseEntries(t *testing.T) {
+	t.Parallel()
 	var c sessionCache
 	now := time.Now()
 	stale := now.Add(-2 * sessionTouchInterval)
@@ -682,6 +689,7 @@ func TestSessionCacheKeepsInUseEntries(t *testing.T) {
 // sessionUserAgent cuts to userAgentMaxBytes on a character boundary and
 // drops control, format and line/paragraph separator characters.
 func TestSessionUserAgent(t *testing.T) {
+	t.Parallel()
 	ua := func(v string) string {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set("User-Agent", v)
@@ -796,6 +804,7 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 // change-password answers 503, not 401, when the session store fails: the
 // console treats a 401 as a lost session.
 func TestChangePasswordStoreErrorIs503(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store, pwdLimit: newLoginLimiter(time.Now)}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -970,6 +979,7 @@ func TestPasswordSaveErrorNotLeaked(t *testing.T) {
 // Handlers behind requireAuth get the principal: approver uses it instead of
 // checking the session a second time.
 func TestRequireAuthPassesPrincipal(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -1068,6 +1078,7 @@ func tokenOf(t *testing.T, w *httptest.ResponseRecorder) string {
 // have all get the same 401. A disabled user gets 403, only with the right
 // password.
 func TestLoginChecksUsersRow(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	alice := store.addUser(t, "Alice", "alice-pass-1")
 	store.addUser(t, "sso-only", "")
@@ -1165,6 +1176,7 @@ func TestLoginFailureRunsBcrypt(t *testing.T) {
 
 // A token is accepted only for the user its session row belongs to.
 func TestSessionRowUserMustMatchSubject(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	alice := store.addUser(t, "Alice", "")
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}

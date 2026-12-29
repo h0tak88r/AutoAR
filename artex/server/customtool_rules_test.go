@@ -60,6 +60,7 @@ WHERE tool_name='test' AND tool_input->>'command' = $1`, "echo "+marker).Scan(&s
 }
 
 func TestTestToolRenderedHTTPInspectsMethodHeadersBodyAndMasksAudit(t *testing.T) {
+	t.Parallel()
 	ic := intercept.New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		{

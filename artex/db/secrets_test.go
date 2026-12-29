@@ -16,6 +16,7 @@ import (
 var testSecretKey = []byte("0123456789abcdef0123456789abcdef")
 
 func TestSecretBoxCrypto(t *testing.T) {
+	t.Parallel()
 	b, _ := newSecretBox(testSecretKey)
 	c1, err := b.encrypt("t.c", "hunter2")
 	if err != nil {

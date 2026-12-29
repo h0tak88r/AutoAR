@@ -769,6 +769,7 @@ func (c *lateMCPClient) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 func (c *lateMCPClient) Close() error { c.closed++; return nil }
 
 func TestLazyMCPClosesAClientThatComesTooLate(t *testing.T) {
+	t.Parallel()
 	clients := &mcpClients{}
 	early, late := &lateMCPClient{}, &lateMCPClient{endRun: clients.closeAll}
 	if !clients.add(early) {
@@ -796,6 +797,7 @@ func TestLazyMCPClosesAClientThatComesTooLate(t *testing.T) {
 // The connection has a time limit: the operator's when it is longer than 120
 // seconds, which is the default of the row.
 func TestLazyMCPConnectTimeLimit(t *testing.T) {
+	t.Parallel()
 	for configured, want := range map[int]time.Duration{0: 120 * time.Second, 10: 120 * time.Second, 600: 600 * time.Second} {
 		var left time.Duration
 		dials := 0

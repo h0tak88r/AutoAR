@@ -323,6 +323,7 @@ func TestPrepareNormaTaskDir(t *testing.T) {
 // The executor can write in a directory it owns, in one its group can write in and
 // in one others can write in. No other directory counts. Runs without root.
 func TestNormaTaskDirExecWrite(t *testing.T) {
+	t.Parallel()
 	const execUID, execGID = 10001, 10002
 	for _, tc := range []struct {
 		name     string
@@ -441,6 +442,7 @@ func wantNormaRefusal(t *testing.T, err error, dir string, priv ExecPrivilege) {
 // checkNormaTaskDir decides from the stat facts and the executor ids alone, so every
 // rule is tested here without root and without a file system.
 func TestCheckNormaTaskDir(t *testing.T) {
+	t.Parallel()
 	const execUID, execGID = 10001, 10002
 	const path = "/tmp/norma" // named in the errors only: nothing is read from it
 	const dir, sticky = fs.ModeDir, fs.ModeSticky

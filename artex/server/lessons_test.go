@@ -22,6 +22,54 @@ func TestRSILessonsMode(t *testing.T) {
 	}
 }
 
+func TestSummarizeLessonSelectionAndBoolQueryParam(t *testing.T) {
+	lessons := []db.Lesson{
+		{ID: 1, Kind: "positive", CueScore: 100},
+		{ID: 2, Kind: "negative", CueScore: 90},
+		{ID: 3, Kind: "caution", CueScore: 0},
+	}
+
+	kinds, matched := summarizeLessonSelection(lessons, nil)
+	if kinds != "positive=1 negative=1 caution=1" || matched != 2 {
+		t.Fatalf("all lessons: kinds=%q matched=%d", kinds, matched)
+	}
+
+	kinds, matched = summarizeLessonSelection(lessons, []int64{1, 3})
+	if kinds != "positive=1 negative=0 caution=1" || matched != 1 {
+		t.Fatalf("rendered subset: kinds=%q matched=%d", kinds, matched)
+	}
+
+	kinds, matched = summarizeLessonSelection(lessons, []int64{})
+	if kinds != "positive=0 negative=0 caution=0" || matched != 0 {
+		t.Fatalf("empty rendered set: kinds=%q matched=%d", kinds, matched)
+	}
+
+	boolCases := []struct {
+		raw     string
+		wantVal bool
+		wantSet bool
+		wantOK  bool
+	}{
+		{"", false, false, true},
+		{"true", true, true, true},
+		{"1", true, true, true},
+		{"YES", true, true, true},
+		{"on", true, true, true},
+		{"false", false, true, true},
+		{"0", false, true, true},
+		{"no", false, true, true},
+		{"off", false, true, true},
+		{"banana", false, true, false},
+	}
+	for _, tc := range boolCases {
+		val, set, ok := parseOptionalBoolQueryParam(tc.raw)
+		if val != tc.wantVal || set != tc.wantSet || ok != tc.wantOK {
+			t.Fatalf("parseOptionalBoolQueryParam(%q) = (%v,%v,%v), want (%v,%v,%v)",
+				tc.raw, val, set, ok, tc.wantVal, tc.wantSet, tc.wantOK)
+		}
+	}
+}
+
 func TestTaskLessonsExtractionAndIdempotency(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
@@ -177,5 +225,78 @@ VALUES ($1,'xss','Reflected XSS','reflected in search','high','confirmed')`, tas
 	}
 	if out.Count != 1 || !strings.Contains(out.Block, "[positive,") {
 		t.Fatalf("terminal status did not extract: count=%d block=%q", out.Count, out.Block)
+	}
+}
+
+func TestExtractTaskLessonsIncludeRetestsAndCueMatched(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	if _, err := m.pg.Exec(`DELETE FROM rsi_lessons`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.pg.Exec(`DELETE FROM rsi_lessons`) }()
+
+	task, err := m.CreateTask("SQL Injection checkout audit", "Test SQL Injection on checkout", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+	defer func() {
+		_, _ = m.pg.DeleteFindingsByTask(taskID)
+		_ = m.pg.DeleteTask(taskID)
+	}()
+
+	if _, err := m.pg.Exec(`
+INSERT INTO findings(task_id,vulnclass,name,summary,severity,status)
+VALUES ($1,'sqli','Checkout SQLi','union in checkout sort','high','pending')`, taskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`
+INSERT INTO finding_retests(finding_id,status,verdict,snapshot)
+SELECT id,'completed','reproduced','{}'::jsonb FROM findings WHERE task_id=$1`, taskID); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	defer stopTestServer(t, s, cancel)
+	token, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path string) (int, map[string]any) {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+
+	if code, _ := call(http.MethodPost, "/api/tasks/"+task.ID+"/lessons/extract?include_retests=bogus"); code != http.StatusBadRequest {
+		t.Fatalf("invalid include_retests status=%d, want 400", code)
+	}
+	// Default (ARTEX_RSI_AUTO_EXTRACT unset): unverified pending finding with retest extracts 0.
+	t.Setenv("ARTEX_RSI_AUTO_EXTRACT", "")
+	code, out := call(http.MethodPost, "/api/tasks/"+task.ID+"/lessons/extract")
+	if code != http.StatusOK || int(out["extracted"].(float64)) != 0 {
+		t.Fatalf("default extract: status=%d body=%v, want 200 extracted=0", code, out)
+	}
+	// Explicit include_retests=true extracts the completed retest lesson.
+	code, out = call(http.MethodPost, "/api/tasks/"+task.ID+"/lessons/extract?include_retests=true")
+	if code != http.StatusOK || int(out["extracted"].(float64)) != 1 {
+		t.Fatalf("include_retests=true extract: status=%d body=%v, want 200 extracted=1", code, out)
+	}
+
+	code, preview := call(http.MethodGet, "/api/tasks/"+task.ID+"/lessons")
+	if code != http.StatusOK {
+		t.Fatalf("lessons status=%d body=%v", code, preview)
+	}
+	if int(preview["count"].(float64)) != 1 || int(preview["cue_matched"].(float64)) != 1 {
+		t.Fatalf("expected 1 cue-matched lesson, got %v", preview)
 	}
 }

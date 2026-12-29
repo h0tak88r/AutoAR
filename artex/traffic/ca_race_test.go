@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -168,36 +169,55 @@ func TestOpenCalibratedCARace(t *testing.T) {
 	if testing.Short() {
 		t.Skip("calibrated race test")
 	}
+	// Exercise real RSA-2048 key generation so the calibrated 150-400 ms racer
+	// still lands inside loadCA's key-generation window rather than racing
+	// against TestMain's cached CA. Runs as a non-parallel top-level test so
+	// swapping generateCAFile never races with parallel tests.
+	prevGen := generateCAFile
+	generateCAFile = newCAFile
+	t.Cleanup(func() { generateCAFile = prevGen })
+
 	const reps = 4
 	delays := []time.Duration{150, 200, 250, 300, 350, 400}
-	total, landed, leaked := 0, 0, 0
+	var total, landed, leaked atomic.Int64
+	t.Cleanup(func() {
+		t.Logf("TOTAL: %d runs, %d planted before Open returned, %d changed outside",
+			total.Load(), landed.Load(), leaked.Load())
+	})
 	for _, a := range caRaceAttacks {
-		aLanded, aLeaked, aRefused := 0, 0, 0
-		for _, ms := range delays {
-			delay := ms * time.Millisecond
-			for i := 0; i < reps; i++ {
-				r := runCARace(t, a, delay)
-				total++
-				if r.plantedAt > 0 && r.plantErr == nil && r.plantedAt < r.openTook {
-					aLanded++
-				}
-				if r.openErr != nil {
-					aRefused++
-				}
-				line := fmt.Sprintf("%s, delay %v: planted at %v (err %v), Open returned at %v (err %v)",
-					a.name, delay, r.plantedAt.Round(time.Millisecond), r.plantErr, r.openTook.Round(time.Millisecond), r.openErr)
-				if r.diff != "" {
-					aLeaked++
-					t.Errorf("%s: OUTSIDE CHANGED: %s", line, r.diff)
-				} else {
-					t.Logf("%s: outside unchanged", line)
-				}
+		t.Run(a.name, func(t *testing.T) {
+			t.Parallel()
+			var aLanded, aLeaked, aRefused atomic.Int64
+			t.Cleanup(func() {
+				landed.Add(aLanded.Load())
+				leaked.Add(aLeaked.Load())
+				t.Logf("SUMMARY %s: %d runs, %d planted before Open returned, %d Open refused, %d changed outside",
+					a.name, len(delays)*reps, aLanded.Load(), aRefused.Load(), aLeaked.Load())
+			})
+			for _, ms := range delays {
+				delay := ms * time.Millisecond
+				t.Run(delay.String(), func(t *testing.T) {
+					t.Parallel()
+					for i := 0; i < reps; i++ {
+						r := runCARace(t, a, delay)
+						total.Add(1)
+						if r.plantedAt > 0 && r.plantErr == nil && r.plantedAt < r.openTook {
+							aLanded.Add(1)
+						}
+						if r.openErr != nil {
+							aRefused.Add(1)
+						}
+						line := fmt.Sprintf("%s, delay %v: planted at %v (err %v), Open returned at %v (err %v)",
+							a.name, delay, r.plantedAt.Round(time.Millisecond), r.plantErr, r.openTook.Round(time.Millisecond), r.openErr)
+						if r.diff != "" {
+							aLeaked.Add(1)
+							t.Errorf("%s: OUTSIDE CHANGED: %s", line, r.diff)
+						} else {
+							t.Logf("%s: outside unchanged", line)
+						}
+					}
+				})
 			}
-		}
-		landed += aLanded
-		leaked += aLeaked
-		t.Logf("SUMMARY %s: %d runs, %d planted before Open returned, %d Open refused, %d changed outside",
-			a.name, len(delays)*reps, aLanded, aRefused, aLeaked)
+		})
 	}
-	t.Logf("TOTAL: %d runs, %d planted before Open returned, %d changed outside", total, landed, leaked)
 }

@@ -3270,5 +3270,6 @@
   "While it does not answer, the automatic model works in its place.": "Khi nó không trả lời, mô hình tự động làm thay.",
   "{name} (no key yet)": "{name} (chưa có khóa)",
   "Save model": "Lưu mô hình",
-  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "Đọc ghi chú của tác vụ trong nền và bổ sung dữ kiện cùng câu hỏi còn mở. Bật trong tác vụ."
+  "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.": "Đọc ghi chú của tác vụ trong nền và bổ sung dữ kiện cùng câu hỏi còn mở. Bật trong tác vụ.",
+  "Enter it as KEY=VALUE": "Hãy nhập theo dạng KEY=VALUE"
 }

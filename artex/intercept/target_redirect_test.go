@@ -70,6 +70,7 @@ func gatedFetch(ctx context.Context, rawURL string) (*http.Response, error) {
 // every hop is followed, up to 10, with the same error after that. Nothing is
 // parsed, resolved, read or logged, not even a hop whose target cannot be read.
 func TestRedirectGateOffKeepsDefaultPolicy(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	chain := make([]string, maxRedirects)
@@ -124,6 +125,7 @@ func TestRedirectGateOffKeepsDefaultPolicy(t *testing.T) {
 // request keeps the context of the call, so the policy finds the scope. The
 // first use of the pin is logged with the origin of the redirect.
 func TestRedirectToPinnedHostFollowed(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	final, finalHits, finalKey := hopServer(t, "")
 	start, startHits, startKey := hopServer(t, final.URL+"/final")
@@ -152,6 +154,7 @@ func TestRedirectToPinnedHostFollowed(t *testing.T) {
 
 // A (host, 0) pin covers every port: http -> https on that host is followed.
 func TestRedirectToPortZeroPinnedHostFollowed(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.pins = []*db.TargetPin{{ID: 1, Host: "app.example.com", Port: 0, Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{"203.0.113.7"}}}
@@ -164,6 +167,7 @@ func TestRedirectToPortZeroPinnedHostFollowed(t *testing.T) {
 // hop's host or its URL, and even when the hop stays on a pinned host. No
 // request is opened.
 func TestRedirectToBlockedNameNotResolved(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.res.set("evil.example", "198.51.100.9")
@@ -198,6 +202,7 @@ func TestRedirectToBlockedNameNotResolved(t *testing.T) {
 // A hop whose target cannot be read is blocked with TARGET_GATE_UNAVAILABLE, as
 // a rendered URL is, and opens no request.
 func TestRedirectUnreadableHopBlocked(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	for _, to := range []*url.URL{
 		{Scheme: "http", Path: "/no-host"},

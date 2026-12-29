@@ -8,6 +8,7 @@ import (
 // A request that mutates must not be classified as read-only just because the
 // method arrived in a header or in a raw request line instead of a client flag.
 func TestClassifyHTTPActionSeesMethodOverrideAndRawRequestLines(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		command string

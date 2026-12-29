@@ -8,6 +8,7 @@ import (
 )
 
 func TestUniqueRootUploadPathSuffixesCollisions(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("a"), 0o644); err != nil {
 		t.Fatal(err)
@@ -30,6 +31,7 @@ func TestUniqueRootUploadPathSuffixesCollisions(t *testing.T) {
 }
 
 func TestUniqueRootUploadPathSkipsDanglingSymlink(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.Symlink(filepath.Join(dir, "nonexistent"), filepath.Join(dir, "note.txt")); err != nil {
 		t.Skipf("symlink: %v", err)
@@ -49,6 +51,7 @@ func TestUniqueRootUploadPathSkipsDanglingSymlink(t *testing.T) {
 }
 
 func TestUniqueRootUploadPathStopsOnUnstorableName(t *testing.T) {
+	t.Parallel()
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

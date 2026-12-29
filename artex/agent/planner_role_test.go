@@ -62,6 +62,7 @@ func refusedForRole(t *testing.T, h interface {
 }
 
 func TestPlannerRoleColdStartAllowsThreeProbes(t *testing.T) {
+	t.Parallel()
 	inner := &roleInnerHooks{}
 	h := newPlannerRoleHooks(inner, workersRan(false))
 	for n, tool := range []string{"Bash", "WebFetch", "Bash"} {
@@ -83,6 +84,7 @@ func TestPlannerRoleColdStartAllowsThreeProbes(t *testing.T) {
 }
 
 func TestPlannerRoleParallelProbesShareTheLimit(t *testing.T) {
+	t.Parallel()
 	inner := &roleInnerHooks{}
 	h := newPlannerRoleHooks(inner, workersRan(false))
 	var wg sync.WaitGroup
@@ -105,6 +107,7 @@ func TestPlannerRoleParallelProbesShareTheLimit(t *testing.T) {
 }
 
 func TestPlannerRoleLocksProbesOnceWorkersRan(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"Bash", "py_exec", "WebFetch", "shell_open", "shell_send"} {
 		inner := &roleInnerHooks{}
 		if !refusedForRole(t, newPlannerRoleHooks(inner, workersRan(true)), tool, `{}`) || len(inner.calls) != 0 {
@@ -130,6 +133,7 @@ func TestPlannerRoleLocksProbesOnceWorkersRan(t *testing.T) {
 }
 
 func TestPlannerRoleStoreErrorKeepsTheLimit(t *testing.T) {
+	t.Parallel()
 	h := newPlannerRoleHooks(nil, func(context.Context) (bool, error) { return true, errors.New("store down") })
 	for n := range 3 {
 		if refusedForRole(t, h, "Bash", `{}`) {
@@ -142,6 +146,7 @@ func TestPlannerRoleStoreErrorKeepsTheLimit(t *testing.T) {
 }
 
 func TestPlannerRoleFiles(t *testing.T) {
+	t.Parallel()
 	for _, ran := range []bool{false, true} {
 		h := newPlannerRoleHooks(nil, workersRan(ran))
 		for _, tool := range []string{"Write", "Edit", "MultiEdit"} {
@@ -167,6 +172,7 @@ func TestPlannerRoleFiles(t *testing.T) {
 
 // Every tool the planner plans with passes, however often, whatever ran.
 func TestPlannerRoleNeverRefusesPlanning(t *testing.T) {
+	t.Parallel()
 	names := []string{"TodoWrite", "Sleep", "web_search", "shell_read", "shell_close", "shell_list", "dnslog",
 		"traffic_search", "get_finding_traffic", "mcp__x__y"}
 	for _, tl := range NewToolSet(nil, "planner").PlannerTools() {
@@ -191,6 +197,7 @@ func TestPlannerRoleNeverRefusesPlanning(t *testing.T) {
 }
 
 func TestPlannerRoleComposesWithOtherHooks(t *testing.T) {
+	t.Parallel()
 	inner := &roleInnerHooks{block: []string{"Bash"}, update: []byte(`{"updated":true}`), stop: true}
 	role := newPlannerRoleHooks(inner, workersRan(false))
 	if block, msg, _ := role.PreToolUse(t.Context(), "Bash", nil); !block || msg != "refused by the inner hooks" {

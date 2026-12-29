@@ -19,6 +19,7 @@ import (
 )
 
 func TestRenderTemplateCommand(t *testing.T) {
+	t.Parallel()
 	// command: string params shell-quoted; array → JSON (also quoted).
 	got := renderTemplate("nmap -p {ports} {target}", map[string]any{
 		"target": "10.0.0.1; rm -rf /", // injection attempt → must be single-quoted
@@ -36,6 +37,7 @@ func TestRenderTemplateCommand(t *testing.T) {
 }
 
 func TestRenderTemplateHTTP(t *testing.T) {
+	t.Parallel()
 	// http: identity (no shell quoting) — raw substitution into url/body.
 	// abc is a real param; braces inside the flag value must stay literal.
 	got := renderTemplate("https://x/submit?flag={flag}", map[string]any{
@@ -48,6 +50,7 @@ func TestRenderTemplateHTTP(t *testing.T) {
 }
 
 func TestRenderTemplateDoesNotRescanValues(t *testing.T) {
+	t.Parallel()
 	got := renderTemplate("cmd {a} {missing}", map[string]any{
 		"a": "{b}",
 		"b": "; id",
@@ -58,6 +61,7 @@ func TestRenderTemplateDoesNotRescanValues(t *testing.T) {
 }
 
 func TestScalarStr(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		v    any
 		want string
@@ -83,6 +87,7 @@ func TestScalarStr(t *testing.T) {
 }
 
 func TestEnsureSchema(t *testing.T) {
+	t.Parallel()
 	// empty → thin {args:string}
 	m := ensureSchema(nil)
 	props, _ := m["properties"].(map[string]any)
@@ -99,6 +104,7 @@ func TestEnsureSchema(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
+	t.Parallel()
 	if got := shellQuote("a'b"); got != `'a'\''b'` {
 		t.Fatalf("shellQuote(a'b) = %q", got)
 	}
@@ -108,6 +114,7 @@ func TestShellQuote(t *testing.T) {
 // stdin JSON and the mirrored env var, then print — verifying the whole script
 // param-passing path. Skips if no python3.
 func TestExecPython(t *testing.T) {
+	t.Parallel()
 	interp, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 unavailable")
@@ -148,6 +155,7 @@ func findWorkingPython() string {
 // so a planted json.py in the workspace or .tools directory cannot shadow stdlib
 // imports when running a custom script tool.
 func TestExecPythonIgnoresPlantedWorkspaceModule(t *testing.T) {
+	t.Parallel()
 	interp := findWorkingPython()
 	if interp == "" {
 		t.Skip("python 3.11+ unavailable")
@@ -179,6 +187,7 @@ func TestExecPythonIgnoresPlantedWorkspaceModule(t *testing.T) {
 // With the privilege drop on and no script directory, execPython fails closed: it
 // must not fall back to writing the script under the run directory.
 func TestExecPythonNeedsScriptDirWhenDropping(t *testing.T) {
+	t.Parallel()
 	work := t.TempDir()
 	_, err := execPython(context.Background(), "python3", "test", "print(1)", nil, work, nil, time.Second,
 		ExecPrivilege{Enabled: true, UID: DefaultExecUID, GID: DefaultExecGID})
@@ -240,6 +249,7 @@ func TestRunHTTPTool(t *testing.T) {
 }
 
 func TestDetectPython(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 unavailable")
 	}
@@ -273,6 +283,7 @@ func TestHTTPToolTruncatesLargeBody(t *testing.T) {
 // model sent: integers above 2^53 must not be rounded and large integers must
 // not be printed in exponent notation.
 func TestCustomToolRendersNumericParamsVerbatim(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -306,6 +317,7 @@ func TestCustomToolRendersNumericParamsVerbatim(t *testing.T) {
 }
 
 func TestCustomToolRendersScalarParams(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

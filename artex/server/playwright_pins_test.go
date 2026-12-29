@@ -74,6 +74,7 @@ func versionAtLeast(got, floor [3]int) bool {
 }
 
 func TestDockerfilePlaywrightPinsBundleFixedChromium(t *testing.T) {
+	t.Parallel()
 	pins := dockerfilePlaywrightPins(t)
 	for name, floor := range playwrightMinimumPins {
 		got, ok := parseReleaseVersion(pins[name])
@@ -91,6 +92,7 @@ func TestDockerfilePlaywrightPinsBundleFixedChromium(t *testing.T) {
 // Skills that tell an agent to install a Playwright package must name the
 // version the image ships, never a floating tag.
 func TestSkillPlaywrightInstallsMatchDockerfilePins(t *testing.T) {
+	t.Parallel()
 	pins := dockerfilePlaywrightPins(t)
 	want := map[string]string{
 		"@playwright/cli":  pins["PLAYWRIGHT_CLI_VERSION"],

@@ -63,6 +63,7 @@ func (f *confinedFixture) spillDenied(t *testing.T, run RunInfo, paths ...string
 // The agents of a task and a chat read, list and search their own spill files by the
 // absolute path the persisted-output message shows.
 func TestSpillDirReadable(t *testing.T) {
+	t.Parallel()
 	base, as := spillFixture(t)
 	for _, c := range []struct {
 		dir, spill string
@@ -104,6 +105,7 @@ func TestSpillDirReadable(t *testing.T) {
 
 // What a tool really spilled can be read back from the path in its result.
 func TestSpillReadFromPersistedOutput(t *testing.T) {
+	t.Parallel()
 	base, as := spillFixture(t)
 	f := as("7/i1")
 	spilled := actool.Capture(&actool.ToolContext{OutputDir: TaskSpillDir(base, "7")}, strings.Repeat("filler\n", 6000)+"the last line")
@@ -119,6 +121,7 @@ func TestSpillReadFromPersistedOutput(t *testing.T) {
 }
 
 func TestSpillDirReadOnly(t *testing.T) {
+	t.Parallel()
 	base, as := spillFixture(t)
 	f, run := as("7/i1"), RunInfo{TaskID: 7}
 	dir := TaskSpillDir(base, "7")
@@ -146,6 +149,7 @@ func TestSpillDirReadOnly(t *testing.T) {
 
 // Nothing else opens: no other task or session, no parent, no run without an id.
 func TestSpillDirStaysConfined(t *testing.T) {
+	t.Parallel()
 	base, as := spillFixture(t)
 	f := as("7/i1")
 	spill := filepath.Join(base, "spill")

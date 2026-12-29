@@ -6,6 +6,7 @@ import "testing"
 // order PoolProfiles actually runs: active first, then priority DESC, then id ASC
 // (input arrives id-ordered, so equal priorities must keep their relative order).
 func TestSortPoolStatusMatchesChainOrder(t *testing.T) {
+	t.Parallel()
 	in := []LLMPoolMemberStatus{
 		{ProfileID: "1", Name: "low", Priority: 0},
 		{ProfileID: "2", Name: "active", Priority: 0, Active: true},
@@ -30,6 +31,7 @@ func TestSortPoolStatusMatchesChainOrder(t *testing.T) {
 // The active profile heads the chain no matter how low its own priority is —
 // that's the documented precedence, and the UI must not imply otherwise.
 func TestActiveProfileHeadsStatusList(t *testing.T) {
+	t.Parallel()
 	in := []LLMPoolMemberStatus{
 		{ProfileID: "1", Name: "loud", Priority: 999},
 		{ProfileID: "2", Name: "active", Priority: -5, Active: true},

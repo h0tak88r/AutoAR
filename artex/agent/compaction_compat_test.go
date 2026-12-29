@@ -24,6 +24,7 @@ func (p *markedCompatProvider) Complete(context.Context, llm.CompletionRequest) 
 // When the server LLM runtime already retried a between_tools rejection, the
 // compactor's standalone fallback must not retry it a second time.
 func TestCompactorSkipsBetweenToolsRetryAlreadyHandledByRuntime(t *testing.T) {
+	t.Parallel()
 	base := errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
 	prov := &markedCompatProvider{err: llmpolicy.MarkThinkingCompatibilityRetried(base)}
 	c := NewCompactor(prov, "test-model")
@@ -48,6 +49,7 @@ func TestCompactorSkipsBetweenToolsRetryAlreadyHandledByRuntime(t *testing.T) {
 // A compatibility rejection returned while the caller context is already
 // canceled must not trigger the fallback retry.
 func TestCompactorDoesNotRetryBetweenToolsAfterCancellation(t *testing.T) {
+	t.Parallel()
 	base := errors.New(`anthropic: status 400: To turn thinking off on this model, send "thinking": {"type": "between_tools"} instead of {"type": "disabled"}.`)
 	prov := &markedCompatProvider{err: base}
 	c := NewCompactor(prov, "test-model")

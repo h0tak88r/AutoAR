@@ -8,6 +8,10 @@ import (
 )
 
 func TestExecFailsClosedAndRemovesWorker(t *testing.T) {
+	t.Parallel()
+	if defaultExecDeadlineGrace != 12*time.Second {
+		t.Fatalf("defaultExecDeadlineGrace = %v, want 12s", defaultExecDeadlineGrace)
+	}
 	for _, test := range []struct {
 		name    string
 		fake    *fakeDocker
@@ -24,12 +28,18 @@ func TestExecFailsClosedAndRemovesWorker(t *testing.T) {
 		{"start_failure", &fakeDocker{execStartCode: http.StatusInternalServerError}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			b := newFakeDockerBackend(t, test.fake)
 			tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
 			tc.scopeHash = scopeFingerprint(nil, nil, nil)
 			timeoutMS := 1000
 			if test.fake.execDelay > 0 {
 				timeoutMS = 10
+			} else if test.fake.execRunning {
+				// Shorten the grace window so the still_running poll loop still
+				// exercises multiple inspect polls before hitting execCtx.Done().
+				timeoutMS = 10
+				b.execDeadlineGrace = time.Second
 			}
 			res, err := b.Exec(context.Background(), "t1", ExecRequest{Argv: []string{"true"}, TimeoutMS: timeoutMS})
 			if (err != nil) != test.wantErr {
@@ -46,6 +56,7 @@ func TestExecFailsClosedAndRemovesWorker(t *testing.T) {
 }
 
 func TestExecCancellationCleansUpWithFreshContext(t *testing.T) {
+	t.Parallel()
 	f := &fakeDocker{streamReady: make(chan struct{})}
 	b := newFakeDockerBackend(t, f)
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
@@ -74,6 +85,7 @@ func TestExecCancellationCleansUpWithFreshContext(t *testing.T) {
 }
 
 func TestExecTimeoutRemovalFailureKeepsWorker(t *testing.T) {
+	t.Parallel()
 	f := &fakeDocker{execExitCode: 124, execDelay: 20 * time.Millisecond, deleteCode: map[string]int{"worker-1": 500}}
 	b := newFakeDockerBackend(t, f)
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
@@ -87,6 +99,7 @@ func TestExecTimeoutRemovalFailureKeepsWorker(t *testing.T) {
 }
 
 func TestSuccessfulExecPreservesWorker(t *testing.T) {
+	t.Parallel()
 	f := &fakeDocker{}
 	b := newFakeDockerBackend(t, f)
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")
@@ -100,6 +113,7 @@ func TestSuccessfulExecPreservesWorker(t *testing.T) {
 }
 
 func TestDelayedExecCleanupPreservesReplacementWorker(t *testing.T) {
+	t.Parallel()
 	f := &fakeDocker{}
 	b := newFakeDockerBackend(t, f)
 	tc := seedTask(b, "t1", "replacement-worker", "proxy-1", "artex-task-t1")
@@ -115,6 +129,7 @@ func TestDelayedExecCleanupPreservesReplacementWorker(t *testing.T) {
 // hit the runner's timeout: report its exit code and keep the worker, so the
 // task's background jobs survive.
 func TestExecCommandExit124BeforeTimeoutKeepsWorker(t *testing.T) {
+	t.Parallel()
 	f := &fakeDocker{execExitCode: 124}
 	b := newFakeDockerBackend(t, f)
 	tc := seedTask(b, "t1", "worker-1", "proxy-1", "artex-task-t1")

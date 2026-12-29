@@ -17,6 +17,7 @@ import (
 // stay streaming: the first text delta has to arrive before the server closes
 // the body.
 func TestOpenAIContentCompatStreamJSONContentType(t *testing.T) {
+	t.Parallel()
 	firstSeen := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -79,6 +80,7 @@ func (f openAIContentRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, 
 // A body read error must stay on the response body side of RoundTrip, so Norma
 // does not mistake it for a connection failure and re-send the completion POST.
 func TestOpenAIContentCompatReadErrorStaysOnBody(t *testing.T) {
+	t.Parallel()
 	req, err := http.NewRequest(http.MethodPost, "http://provider.test/v1/chat/completions", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +109,7 @@ func TestOpenAIContentCompatReadErrorStaysOnBody(t *testing.T) {
 }
 
 func TestOpenAIContentJSONBodyLimit(t *testing.T) {
+	t.Parallel()
 	raw := `{"choices":[]}`
 	over := &openAIContentJSONBody{rc: io.NopCloser(strings.NewReader(raw)), limit: 8}
 	if _, err := io.ReadAll(over); err == nil || !strings.Contains(err.Error(), "exceeds 8") {

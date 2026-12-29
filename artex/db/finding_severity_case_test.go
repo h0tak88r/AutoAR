@@ -106,6 +106,7 @@ WHERE dl.channel_id=$1 AND ev.finding_id=$2`, ch.ID, f.FindingID).Scan(&deliveri
 }
 
 func TestNormalizeArchivedFindingStatsFoldsLegacyModerateBucket(t *testing.T) {
+	t.Parallel()
 	aggregate := taskArchiveAggregate{
 		Findings:     map[string]int{"moderate": 2, "high": 1},
 		FindingStats: FindingStats{Total: 3, High: 1},
@@ -117,6 +118,7 @@ func TestNormalizeArchivedFindingStatsFoldsLegacyModerateBucket(t *testing.T) {
 }
 
 func TestWhitespaceOnlySeverityFilterRemainsRestrictive(t *testing.T) {
+	t.Parallel()
 	where, args := (FindingFilter{Severity: " \t "}).where()
 	if where != " WHERE FALSE" || len(args) != 0 {
 		t.Fatalf("whitespace-only severity filter = (%q, %#v), want restrictive FALSE", where, args)

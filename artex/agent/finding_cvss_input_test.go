@@ -13,6 +13,7 @@ import (
 // report_finding decode, while absent/null/blank stay silent and a valid
 // string is canonicalized.
 func TestDecodeCVSSVectorInput(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		raw        string // "" means the field was absent
@@ -50,6 +51,7 @@ func TestDecodeCVSSVectorInput(t *testing.T) {
 }
 
 func TestCVSSErrorWithOutcome(t *testing.T) {
+	t.Parallel()
 	if got := cvssErrorWithOutcome("", false); got != "" {
 		t.Fatalf("empty error gained an outcome: %q", got)
 	}

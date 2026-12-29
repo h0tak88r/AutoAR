@@ -18,6 +18,7 @@ import (
 )
 
 func TestEngineDeleteBarrierRejectsNewTaskOperations(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	const taskID = "42"
 
@@ -55,6 +56,7 @@ func TestEngineDeleteBarrierRejectsNewTaskOperations(t *testing.T) {
 }
 
 func TestAbortDeletePreservesExistingPause(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.Pause("42", agent.AbortPausedByUser)
 	if !e.BeginDelete("42") {
@@ -67,6 +69,7 @@ func TestAbortDeletePreservesExistingPause(t *testing.T) {
 }
 
 func TestBeginTaskDeleteSerializesWithLifecycleLock(t *testing.T) {
+	t.Parallel()
 	s := &Server{engine: NewEngine(nil)}
 	s.concMu.Lock()
 	done := make(chan bool, 1)
@@ -93,6 +96,7 @@ func TestBeginTaskDeleteSerializesWithLifecycleLock(t *testing.T) {
 }
 
 func TestDeletingRunningTaskKeepsConcurrencySlotUntilCommit(t *testing.T) {
+	t.Parallel()
 	task := &Task{ID: "42", Status: "running"}
 	s := &Server{engine: NewEngine(nil)}
 	if !s.engine.BeginDelete(task.ID) {
@@ -105,6 +109,7 @@ func TestDeletingRunningTaskKeepsConcurrencySlotUntilCommit(t *testing.T) {
 }
 
 func TestTaskLifecycleRechecksDeleteBarrierAfterConcLock(t *testing.T) {
+	t.Parallel()
 	task := &Task{ID: "42", notify: make(chan struct{}, 1)}
 	m := &Manager{tasks: map[string]*Task{task.ID: task}}
 	s := &Server{m: m, engine: NewEngine(m)}
@@ -185,6 +190,7 @@ func TestAbortTaskDeleteUsesPersistedPauseAndQueueState(t *testing.T) {
 }
 
 func TestStopTaskCancelsRuntimeAndClearsLifecycleState(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	const taskID = "42"
 	e.deleteMu.RLock()
@@ -230,6 +236,7 @@ func TestStopTaskCancelsRuntimeAndClearsLifecycleState(t *testing.T) {
 }
 
 func TestCanonicalTaskID(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{"42": "42", "00042": "42", "+42": "42"} {
 		if got, ok := canonicalTaskID(raw); !ok || got != want {
 			t.Fatalf("canonicalTaskID(%q)=(%q,%v), want (%q,true)", raw, got, ok, want)
@@ -243,6 +250,7 @@ func TestCanonicalTaskID(t *testing.T) {
 }
 
 func TestCancelChatThenWaitTaskQuiescent(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	chatCtx, chatCancel := context.WithCancelCause(context.Background())
 	s := &Server{
@@ -290,6 +298,7 @@ func TestCancelChatThenWaitTaskQuiescent(t *testing.T) {
 }
 
 func TestWaitTaskQuiescentHonorsContext(t *testing.T) {
+	t.Parallel()
 	s := &Server{
 		engine:     NewEngine(nil),
 		chatBusy:   map[string]bool{"9": true},
@@ -303,6 +312,7 @@ func TestWaitTaskQuiescentHonorsContext(t *testing.T) {
 }
 
 func TestTaskChatStatusUsesAuthoritativeBusyState(t *testing.T) {
+	t.Parallel()
 	m := &Manager{tasks: map[string]*Task{"7": {ID: "7"}}}
 	s := &Server{
 		m:          m,
@@ -329,6 +339,7 @@ func TestTaskChatStatusUsesAuthoritativeBusyState(t *testing.T) {
 }
 
 func TestTaskChatUploadRejectsDeleteBarrierBeforeCreatingDirectory(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	m := &Manager{dir: dataDir, tasks: map[string]*Task{"7": {ID: "7"}}}
 	s := &Server{m: m, engine: NewEngine(m)}
@@ -391,6 +402,7 @@ func TestDeleteTaskRetriesSandboxCleanupBeforeRemovingTask(t *testing.T) {
 }
 
 func TestCommittedTaskDeleteReturnsSuccessWithCleanupWarning(t *testing.T) {
+	t.Parallel()
 	rec := httptest.NewRecorder()
 	result := DeleteTaskResult{Deleted: "7", FilesDeleted: true}
 	err := &taskDeleteCommittedError{err: errors.New("remove staged task files: permission denied")}

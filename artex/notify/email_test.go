@@ -33,6 +33,8 @@ type fakeSMTP struct {
 
 	// rcptReply is the reply to RCPT TO; default 250.
 	rcptReply string
+	// rcptReplies overrides rcptReply for single addresses.
+	rcptReplies map[string]string
 	// mailReply is the reply to MAIL FROM; default 250.
 	mailReply string
 	// advertiseAuth declares AUTH PLAIN support in EHLO when true.
@@ -162,6 +164,11 @@ func (f *fakeSMTP) serve() {
 		case strings.HasPrefix(line, "MAIL FROM"):
 			w(f.mailReply)
 		case strings.HasPrefix(line, "RCPT TO"):
+			addr := strings.TrimSuffix(strings.TrimPrefix(line, "RCPT TO:<"), ">")
+			if reply, ok := f.rcptReplies[addr]; ok {
+				w(reply)
+				continue
+			}
 			w(f.rcptReply)
 		case strings.HasPrefix(line, "DATA"):
 			w("354 End data with <CR><LF>.<CR><LF>")
@@ -210,6 +217,7 @@ func emailCfg(t *testing.T, f *fakeSMTP, extra map[string]any) map[string]any {
 }
 
 func TestEmailSendCancellation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, reply string
 		implicitTLS bool
@@ -223,6 +231,7 @@ func TestEmailSendCancellation(t *testing.T) {
 		{"after acceptance", "221 ", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -281,6 +290,7 @@ func TestEmailSendCancellation(t *testing.T) {
 }
 
 func TestEmailSendPartialDataReplyNotAccepted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, reply string
 	}{
@@ -391,6 +401,7 @@ func TestEmailSendPartialDataReplyNotAccepted(t *testing.T) {
 }
 
 func TestMultilineSMTPResponseCodes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, reply string
 		wantCode    int
@@ -419,6 +430,7 @@ func TestMultilineSMTPResponseCodes(t *testing.T) {
 }
 
 func TestEmailSendAuthInterruptAndTimeoutRetryable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, reply string
 		permanent   bool
@@ -541,6 +553,7 @@ func TestEmailSendAuthInterruptAndTimeoutRetryable(t *testing.T) {
 }
 
 func TestEmailSendDeliversFullMessage(t *testing.T) {
+	t.Parallel()
 	f := newFakeSMTP(t)
 	f.advertiseAuth = true
 	cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
@@ -575,6 +588,7 @@ func TestEmailSendDeliversFullMessage(t *testing.T) {
 // A server that offers LOGIN but not PLAIN, as Microsoft 365 does, answers AUTH
 // PLAIN with 504, so the channel has to sign in with LOGIN there.
 func TestEmailSendWithLoginAuthOnly(t *testing.T) {
+	t.Parallel()
 	f := newFakeSMTP(t)
 	f.loginOnly = true
 	cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
@@ -595,6 +609,7 @@ func TestEmailSendWithLoginAuthOnly(t *testing.T) {
 // LOGIN sends the password readable to anyone on the path, so it needs the same
 // encrypted connection and the same host name as PLAIN.
 func TestEmailLoginAuthRefusesUnsafeServer(t *testing.T) {
+	t.Parallel()
 	f := newFakeSMTP(t)
 	f.loginOnly = true
 	client, err := smtp.Dial(f.ln.Addr().String())
@@ -631,6 +646,7 @@ func TestEmailLoginAuthRefusesUnsafeServer(t *testing.T) {
 // a Message-ID. Not every submission server adds them, and spam filters
 // penalize mail without them.
 func TestEmailMessageHasDateAndMessageID(t *testing.T) {
+	t.Parallel()
 	ids := map[string]bool{}
 	for range 2 {
 		raw, err := buildEmailMessage("artex@example.com", []string{"a@example.com"}, singleMsg())
@@ -660,6 +676,7 @@ func TestEmailMessageHasDateAndMessageID(t *testing.T) {
 }
 
 func TestEmailSendWithoutAuth(t *testing.T) {
+	t.Parallel()
 	// AUTH must not be sent when no account is configured — some relays reject
 	// because of it.
 	f := newFakeSMTP(t)
@@ -675,6 +692,7 @@ func TestEmailSendWithoutAuth(t *testing.T) {
 // TestEmailSendClassifiesSMTPReplies directly verifies this audit fix:
 // 5xx is a permanent failure, 4xx (greylisting) is retryable.
 func TestEmailSendClassifiesSMTPReplies(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		rcptReply string
@@ -708,6 +726,47 @@ func TestEmailSendClassifiesSMTPReplies(t *testing.T) {
 	}
 }
 
+// A mailbox that no longer exists must not keep the finding from the others.
+func TestEmailSendSkipsRejectedRecipients(t *testing.T) {
+	t.Parallel()
+	const gone, later = "550 5.1.1 User unknown", "450 4.7.1 Greylisted"
+	cases := []struct {
+		name    string
+		replies map[string]string
+		// sent: the message went out. permanent: the failure is not retried.
+		sent, permanent bool
+		inError         []string
+	}{
+		{"first rejected", map[string]string{"a@example.com": gone}, true, false, []string{"a@example.com", "550"}},
+		{"last rejected", map[string]string{"b@example.com": gone}, true, false, []string{"b@example.com", "550"}},
+		{"all rejected", map[string]string{"a@example.com": gone, "b@example.com": gone}, false, true, []string{"a@example.com", "b@example.com"}},
+		{"rejected, then temporary", map[string]string{"a@example.com": gone, "b@example.com": later}, false, false, []string{"b@example.com", "450"}},
+		{"temporary, then rejected", map[string]string{"a@example.com": later, "b@example.com": gone}, false, false, []string{"a@example.com", "450"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeSMTP(t)
+			f.rcptReplies = tc.replies
+			kept, err := (emailChannel{}).Send(context.Background(), emailCfg(t, f, nil), singleMsg())
+			if err == nil {
+				t.Fatal("a rejected recipient must be reported")
+			}
+			var partial *PartialError
+			if errors.As(err, &partial) != tc.sent || (kept == 1) != tc.sent || (f.body() != "") != tc.sent {
+				t.Fatalf("sent should be %v: kept=%d body=%d bytes err=%v", tc.sent, kept, len(f.body()), err)
+			}
+			if IsPermanent(err) != tc.permanent {
+				t.Fatalf("permanent should be %v: %v", tc.permanent, err)
+			}
+			for _, want := range tc.inError {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error does not mention %q: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
 func TestEmailSendRefusesPlaintextCredentials(t *testing.T) {
 	// net/smtp's PlainAuth refuses to send credentials over an unencrypted
 	// connection (unless the target is localhost). That is **correct** security
@@ -736,6 +795,7 @@ func TestEmailSendRefusesPlaintextCredentials(t *testing.T) {
 }
 
 func TestEmailValidateReportsMissingFields(t *testing.T) {
+	t.Parallel()
 	// The email channel has the most config fields; missing any one only
 	// surfaces at delivery time. Here we confirm validation catches each one
 	// early. The assertion checks that "the error message mentions what is
@@ -763,6 +823,7 @@ func TestEmailValidateReportsMissingFields(t *testing.T) {
 // are float64, but a user may enter the port as a string in the UI; arrays may
 // also be a single string.
 func TestEmailConfigTolerance(t *testing.T) {
+	t.Parallel()
 	cfg := map[string]any{
 		"host": "smtp.example.com",
 		"port": "587", // port as a string
@@ -788,6 +849,7 @@ func TestEmailConfigTolerance(t *testing.T) {
 // a misspelled threshold must be rejected at write time, otherwise the filter
 // silently fails open and pushes everything.
 func TestFilterValidateRejectsTypo(t *testing.T) {
+	t.Parallel()
 	good := []string{"", "low", "medium", "high", "critical"}
 	for _, s := range good {
 		if err := (Filter{MinSeverity: s}).Validate(); err != nil {
@@ -812,6 +874,7 @@ func TestFilterValidateRejectsTypo(t *testing.T) {
 // read" split: a bad value already in the DB must not make the channel
 // unreadable (that would suddenly stop pushes for all historical channels).
 func TestFilterValidateIsWriteTimeOnly(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"min_severity":"hgih"}`)
 	f := ParseFilter(raw) // does not error
 	if f.MinSeverity != "hgih" {

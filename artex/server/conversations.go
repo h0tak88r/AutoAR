@@ -338,12 +338,19 @@ func (s *Server) pgConversationMessages(w http.ResponseWriter, r *http.Request) 
 	// whole transcript in one response.
 	if sv := q.Get("since"); sv != "" {
 		since, _ := strconv.ParseInt(sv, 10, 64)
-		items, cursor, err := pg.ConvActivityList(c.ID, since, 1000)
+		const limit = 1000
+		items, cursor, err := pg.ConvActivityList(c.ID, since, limit+1)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.chatMasker(r, c.ID), items)), "cursor": cursor, "running": running, "hasMore": false})
+		// The lookahead belongs to the next page, even after the turn ends.
+		hasMore := len(items) > limit
+		if hasMore {
+			items = items[:limit]
+			cursor = items[limit-1].ID
+		}
+		writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.chatMasker(r, c.ID), items)), "cursor": cursor, "running": running, "hasMore": hasMore})
 		return
 	}
 

@@ -14,6 +14,7 @@ import (
 // normalizeFactSource: empty is inference, every enum value is kept, case and
 // spaces are ignored, anything else is refused with the allowed list (#124, F4).
 func TestNormalizeFactSource(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"":                  "inference",
 		"   ":               "inference",
@@ -40,6 +41,7 @@ func TestNormalizeFactSource(t *testing.T) {
 // compactNode surfaces the server-set origin and the declared source; a node
 // without them carries neither key.
 func TestCompactNodeProvenance(t *testing.T) {
+	t.Parallel()
 	n := &db.Node{ID: 7, Kind: db.KindFact, State: "confirmed", Origin: "worker-2", Payload: json.RawMessage(`{"summary":"s","source":"tool_output"}`)}
 	m := compactNode(n)
 	if m["origin"] != "worker-2" || m["source"] != "tool_output" {
@@ -56,6 +58,7 @@ func TestCompactNodeProvenance(t *testing.T) {
 
 // The digest compressor input carries confidence, source and origin per member.
 func TestCompressionInputProvenance(t *testing.T) {
+	t.Parallel()
 	nodes := map[int64]*db.Node{
 		1: {ID: 1, Kind: db.KindFact, State: "confirmed", Origin: "worker-1", Payload: json.RawMessage(`{"summary":"banner says admin","confidence":"observed","source":"target_response"}`)},
 		2: {ID: 2, Kind: db.KindFact, State: "confirmed", Payload: json.RawMessage(`{"summary":"legacy fact"}`)},
@@ -73,6 +76,7 @@ func TestCompressionInputProvenance(t *testing.T) {
 // The worker, pentest and planner seeds tell the model to declare a fact's
 // source, and the planner treats target_response as non-authoritative.
 func TestPromptSeedsCarryFactSource(t *testing.T) {
+	t.Parallel()
 	seeds := BuiltinPromptSeeds()
 	for _, name := range []string{"worker", "pentest"} {
 		if !strings.Contains(seeds[name], "Declare the source") {
@@ -313,6 +317,7 @@ func TestProveGoalAllowsRiskAcceptedFinding(t *testing.T) {
 // status fragment cannot tie a claim to an activity, and duplicates cost a
 // lookup without adding a candidate.
 func TestFactEvidenceLines(t *testing.T) {
+	t.Parallel()
 	got := factEvidenceLines("curl -si http://x/\nServer: nginx/1.25.3\n\nServer: nginx/1.25.3\n200 OK\n")
 	want := []string{"curl -si http://x/", "Server: nginx/1.25.3"}
 	if len(got) != len(want) {

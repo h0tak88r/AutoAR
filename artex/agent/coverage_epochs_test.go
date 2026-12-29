@@ -10,6 +10,7 @@ import (
 )
 
 func TestFrontierBlockSaysWhatGates(t *testing.T) {
+	t.Parallel()
 	rep := db.BuildFrontierSummary(db.TaskModeCoverage, "", []string{"injection"}, []db.FrontierCell{
 		{Surface: "https://a.test/old", RiskArea: "injection", State: db.FrontierStateUntested},
 		{Surface: "https://a.test/new", RiskArea: "injection", State: db.FrontierStateUntested, Late: true},
@@ -41,6 +42,7 @@ func TestFrontierBlockSaysWhatGates(t *testing.T) {
 // A target that shows five new routes after every veto cannot hold the task for
 // ever. What the frozen routes hold is asked about once each, as before.
 func TestGateRouteEpochs(t *testing.T) {
+	t.Parallel()
 	e, prompted := &gateRouteEpochs{}, map[string]bool{}
 	asked := func(s FrontierBlindSpot) bool { return prompted[s.Key] }
 	var spots []FrontierBlindSpot
@@ -79,6 +81,7 @@ func TestGateRouteEpochs(t *testing.T) {
 }
 
 func TestResetFrontierGateClearsTaskState(t *testing.T) {
+	t.Parallel()
 	p := &Planner{
 		frontierGateRoutes: map[int64]*gateRouteEpochs{
 			10: {n: frontierGateMaxRouteEpochs, frozen: map[string]bool{"k1": true}},

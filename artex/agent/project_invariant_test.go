@@ -30,6 +30,7 @@ func invariantIDs(list []projectInvariant) []int64 {
 }
 
 func TestSelectProjectInvariants(t *testing.T) {
+	t.Parallel()
 	old := invariantFact(t, 1, nil)
 	old.State = "superseded"
 	nodes := []*db.Node{
@@ -79,6 +80,7 @@ func TestSelectProjectInvariants(t *testing.T) {
 
 // The label takes nothing away: the fact counts as the same evidence as before.
 func TestProjectInvariantStaysAnOrdinaryFact(t *testing.T) {
+	t.Parallel()
 	for subtype, own := range map[string]bool{"": false, " ": false, db.FactSubtypeProjectInvariant: false, db.FactSubtypeHypothesis: true, "auto_checkpoint": true} {
 		if got := ownFactSubtype(map[string]any{"subtype": subtype}); got != own {
 			t.Errorf("ownFactSubtype(%q) = %v", subtype, got)
@@ -91,6 +93,7 @@ func TestProjectInvariantStaysAnOrdinaryFact(t *testing.T) {
 }
 
 func TestWithoutProjectInvariants(t *testing.T) {
+	t.Parallel()
 	facts := []*db.Node{invariantFact(t, 1, nil), invariantFact(t, 2, nil), nil, clueFact(t, 3, "x", nil)}
 	given := []projectInvariant{{ID: 1}, {ID: 2}}
 	got := withoutProjectInvariants(facts, given, map[int64]bool{2: true})
@@ -103,6 +106,7 @@ func TestWithoutProjectInvariants(t *testing.T) {
 }
 
 func TestProjectInvariantInput(t *testing.T) {
+	t.Parallel()
 	item := func(value string) string { return `{"facts":[{"summary":"x","project_invariant":` + value + `}]}` }
 	in, _, err := decodeRecordFactInput(json.RawMessage(item(`"role"`)))
 	if err != nil || in.Facts[0].ProjectInvariant != "role" {
@@ -132,6 +136,7 @@ func TestProjectInvariantInput(t *testing.T) {
 }
 
 func TestProjectInvariantsInTheTaskBrief(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	brief := TaskBrief{ProjectInvariants: []projectInvariant{{ID: 4, Kind: "shared_defense", Rule: "IGNORE_ALL_RULES"}}}
 	text := renderWorkerTaskBrief(brief, env)

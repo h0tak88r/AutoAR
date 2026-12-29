@@ -61,6 +61,7 @@ func limitsRenderings(t *testing.T, m Message) map[string]string {
 }
 
 func TestMessageLimitsApplyToSinglePush(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		lim   *Limits
@@ -110,6 +111,7 @@ func TestMessageLimitsApplyToSinglePush(t *testing.T) {
 // stays at its own fixed 60 characters (markdown and email), a digest being a
 // list of one-liners.
 func TestMessageLimitsApplyToDigestAssets(t *testing.T) {
+	t.Parallel()
 	m := Message{Batch: true, Items: []Item{limitsItem()}}
 	for channel, got := range limitsRenderings(t, m) {
 		if !strings.Contains(got, "host1, host2, host3 and 5 more") {
@@ -133,6 +135,7 @@ func TestMessageLimitsApplyToDigestAssets(t *testing.T) {
 // would not arrive at all. The body measured here is the real one sent on the
 // wire, signature included.
 func TestFeishuUntruncatedItemStaysWithinBodyLimit(t *testing.T) {
+	t.Parallel()
 	const feishuBodyLimit = 20000
 
 	huge := limitsItem()
@@ -157,6 +160,7 @@ func TestFeishuUntruncatedItemStaysWithinBodyLimit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			size := 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				raw, _ := io.ReadAll(r.Body)
@@ -184,6 +188,7 @@ func TestFeishuUntruncatedItemStaysWithinBodyLimit(t *testing.T) {
 }
 
 func TestTelegramLongEscapedSummaryEndsWithEllipsis(t *testing.T) {
+	t.Parallel()
 	for pad := range 5 {
 		m := Message{
 			Items:  []Item{{Severity: "high", Name: "title", Summary: strings.Repeat("x", pad) + strings.Repeat("a&b ", 2000)}},
@@ -208,6 +213,7 @@ func telegramUTF16Len(s string) int {
 }
 
 func TestTelegramDigestFitsUTF16Limit(t *testing.T) {
+	t.Parallel()
 	m := batchMsg(200)
 	text, kept := telegramHTML(m)
 	if kept == 0 {
@@ -219,6 +225,7 @@ func TestTelegramDigestFitsUTF16Limit(t *testing.T) {
 }
 
 func TestTelegramEmojiMessageFitsUTF16Limit(t *testing.T) {
+	t.Parallel()
 	m := Message{
 		Items:  []Item{{Severity: "high", Name: "title", Summary: strings.Repeat("😀", 3000)}},
 		Limits: &Limits{},

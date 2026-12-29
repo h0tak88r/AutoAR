@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangleIcon,
   Code2Icon,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -53,6 +55,9 @@ import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useReadState } from "@/lib/query/use-fresh-read";
 import { isAdmin } from "@/lib/roles";
 import {
   buildMatchers,
@@ -65,7 +70,14 @@ import {
   isTraceLineMasked,
   parseHeaderLines,
 } from "@/lib/tamper-hooks";
-import type { TamperDryRunRequest, TamperHook, TamperHookPhase, TrafficExchange } from "@/lib/types";
+import type {
+  TamperDryRunRequest,
+  TamperHook,
+  TamperHookPhase,
+  TamperHooksListResp,
+  TamperHookVersion,
+  TrafficExchange,
+} from "@/lib/types";
 
 import {
   type EditorState,
@@ -117,121 +129,124 @@ function editorFromHook(h: TamperHook): EditorState {
 export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: TrafficExchange[] }) {
   const admin = isAdmin(useCurrentUser().role);
   const [state, dispatch] = React.useReducer(tamperHooksPanelReducer, initialTamperHooksPanelState);
-  const { list, editor, deleteTarget, versionHistory, dryRun, requests } = state;
-  const { hooks, enabledByEnv, loading } = list;
-  const { hook: versionsHook, items: versions, rollbackTarget } = versionHistory;
+  const { editor, deleteTarget, versionHistory, dryRun } = state;
+  const { hook: versionsHook, rollbackTarget } = versionHistory;
   const dryRunTarget = dryRun.target;
 
-  const loadHooks = React.useCallback(async () => {
-    dispatch({ type: "hooksLoadStarted" });
-    try {
-      const res = await api.trafficHooks();
-      dispatch({ type: "hooksLoaded", hooks: res.hooks ?? [], enabledByEnv: Boolean(res.enabled_by_env) });
-    } catch (e) {
-      dispatch({ type: "hooksLoadFailed", error: (e as Error).message });
-    } finally {
-      dispatch({ type: "hooksLoadFinished" });
-    }
-  }, []);
+  const queryClient = useQueryClient();
+  const hooksQuery = useQuery({ queryKey: queryKeys.trafficHooks(), queryFn: api.trafficHooks });
+  const hooks = hooksQuery.data?.hooks ?? [];
+  const enabledByEnv = hooksQuery.data ? Boolean(hooksQuery.data.enabled_by_env) : true;
+  const loading = hooksQuery.isFetching;
+  const hooksRead = useReadState(queryKeys.trafficHooks());
+  const hooksFresh = hooksRead.fresh;
+  const listError = hooksQuery.isFetching || !hooksQuery.data ? null : (hooksQuery.error?.message ?? null);
+  const reloadHooks = () => refreshQueries(queryClient, { queryKey: queryKeys.trafficHooks() });
 
-  React.useEffect(() => {
-    void loadHooks();
-  }, [loadHooks]);
+  const versionsQuery = useQuery({
+    queryKey: queryKeys.trafficHookVersions(versionsHook?.id ?? 0),
+    queryFn: () => api.trafficHookVersions(versionsHook?.id ?? 0),
+    select: (r) => r.versions ?? [],
+    enabled: versionsHook !== null,
+    gcTime: 0,
+  });
+  const versions = versionsQuery.data ?? [];
 
-  const handleToggle = async (hook: TamperHook, next: boolean) => {
-    dispatch({ type: "toggleStarted", id: hook.id });
-    try {
-      const updated = await api.toggleTrafficHook(hook.id, next);
-      dispatch({ type: "hookUpdated", hook: updated });
+  const toggle = useMutation({
+    mutationFn: ({ hook, next }: { hook: TamperHook; next: boolean }) => api.toggleTrafficHook(hook.id, next),
+    onSuccess: (updated, { hook, next }) => {
+      void writeQueryData<TamperHooksListResp>(queryClient, queryKeys.trafficHooks(), (prev) =>
+        prev ? { ...prev, hooks: (prev.hooks ?? []).map((h) => (h.id === updated.id ? updated : h)) } : prev,
+      );
       toast.success(
         next ? t('Hook "{name}" enabled', { name: hook.name }) : t('Hook "{name}" disabled', { name: hook.name }),
       );
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "toggleFinished" });
-    }
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const togglingId = toggle.isPending ? toggle.variables.hook.id : null;
+
+  const editorBase = React.useRef<EditorState | null>(null);
+  React.useEffect(() => {
+    const row = hooksQuery.data?.hooks?.find((h) => h.id === editorBase.current?.id);
+    if (!row || !editorBase.current) return;
+    dispatch({ type: "editorRebased", base: editorBase.current, next: editorFromHook(row) });
+    editorBase.current = editorFromHook(row);
+  }, [hooksQuery.data]);
+  const editReady = hooksFresh && !loading && !toggle.isPending;
+
+  const save = useMutation({
+    mutationFn: async (editor: EditorState) => {
+      const priority = Number.parseInt(editor.priority, 10);
+      if (Number.isNaN(priority)) throw new Error(t("Priority must be an integer"));
+      const payload = {
+        name: editor.name.trim(),
+        enabled: editor.mode === "create" ? false : editor.enabled,
+        phase: editor.phase,
+        priority,
+        matchers: buildMatchers(editor),
+        source: editor.source,
+        note: editor.note.trim(),
+      };
+      if (editor.mode === "create") await api.createTrafficHook(payload);
+      else if (editor.id !== undefined) await api.updateTrafficHook(editor.id, payload);
+    },
+    onSuccess: (_, editor) => {
+      if (editor.mode === "create") toast.success(t("Hook created (disabled by default)"));
+      else if (editor.id !== undefined) toast.success(t("Hook updated"));
+      closeEditor();
+      return reloadHooks();
+    },
+  });
+
+  const openEditor = (form: EditorState) => {
+    if (!save.isPending) save.reset();
+    editorBase.current = form.mode === "edit" ? form : null;
+    dispatch({ type: "editorOpened", form });
+  };
+  const closeEditor = () => {
+    if (!save.isPending) save.reset();
+    editorBase.current = null;
+    dispatch({ type: "editorClosed" });
   };
 
-  const handleSave = async () => {
-    if (!editor) return;
-    dispatch({ type: "request/errorCleared", key: "save" });
-    const priority = Number.parseInt(editor.priority, 10);
-    if (Number.isNaN(priority)) {
-      dispatch({ type: "request/failed", key: "save", error: t("Priority must be an integer") });
-      return;
-    }
-    const payload = {
-      name: editor.name.trim(),
-      enabled: editor.mode === "create" ? false : editor.enabled,
-      phase: editor.phase,
-      priority,
-      matchers: buildMatchers(editor),
-      source: editor.source,
-      note: editor.note.trim(),
-    };
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      if (editor.mode === "create") {
-        await api.createTrafficHook(payload);
-        toast.success(t("Hook created (disabled by default)"));
-      } else if (editor.id !== undefined) {
-        await api.updateTrafficHook(editor.id, payload);
-        toast.success(t("Hook updated"));
-      }
-      dispatch({ type: "editorClosed" });
-      await loadHooks();
-    } catch (e) {
-      dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
+  const handleSave = () => {
+    if (!editor || (editor.mode !== "create" && !editReady)) return;
+    save.mutate(editor);
   };
 
-  const handleDelete = async () => {
-    if (!deleteTarget) return;
-    dispatch({ type: "request/started", key: "delete" });
-    try {
-      await api.deleteTrafficHook(deleteTarget.id);
+  const remove = useMutation({
+    mutationFn: (hook: TamperHook) => api.deleteTrafficHook(hook.id),
+    onSuccess: () => {
       toast.success(t("Hook deleted"));
       dispatch({ type: "deleteDialogClosed" });
-      await loadHooks();
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "request/finished", key: "delete" });
-    }
+      return reloadHooks();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const handleDelete = () => {
+    if (deleteTarget && hooksRead.seen) remove.mutate(deleteTarget);
   };
 
-  const openVersions = async (hook: TamperHook) => {
-    dispatch({ type: "versionsOpened", hook });
-    try {
-      const res = await api.trafficHookVersions(hook.id);
-      dispatch({ type: "versionsLoaded", versions: res.versions ?? [] });
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "versionsLoadFinished" });
-    }
-  };
-
-  const handleRollback = async () => {
-    if (!versionsHook || !rollbackTarget) return;
-    dispatch({ type: "request/started", key: "rollback" });
-    try {
-      const updated = await api.rollbackTrafficHook(versionsHook.id, rollbackTarget.version);
+  const rollback = useMutation({
+    mutationFn: ({ hook, version }: { hook: TamperHook; version: TamperHookVersion }) =>
+      api.rollbackTrafficHook(hook.id, version.version),
+    onSuccess: (updated, { version }) => {
       toast.success(
-        t("Rolled back to v{version} (now v{current})", { version: rollbackTarget.version, current: updated.version }),
+        t("Rolled back to v{version} (now v{current})", { version: version.version, current: updated.version }),
       );
       dispatch({ type: "rolledBack", hook: updated });
-      await loadHooks();
-      const res = await api.trafficHookVersions(updated.id);
-      dispatch({ type: "versionsLoaded", versions: res.versions ?? [] });
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      dispatch({ type: "request/finished", key: "rollback" });
-    }
+      return Promise.all([
+        reloadHooks(),
+        refreshQueries(queryClient, { queryKey: queryKeys.trafficHookVersions(updated.id) }),
+      ]);
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const handleRollback = () => {
+    if (versionsHook && rollbackTarget) rollback.mutate({ hook: versionsHook, version: rollbackTarget });
   };
 
   const openDryRunForDraft = () => {
@@ -335,9 +350,9 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
         </Alert>
       )}
 
-      {list.error && (
+      {listError && (
         <Alert variant="destructive" className="py-2">
-          <AlertDescription className="text-xs">{list.error}</AlertDescription>
+          <AlertDescription className="text-xs">{listError}</AlertDescription>
         </Alert>
       )}
 
@@ -348,16 +363,12 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
           )}
         </p>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" className="h-8" onClick={() => void loadHooks()} disabled={loading}>
+          <Button variant="outline" size="sm" className="h-8" onClick={() => void reloadHooks()} disabled={loading}>
             <RefreshCwIcon className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
             {t("Refresh")}
           </Button>
           {admin && (
-            <Button
-              size="sm"
-              className="h-8"
-              onClick={() => dispatch({ type: "editorOpened", form: emptyEditor("request") })}
-            >
+            <Button size="sm" className="h-8" onClick={() => openEditor(emptyEditor("request"))}>
               <PlusIcon className="size-3.5" />
               {t("New hook")}
             </Button>
@@ -386,6 +397,12 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                   {t("Loading hooks…")}
                 </TableCell>
               </TableRow>
+            ) : hooksQuery.isError && !hooksQuery.data ? (
+              <TableRow>
+                <TableCell colSpan={7} className="py-10">
+                  <ReadErrorNotice error={hooksQuery.error} onRetry={() => void hooksQuery.refetch()} />
+                </TableCell>
+              </TableRow>
             ) : hooks.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
@@ -409,9 +426,9 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                   <TableCell>
                     <Switch
                       checked={hook.enabled}
-                      disabled={!admin || list.togglingId === hook.id}
+                      disabled={!admin || togglingId === hook.id || (!hook.enabled && !hooksFresh)}
                       aria-label={t("Toggle hook {name}", { name: hook.name })}
-                      onCheckedChange={(checked) => void handleToggle(hook, checked)}
+                      onCheckedChange={(checked) => toggle.mutate({ hook, next: checked })}
                     />
                   </TableCell>
                   <TableCell>
@@ -467,7 +484,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                         size="icon-xs"
                         title={t("Versions")}
                         aria-label={t("Versions")}
-                        onClick={() => void openVersions(hook)}
+                        onClick={() => dispatch({ type: "versionsOpened", hook: hook })}
                       >
                         <HistoryIcon className="size-3.5" />
                       </Button>
@@ -478,7 +495,8 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                             size="icon-xs"
                             title={t("Edit")}
                             aria-label={t("Edit")}
-                            onClick={() => dispatch({ type: "editorOpened", form: editorFromHook(hook) })}
+                            onClick={() => openEditor(editorFromHook(hook))}
+                            disabled={!editReady}
                           >
                             <PencilIcon className="size-3.5" />
                           </Button>
@@ -488,6 +506,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
                             title={t("Delete")}
                             aria-label={t("Delete")}
                             className="text-destructive hover:text-destructive"
+                            disabled={!hooksRead.seen}
                             onClick={() => dispatch({ type: "deleteRequested", hook })}
                           >
                             <Trash2Icon className="size-3.5" />
@@ -507,7 +526,7 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
       <Dialog
         open={editor !== null}
         onOpenChange={(open) => {
-          if (!open) dispatch({ type: "editorClosed" });
+          if (!open && !save.isPending) closeEditor();
         }}
       >
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
@@ -522,11 +541,14 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
 
           {editor && (
             <div className="space-y-4 py-2">
-              {requests.save.error && (
+              {editor.mode === "edit" && hooksQuery.isError && (
+                <ReadErrorNotice error={hooksQuery.error} onRetry={() => void hooksQuery.refetch()} />
+              )}
+              {save.error && (
                 <Alert variant="destructive">
                   <AlertTriangleIcon className="size-4" />
                   <AlertDescription className="font-mono text-xs whitespace-pre-wrap">
-                    {requests.save.error}
+                    {save.error.message}
                   </AlertDescription>
                 </Alert>
               )}
@@ -757,16 +779,15 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
               {t("Dry-run draft")}
             </Button>
             <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => dispatch({ type: "editorClosed" })}
-                disabled={requests.save.pending}
-              >
+              <Button type="button" variant="outline" onClick={closeEditor} disabled={save.isPending}>
                 {t("Cancel")}
               </Button>
-              <Button type="button" onClick={() => void handleSave()} disabled={requests.save.pending}>
-                {requests.save.pending && <Loader2Icon className="size-3.5 animate-spin" />}
+              <Button
+                type="button"
+                onClick={handleSave}
+                disabled={save.isPending || (editor?.mode !== "create" && !editReady)}
+              >
+                {save.isPending && <Loader2Icon className="size-3.5 animate-spin" />}
                 {editor?.mode === "edit" ? t("Save changes") : t("Create hook")}
               </Button>
             </div>
@@ -789,16 +810,16 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={requests.delete.pending}>{t("Cancel")}</AlertDialogCancel>
+            <AlertDialogCancel disabled={remove.isPending}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                void handleDelete();
+                handleDelete();
               }}
-              disabled={requests.delete.pending}
+              disabled={remove.isPending}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {requests.delete.pending && <Loader2Icon className="size-3.5 animate-spin" />}
+              {remove.isPending && <Loader2Icon className="size-3.5 animate-spin" />}
               {t("Delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -819,13 +840,18 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
           </SheetHeader>
 
           <div className="mt-4 space-y-3">
-            {versionHistory.loading ? (
+            {versionsQuery.isError && (
+              <ReadErrorNotice error={versionsQuery.error} onRetry={() => void versionsQuery.refetch()} />
+            )}
+            {versionsQuery.isPending ? (
               <div className="py-10 text-center text-sm text-muted-foreground">
                 <Loader2Icon className="mx-auto mb-2 size-5 animate-spin" />
                 {t("Loading versions…")}
               </div>
             ) : versions.length === 0 ? (
-              <div className="py-8 text-center text-sm text-muted-foreground">{t("No stored versions.")}</div>
+              versionsQuery.isSuccess && (
+                <div className="py-8 text-center text-sm text-muted-foreground">{t("No stored versions.")}</div>
+              )
             ) : (
               versions.map((v) => {
                 const isCurrent = versionsHook?.version === v.version;
@@ -906,15 +932,15 @@ export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: T
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={requests.rollback.pending}>{t("Cancel")}</AlertDialogCancel>
+            <AlertDialogCancel disabled={rollback.isPending}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                void handleRollback();
+                handleRollback();
               }}
-              disabled={requests.rollback.pending}
+              disabled={rollback.isPending || !hooksFresh}
             >
-              {requests.rollback.pending && <Loader2Icon className="size-3.5 animate-spin" />}
+              {rollback.isPending && <Loader2Icon className="size-3.5 animate-spin" />}
               {t("Rollback")}
             </AlertDialogAction>
           </AlertDialogFooter>

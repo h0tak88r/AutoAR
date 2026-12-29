@@ -13,6 +13,7 @@ import (
 // ProxyAddr is the one source of truth for "is there a proxy in the path":
 // the recording proxy while capture is on, the global proxy otherwise.
 func TestProxyAddrCoversRecordingAndGlobal(t *testing.T) {
+	t.Parallel()
 	m := &Manager{}
 	if got := m.ProxyAddr(); got != "" {
 		t.Fatalf("empty manager ProxyAddr = %q", got)

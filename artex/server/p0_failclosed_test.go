@@ -9,6 +9,7 @@ import (
 )
 
 func TestLockDownKeyDirTightensBindMountedDir(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits checked on Unix")
 	}

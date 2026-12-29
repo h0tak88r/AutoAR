@@ -16,6 +16,7 @@ import (
 // written. Nothing is resolved before that, so a hit costs no lookup.
 
 func TestExtractDeclaredURLs(t *testing.T) {
+	t.Parallel()
 	raw := func(v any) []byte {
 		b, _ := json.Marshal(v)
 		return b
@@ -60,6 +61,7 @@ func TestExtractDeclaredURLs(t *testing.T) {
 // A name that a name rule blocks is blocked on the name as written: no lookup
 // is made for it, nor for another name of the same call that no rule blocks.
 func TestBlockRuleOnDeclaredNameNeedsNoLookup(t *testing.T) {
+	t.Parallel()
 	for _, rule := range []db.AssetInterceptRule{
 		{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example.com"},
 		{Enabled: true, Kind: "fuzzy_domain", Pattern: "blocked.example"},
@@ -93,6 +95,7 @@ func TestBlockRuleOnDeclaredNameNeedsNoLookup(t *testing.T) {
 // is resolved. A hit blocks with the code of every block rule, opens no
 // request, and wins over a pin and an exemption.
 func TestURLBlockRuleAtDispatch(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.res.set("pypi.org", "151.101.0.223")
@@ -168,6 +171,7 @@ func TestURLBlockRuleAtDispatch(t *testing.T) {
 // writes it. Another spelling of the same URL is not blocked. For a host, a
 // domain, IP or CIDR rule is the one to write.
 func TestExactURLRuleMatchesOnlyAsWritten(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"203.0.113.7"}})
@@ -197,6 +201,7 @@ func TestExactURLRuleMatchesOnlyAsWritten(t *testing.T) {
 }
 
 func TestDecodeShellHex(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		in   []string
 		want string
@@ -215,6 +220,7 @@ func TestDecodeShellHex(t *testing.T) {
 // compound-grouped pipes, Docker/Podman/nerdctl container commands, executable
 // operands (find -exec, awk system), and numeric URL paths in embedded shells.
 func TestCheckTargetsBlocksCompoundDockerExecAndEmbeddedForms(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.store.rules = []db.AssetInterceptRule{
 		{Enabled: true, Kind: "exact_ip", Pattern: "0.0.0.0"},
@@ -303,6 +309,7 @@ func TestCheckTargetsBlocksCompoundDockerExecAndEmbeddedForms(t *testing.T) {
 // TargetGateUnavailable instead of allowing a command whose later producer
 // constructs a blocked destination from a pinned operand.
 func TestCheckTargetsBudgetExhaustionFailsClosed(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.store.rules = []db.AssetInterceptRule{
 		{Enabled: true, Kind: "exact_ip", Pattern: "10.192.0.1"},

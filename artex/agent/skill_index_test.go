@@ -7,6 +7,7 @@ import (
 )
 
 func TestSkillIndexBlock_ListsNamesAndRule(t *testing.T) {
+	t.Parallel()
 	block := SkillIndexBlock([]string{"web-authz-testing", "api-recon", "pentest-injection-classes"})
 	for _, want := range []string{"api-recon", "pentest-injection-classes", "web-authz-testing"} {
 		if !strings.Contains(block, want) {
@@ -23,6 +24,7 @@ func TestSkillIndexBlock_ListsNamesAndRule(t *testing.T) {
 }
 
 func TestSkillIndexBlock_Empty(t *testing.T) {
+	t.Parallel()
 	if got := SkillIndexBlock(nil); got != "" {
 		t.Fatalf("no skills must render nothing, got %q", got)
 	}
@@ -35,6 +37,7 @@ func TestSkillIndexBlock_Empty(t *testing.T) {
 }
 
 func TestSkillIndexBlock_Caps(t *testing.T) {
+	t.Parallel()
 	var names []string
 	for i := range 200 {
 		names = append(names, fmt.Sprintf("skill-with-a-long-name-%03d", i))
@@ -60,6 +63,7 @@ func TestSkillIndexBlock_Caps(t *testing.T) {
 }
 
 func TestDeferredSystem_IncludesSkillIndex(t *testing.T) {
+	t.Parallel()
 	def := DeferredInfo{SkillIndex: SkillIndexBlock([]string{"api-recon"})}
 	sys, _ := deferredSystem("SYS", def)
 	if !strings.Contains(sys[0], "api-recon") {
@@ -71,6 +75,7 @@ func TestDeferredSystem_IncludesSkillIndex(t *testing.T) {
 // stay byte-identical to the unsplit prompt, index included, or sibling workers
 // lose the shared prefix they are supposed to share.
 func TestAssembleWorkerSystem_SkillIndexKeepsSplitIdentical(t *testing.T) {
+	t.Parallel()
 	def := DeferredInfo{
 		FindingGuidance: "\n\nGUIDANCE",
 		SkillIndex:      SkillIndexBlock([]string{"api-recon", "web-authz-testing"}),

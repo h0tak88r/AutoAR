@@ -120,6 +120,7 @@ func get(ctx context.Context, client *http.Client, rawURL string) (string, error
 // With the gate off, or with no scope in a client built without one, the dial
 // is the dial of today: the address as received, no lookup, no store access.
 func TestPinnedDialGateOffIsPlainDial(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	srv, hits, port := pinnedServer(t, "plain")
 	rec.route("app.example.com:"+port, srv.Listener.Addr().String())
@@ -149,6 +150,7 @@ func TestPinnedDialGateOffIsPlainDial(t *testing.T) {
 // A client built for a scope never dials without one: a lost context value
 // fails closed, nothing is dialled.
 func TestPinnedDialScopeLostFailsClosed(t *testing.T) {
+	t.Parallel()
 	srv, hits, _ := pinnedServer(t, "unbound")
 	_, err := PinnedDialer("WebFetch", true)(context.Background(), "tcp", srv.Listener.Addr().String())
 	if err == nil || !strings.Contains(err.Error(), TargetGateUnavailable) || !strings.Contains(err.Error(), "did not reach the connection") {
@@ -165,6 +167,7 @@ func TestPinnedDialScopeLostFailsClosed(t *testing.T) {
 // Every way the gate cannot decide fails closed with TARGET_GATE_UNAVAILABLE,
 // dials nothing, and logs one decided row where there is a store and a scope.
 func TestPinnedDialScopeUnreadableFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		setup         func(g *gateFixture)
@@ -204,6 +207,7 @@ func TestPinnedDialScopeUnreadableFailsClosed(t *testing.T) {
 // A pinned name is dialled at the address the lookup returned and the pin
 // holds, never by the name.
 func TestPinnedDialConnectsOnlyToPinnedAddresses(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	srv, hits, port := pinnedServer(t, "pinned")
 	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
@@ -221,6 +225,7 @@ func TestPinnedDialConnectsOnlyToPinnedAddresses(t *testing.T) {
 // A name that does not resolve at the dial is blocked without a request (the
 // fixture has no database: a request would fail the test), nothing is dialled.
 func TestPinnedDialResolveFailureBlocksWithoutRequest(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	g.pin("app.example.com", 443, "203.0.113.7")
 	g.res.mu.Lock()
@@ -237,6 +242,7 @@ func TestPinnedDialResolveFailureBlocksWithoutRequest(t *testing.T) {
 
 // An asset block rule on an address the dial resolves wins over the pin.
 func TestPinnedDialBlockRuleOnDialAddress(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	g.pin("app.example.com", 443, "203.0.113.7", "203.0.113.8")
 	g.res.set("app.example.com", "203.0.113.8")
@@ -254,6 +260,7 @@ func TestPinnedDialBlockRuleOnDialAddress(t *testing.T) {
 // name points: an LLM gateway on an internal address, the recording proxy on
 // loopback.
 func TestPinnedDialDerivedExemptionDialsByName(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	srv, hits, port := pinnedServer(t, "gateway")
 	rec.route("llm.example:"+port, srv.Listener.Addr().String())
@@ -278,6 +285,7 @@ func TestPinnedDialDerivedExemptionDialsByName(t *testing.T) {
 // nothing: the dial goes to the pinned address it compared, never to the name.
 // (An answer outside the pin opens a request: target_dial_pg_test.go.)
 func TestPinnedDialNameOnlyPinStillDialsPinnedAddress(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		marked  bool
@@ -306,6 +314,7 @@ func TestPinnedDialNameOnlyPinStillDialsPinnedAddress(t *testing.T) {
 // addresses the decision compared, like an address-pinned cover, also while an
 // upstream proxy is set for other traffic (the dial does not go through it).
 func TestPinnedDialScopeGrantDialsResolvedAddress(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		proxied bool
@@ -337,6 +346,7 @@ func TestPinnedDialScopeGrantDialsResolvedAddress(t *testing.T) {
 // trailing dot, Unicode, IPv6 brackets and IPv4-mapped IPv6. net/http dials the
 // ASCII form of a Unicode name with the scheme's port written (S3).
 func TestPinnedDialNormalisesLikeTheCheck(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ rawURL, addr string }{
 		{"https://App.Example.COM./x", "App.Example.COM.:443"},
 		{"http://bücher.example/", "xn--bcher-kva.example:80"},
@@ -416,6 +426,7 @@ func TestPinnedDialFreshLookupCollapsed(t *testing.T) {
 // The compared addresses are tried in canonical order, the first that accepts
 // wins; tcp4 skips the IPv6 ones.
 func TestPinnedDialTriesAddressesInOrder(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	srv, _, port := pinnedServer(t, "second")
 	rec.refuse["203.0.113.7:"+port] = true
@@ -447,6 +458,7 @@ func TestPinnedDialTriesAddressesInOrder(t *testing.T) {
 // request's context. The client is built without a scope (scoped=false), so
 // only the request's context can send the dial down the pinned path.
 func TestPinnedDialSeesScopeInDialContext(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	srv, _, port := pinnedServer(t, "scoped")
 	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
@@ -463,6 +475,7 @@ func TestPinnedDialSeesScopeInDialContext(t *testing.T) {
 // S4: dialling the pinned address keeps HTTPS verified against the name of
 // the request. A name the certificate does not hold fails verification.
 func TestPinnedDialHTTPSVerifiesName(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("verified")) }))
 	t.Cleanup(srv.Close)
@@ -492,6 +505,7 @@ func TestPinnedDialHTTPSVerifiesName(t *testing.T) {
 // the custom tool on its own), a second fetch of one client dials again: a pin
 // changed in between applies to it.
 func TestPinnedDialNoReuseAcrossCalls(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	srv, _, port := pinnedServer(t, "again")
 	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
@@ -518,6 +532,7 @@ func TestPinnedDialNoReuseAcrossCalls(t *testing.T) {
 // S5: the redirected request keeps the original request's context, so the
 // hop's redirect check and the hop's dial read the same target scope.
 func TestRedirectContextCarriesScope(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	final, finalHits, finalKey := hopServer(t, "")
 	start, _, startKey := hopServer(t, final.URL+"/final")
@@ -547,6 +562,7 @@ func TestRedirectContextCarriesScope(t *testing.T) {
 // D-2: a request raised for traffic a proxy carries says the platform does not
 // bind that connection, and that its own connections stay bound.
 func TestNameOnlyReasonSaysConnectionNotBound(t *testing.T) {
+	t.Parallel()
 	scope := TargetScope{TaskID: "7"}
 	r := target("app.example.com", 443, "203.0.113.7")
 	for _, sentence := range []string{
@@ -565,6 +581,7 @@ func TestNameOnlyReasonSaysConnectionNotBound(t *testing.T) {
 // D-2: the first-use row of an unmarked pin used while the upstream proxy is
 // set records the pin as name-only.
 func TestPinUsedRecordsEffectiveNameOnly(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.pin("app.example.com", 443, "203.0.113.7")

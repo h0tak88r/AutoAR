@@ -687,6 +687,7 @@ func TestTaskLLMResolutionReportsDatabaseFailure(t *testing.T) {
 }
 
 func TestTokenStatsWithoutTaskReturnsStableShape(t *testing.T) {
+	t.Parallel()
 	s := &Server{m: &Manager{tasks: map[string]*Task{}}}
 	req := httptest.NewRequest(http.MethodGet, "/api/exploration/tokens?task=missing", nil)
 	rec := httptest.NewRecorder()

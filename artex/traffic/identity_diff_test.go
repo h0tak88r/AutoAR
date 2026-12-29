@@ -39,6 +39,7 @@ func deflateIdentityBody(t *testing.T, body []byte, wrapped bool) []byte {
 }
 
 func TestIdentityResponseBodyDeflate(t *testing.T) {
+	t.Parallel()
 	want := []byte(`{"owner":7}`)
 	raw := deflateIdentityBody(t, want, false)
 	wrapped := deflateIdentityBody(t, want, true)
@@ -69,6 +70,7 @@ func TestIdentityResponseBodyDeflate(t *testing.T) {
 }
 
 func TestDiffIdentityRawDeflate(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	body := deflateIdentityBody(t, []byte(`{"owner":7}`), false)
 	headers := map[string]string{"content-encoding": "deflate", "content-type": "application/json"}
@@ -106,6 +108,7 @@ func recordIdentityFixture(t *testing.T, tr *Traffic, e ExternalExchange) string
 }
 
 func TestDiffIdentityEvidence(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	for _, tc := range []struct {
 		name, left, right string
@@ -144,6 +147,7 @@ func TestDiffIdentityEvidence(t *testing.T) {
 }
 
 func TestDiffIdentityComparisonLimits(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	a := recordIdentityFixture(t, tr, ExternalExchange{ResponseBody: `{"owner":7}`})
 	var compressed bytes.Buffer
@@ -218,6 +222,7 @@ func TestDiffIdentityComparisonLimits(t *testing.T) {
 }
 
 func TestDiffIdentityRequestAndToolContract(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	for _, tc := range []struct {
 		name, header, left, right, relation string

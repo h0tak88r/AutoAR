@@ -30,6 +30,7 @@ func checkOneOpenHTTPHost(t *testing.T, s *scanIngest, ip, wantSummary string) {
 // file): its open port is recorded, and a host with no port reached records
 // nothing, no "0 open ports" fact.
 func TestScanIngestTaskProxyNmapXML(t *testing.T) {
+	t.Parallel()
 	t.Run("stock nmap", func(t *testing.T) {
 		s := parseScan(t, "nmap-xml", `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE nmaprun>
@@ -94,6 +95,7 @@ func TestScanIngestTaskProxyNmapXML(t *testing.T) {
 // The task proxy resolves a host name target, so the scan reports the name and
 // no address: the open ports are recorded under the scanned name.
 func TestScanIngestTaskProxyHostName(t *testing.T) {
+	t.Parallel()
 	s := parseScan(t, "nmap-xml", `<?xml version="1.0" encoding="UTF-8"?>
 <nmaprun scanner="artex-nmap" args="nmap -Pn -sT -p 22,443 app.example.com -oX scan.xml" version="task-proxy-connect">
 <host><status state="up" reason="syn-ack"></status>

@@ -102,6 +102,7 @@ func TestReportFindingForceRegisterOverridesSuppression(t *testing.T) {
 
 // The parameter has to be advertised, or the model never learns the way out.
 func TestReportFindingAdvertisesForceRegister(t *testing.T) {
+	t.Parallel()
 	schema := NewToolSet(nil, "").addFinding().InputSchema()
 	raw, err := json.Marshal(schema)
 	if err != nil {
