@@ -496,7 +496,7 @@ func TestScheduleTakesEveryScanOfTheWindow(t *testing.T) {
 		t.Fatalf("only %d scans found in the window: has its code changed?", n)
 	}
 	for scan, body := range map[string]string{
-		"/scan/zerodays":      `{"cves":["CVE-2026-82531"]}`,
+		"/scan/zerodays":      `{"domain":"example.com","cves":["CVE-2025-14847"]}`,
 		"/scan/csp-gadget":    `{"all":true}`,
 		"/scan/docker":        `{"domain":"","namespaces":"acme"}`,
 		"/scan/s3":            `{"bucket":"acme-files"}`,

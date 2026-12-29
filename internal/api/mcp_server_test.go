@@ -408,7 +408,6 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + captured_traffic (recording proxy)
 	// + retest_finding (the retester)
 	// + knowledge_pack reference tool
-	// + binary_recon (static binary recon MVP)
 	// + fix_pr (remediation fix-PR drafter)
 	// + captcha_bypass_test (CAPTCHA enforcement tester)
 	// + bulk_scan (per-platform docker sweep)
@@ -422,10 +421,10 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// then tasks + coverage became engagements = 57.
 	// + hunt_approvals, hunt_traffic and hunt_setup (everything of the Hunt pages) = 61.
 	// + finding_files (the files of a finding) = 63.
-	// + scan_nodes (remote VPSes for heavy scans) = 66.
+	// + scan_nodes (remote VPSes for heavy scans) = 65.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 66 {
-		t.Errorf("advertised tools = %d, want 66", len(mcpTools))
+	if len(mcpTools) != 65 {
+		t.Errorf("advertised tools = %d, want 65", len(mcpTools))
 	}
 }
 

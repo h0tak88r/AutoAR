@@ -281,9 +281,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Closed hosts** (`traffic/autoar_wall.go`): after 100 equal refusals in a row from one host in one task, and two minutes without any other answer, the
   recording proxy answers the agents itself with 429 and a note, and lets one request a minute through. Any other answer ends it. A person's browser, other
   hosts and other tasks are not concerned.
-- **Blood Browser** (`Dockerfile`, `scripts/blood-browser-mcp.sh`) is in the image, pinned by its checksum. The script starts it and drives
-  it with Playwright's MCP server, since its own takes no certificate of the recording proxy. It is no MCP server of the hunts until an
-  admin adds it. No MCP server gives an agent `browser_run_code_unsafe` (`server/autoar_mcp.go`).
+- **MCP servers and browsers** (`server/autoar_mcp.go`): no MCP server gives an agent `browser_run_code_unsafe`.
 - **Recorded tabs** (`traffic/autoar_recorded.go`): what a person records in a browser linked to a hunt is found by the agents of this hunt
   (`traffic_search`, `traffic_get`, `traffic_blob`, `traffic_surface`) and by the task filter of the page Traffic. The original keeps no task for
   exchanges that come from outside its proxy. The mark stands in a table of its own and `task_id` stays empty, so such an exchange is

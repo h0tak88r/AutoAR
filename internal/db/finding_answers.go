@@ -18,9 +18,10 @@ import (
 const answeredBy = "platform"
 
 var (
-	reportHosts = map[string]string{"hackerone.com": "h1", "yeswehack.com": "ywh", "bugcrowd.com": "bc", "cantina.xyz": "cantina"}
-	reportSites = map[string]string{"h1": "h1", "hackerone": "h1", "ywh": "ywh", "yeswehack": "ywh", "bc": "bc", "bugcrowd": "bc", "cantina": "cantina"}
+	reportHosts = map[string]string{"hackerone.com": "h1", "yeswehack.com": "ywh", "bugcrowd.com": "bc", "cantina.xyz": "cantina", "youtrack.jetbrains.com": "jb"}
+	reportSites = map[string]string{"h1": "h1", "hackerone": "h1", "ywh": "ywh", "yeswehack": "ywh", "bc": "bc", "bugcrowd": "bc", "cantina": "cantina", "jb": "jb", "jetbrains": "jb"}
 	bareReport  = regexp.MustCompile(`^(?:(h1|hackerone|ywh|yeswehack|bc|bugcrowd|cantina)[\s#:_-]*)?#?([0-9]{4,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`)
+	bareIssue   = regexp.MustCompile(`^(?:(?:jb|jetbrains)[\s#:_]*)?([a-z][a-z0-9_]*-[0-9]+)$`) // TW-90210, a JetBrains one
 )
 
 // ReportNames reads a finding's report link, or the bare number of a report ("H1#2401337"):
@@ -33,6 +34,13 @@ func ReportNames(ref, platform string) (site string, ids []string) {
 			if host := u.Hostname(); host == domain || strings.HasSuffix(host, "."+domain) {
 				ids = strings.Split(strings.Trim(u.Path, "/"), "/")
 				slices.Reverse(ids)
+				if s == "jb" { // ends in the title: /issue/TW-90210/the-title
+					i := slices.IndexFunc(ids, func(p string) bool { return p == "issue" || p == "issues" })
+					if i < 1 {
+						return "", nil
+					}
+					ids = ids[i-1 : i]
+				}
 				if id := u.Query().Get("report_id"); id != "" {
 					ids = append([]string{id}, ids...)
 				}
@@ -40,6 +48,9 @@ func ReportNames(ref, platform string) (site string, ids []string) {
 			}
 		}
 		return "", nil
+	}
+	if m := bareIssue.FindStringSubmatch(ref); m != nil && (m[0] != m[1] || reportSites[strings.ToLower(strings.TrimSpace(platform))] == "jb") {
+		return "jb", []string{m[1]}
 	}
 	m := bareReport.FindStringSubmatch(ref)
 	if m == nil {

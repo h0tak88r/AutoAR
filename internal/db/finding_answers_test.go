@@ -25,6 +25,14 @@ func TestReportNames(t *testing.T) {
 		{"https://hackerone.com.example.com/reports/2401337", "h1", "", ""},
 		{"https://nothackerone.com/reports/2401337", "h1", "", ""},
 		{"https://app.intigriti.com/researcher/submissions/2401337", "it", "", ""},
+		{"https://youtrack.jetbrains.com/issue/TW-90210", "", "jb", "tw-90210"},
+		{"https://youtrack.jetbrains.com/issue/TW-90210/Fix-2-of-3?focus=Comments-1", "", "jb", "tw-90210"},
+		{"https://youtrack.jetbrains.com/projects/TW/issues/TW-90210/some-title-7", "h1", "jb", "tw-90210"},
+		{"https://youtrack.jetbrains.com/issues?q=TW-90210", "jb", "", ""},
+		{"TW-90210", "jb", "jb", "tw-90210"},
+		{"JetBrains TW-90210", "", "jb", "tw-90210"},
+		{"TW-90210", "h1", "", ""},
+		{"TW-90210", "", "", ""},
 		{"", "h1", "", ""},
 	} {
 		site, ids := ReportNames(c.ref, c.platform)

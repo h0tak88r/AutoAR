@@ -476,6 +476,9 @@
  { id: 'cantina', name: 'Cantina', fields: ['token'],
  labels: { token: 'API key (Bearer)' },
  help: 'Paste a Cantina API key (cantina.xyz → Settings → API keys). AutoAR reads the findings you submitted in each contest/bounty you review, with their status and reward. Cantina has no program-list API, so only that uses this key.' },
+    { id: 'jb', name: 'JetBrains', fields: ['token'],
+      labels: { token: 'YouTrack token' },
+      help: 'JetBrains takes reports in YouTrack (youtrack.jetbrains.com). There, open your profile, Account Security, Tokens, make a token with the scope YouTrack, and paste it here. Every issue this account reported is read every 15 minutes; a new state or a new comment is a notification. Nothing is written there. Add one entry for each of your accounts.' },
  ];
  const ACCT_FIELD_LABELS = {
  username: 'Username', token: 'Token', email: 'Email', password: 'Password',

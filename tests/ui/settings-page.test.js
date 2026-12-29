@@ -87,7 +87,7 @@ const FIELDS = {
   mcp: ['mcp-token-out', 'mcp-member-label', 'mcp-member-token-out'],
   integrations: ['gmail-card'],
 };
-const LATER = ['acct-h1-label', 'acct-h1-username', 'acct-h1-email', 'acct-h1-password', 'acct-h1-token', 'acct-h1-totp_secret', 'acct-bc-token', 'acct-it-token', 'acct-ywh-totp_secret', 'acct-bizone-token', 'acct-cantina-token', 'acct-sa-email',
+const LATER = ['acct-h1-label', 'acct-h1-username', 'acct-h1-email', 'acct-h1-password', 'acct-h1-token', 'acct-h1-totp_secret', 'acct-bc-token', 'acct-it-token', 'acct-ywh-totp_secret', 'acct-bizone-token', 'acct-cantina-token', 'acct-jb-token', 'acct-sa-email',
   'acct-edit-7-username', 'acct-edit-7-token', 'acct-share-8', 'ai-provider-select', 'ai-fallback-input', 'ai-key-deepseek', 'ai-model-deepseek', 'ai-key-claudecode',
   'ai-hunt_planner_max_calls', 'ai-hunt-opencode-go', 'ai-hunt-commandcode', 'newuser-name', 'newuser-pass', 'newuser-role', 'backup-run-btn', 'backup-enabled-input', 'backup-interval-input', 'backup-keep-input',
   'backup-bucket-input', 'backup-autorestore-input', 'backup-save-btn', 'gmail-redirect', 'gmail-client-id', 'gmail-client-secret',

@@ -192,7 +192,7 @@ flowchart TD
   submitted -->|"platform's answer,<br/>every 15 minutes"| answer["Accepted, Rejected<br/>or Duplicate"]
 ```
 
-AutoAR never submits a report by itself. It reads the platform's answer through the link of the report, on HackerOne, Bugcrowd, YesWeHack and Cantina: the finding takes over the state, the severity and that a bounty was awarded, and the bell and Discord say when one of them changes (never the amount). On HackerOne it also takes over the usernames of the collaborators, and follows the reports teammates share with you. The search box of Findings finds them by name.
+AutoAR never submits a report by itself. It reads the platform's answer through the link of the report, on HackerOne, Bugcrowd, YesWeHack, Cantina and JetBrains (YouTrack): the finding takes over the state, the severity and that a bounty was awarded, and the bell and Discord say when one of them changes (never the amount). On JetBrains they also say when somebody writes a comment, and an agent reads the whole report over MCP (`submissions action=read`). On HackerOne it also takes over the usernames of the collaborators, and follows the reports teammates share with you. The search box of Findings finds them by name.
 
 ## Feature highlights
 
@@ -252,7 +252,7 @@ They are licensed [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-n
 
 ### Findings, reporting, and automation
 
-Findings combines scanner output, what hunts found, manual findings, and your reports on HackerOne, Bugcrowd, YesWeHack and Cantina in one list. The reports are read every 15 minutes. One that no finding has a link to gets a finding of its own; Found by names who sent it, Shared with everybody else on it. HackerOne names a report that a teammate sent only when you got a bounty for it; for the others, paste the links of the reports into Bulk add, one per line. Each finding has a label, a severity, a program, a report, comments and files. AutoAR writes the report with the captured requests in full, checks it, and says when it is [ready to submit](docs/REPORTS.md). It does not submit reports to bug bounty platforms.
+Findings combines scanner output, what hunts found, manual findings, and your reports on HackerOne, Bugcrowd, YesWeHack, Cantina and JetBrains in one list. The reports are read every 15 minutes. One that no finding has a link to gets a finding of its own; Found by names who sent it, Shared with everybody else on it. HackerOne names a report that a teammate sent only when you got a bounty for it; for the others, paste the links of the reports into Bulk add, one per line. Each finding has a label, a severity, a program, a report, comments and files. AutoAR writes the report with the captured requests in full, checks it, and says when it is [ready to submit](docs/REPORTS.md). It does not submit reports to bug bounty platforms.
 
 Findings are shared by the team. Members add, edit, label and delete findings, comment, write reports, sync platform reports and send findings to Discord. They do not see bounty amounts.
 
@@ -415,7 +415,7 @@ Example client configuration:
 
 The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Capabilities are grouped into a small set of action-dispatched **umbrella tools** so the surface stays compact: an admin can drive the whole platform through it — findings, reports, programs (info/add/accounts/decisions/intel), assets, scope checks, CVE/PoC workflows, tasks and engagements, hunt coverage (incl. the coverage map, resolve/skip), the Monitor page (`monitor_targets` with `kind=subdomain|port|hunter|url|js`, plus the change feed), submissions, report templates, found secrets, platform accounts, program credentials, test accounts, blind XSS, the announcements of programs, Security Lab, Money Management, whitelisted scan launches, the hunts and all pages under AutoAi (`hunt_runs`, `hunt_approvals`, `hunt_traffic`, `hunt_setup`, with the rights the token's owner has on the page), and an `admin` tool for database backups, the bounty digest, AI providers with their usage and quota, health, the activity log, checks of the saved keys, the outbound proxies (never with their login), and MCP token management. What only a person does on the page is left out: approving a CVE scan, signing in, typing or reading passwords and keys of accounts, clearing all scans and deleting domains. A test (`mcp_routes_test.go`) fails when a page gets a route that no MCP action does and no reason stands beside it. `scan_detail` returns the nuclei template a scan ran.
 
-Tools for testing by hand send only to hosts in scope: `raw_http`, `race_http` (bursts for race conditions), `waf_bypass` and `captcha_bypass_test`. Beside them, `identity_diff` compares the requests of two accounts for access-control bugs, `captured_traffic` lists and replays what the [recording proxy](#recording-proxy) saw, `apk_recon` and `binary_recon` look into apps and binaries without running them, `graph` is a map of a target's assets that agents draw, and `knowledge_pack` has a test checklist per bug class.
+Tools for testing by hand send only to hosts in scope: `raw_http`, `race_http` (bursts for race conditions), `waf_bypass` and `captcha_bypass_test`. Beside them, `identity_diff` compares the requests of two accounts for access-control bugs, `captured_traffic` lists and replays what the [recording proxy](#recording-proxy) saw, `apk_recon` looks into Android apps without running them, `graph` is a map of a target's assets that agents draw, and `knowledge_pack` has a test checklist per bug class.
 
 An admin can also issue **member tokens**. A member token does what a member can do on the pages: every tool except `money` and `captcha_solve`, and of `settings` and `admin` nothing that belongs to Users, MCP Server or Keys, nor the backups and the activity log. It never sees private scans or their findings, bounty amounts, or notices about money. It reads and controls (`scan_control`: cancel, pause, resume, run again, edit, delete) every shared scan.
 
@@ -1100,7 +1100,7 @@ AUTOAR_PIPELINE_TIMEOUT=24h
 > All of them are also in **Settings → Scans & Timeouts**, and what is saved there wins.
 
 **Restarts and deploys don't lose scans.** When AutoAR restarts, scans with a checkpoint
-(domain and subdomain workflows, global nuclei and php2shell sweeps) continue where they
+(domain and subdomain workflows, global nuclei sweeps) continue where they
 stopped. Every other scan that was running or waiting for a slot starts again from the
 beginning, with the same scan id, settings and owner; queued ones go back in the queue.
 AutoAR saves how each scan was launched so it can do this. A paused scan stays paused. A nuclei
@@ -1160,7 +1160,7 @@ The **Settings** page is the primary way to configure a running instance. Member
 
 | Tab | What you manage |
 | --- | --- |
-| **Platforms** | Bug-bounty accounts, several per platform (HackerOne, Bugcrowd, Intigriti, YesWeHack, BI.ZONE, bugbounty.sa, Cantina), each with **Test**, **Edit** and a switch. |
+| **Platforms** | Bug-bounty accounts, several per platform (HackerOne, Bugcrowd, Intigriti, YesWeHack, BI.ZONE, bugbounty.sa, Cantina, JetBrains), each with **Test**, **Edit** and a switch. |
 | **Keys** | The keys of ProjectDiscovery, Shodan, HackAdvisor and Docker Hub, the subfinder sources, and Binance and Bybit for Money. |
 | **AI Providers** | The active provider and the fallback order, keys, model and quota of each provider, the API keys and plans of Claude among them, and the plans that hunts use. |
 | **Notifications** | The Discord bot, and a channel or webhook for each kind of message, with mute and test. |

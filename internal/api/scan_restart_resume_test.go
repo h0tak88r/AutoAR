@@ -154,8 +154,6 @@ func TestInterruptedScanResumeRules(t *testing.T) {
 		{rec("nuclei", "race-pass", "running", "inprocess:nuclei target=race-pass template="+tpl), "race pass"},
 		{rec("nuclei", "global-subdomains", "running", "inprocess:nuclei target=global-subdomains template="+filepath.Join(dir, "gone.yaml")), "template is gone"},
 		{rec("nuclei", "global-subdomains", "running", "inprocess:nuclei target=global-subdomains"), "no resume support"},
-		{rec("php2shell", "global-subdomains", "running", "inprocess:php2shell target=global-subdomains php_only=true workers=60"), ""}, // checkpointed global sweep
-		{rec("php2shell", "acme.com", "running", "inprocess:php2shell target=acme.com php_only=false workers=60"), "isn't checkpointed"},
 		{rec("js", "app.acme.com", "running", "inprocess:js target=app.acme.com"), "no resume support for js"},
 	} {
 		fn, why := interruptedScanResume(c.r)

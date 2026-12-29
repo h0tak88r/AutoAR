@@ -217,7 +217,6 @@ func buildAuthEngine() *gin.Engine {
 		apiGroup.POST("/ping", func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) })
 		ok := func(c *gin.Context) { c.JSON(200, gin.H{"ok": true}) }
 		apiGroup.POST("/subdomains/nuclei/run", ok)
-		apiGroup.POST("/php2shell/run", ok)
 		apiGroup.POST("/ports/run", ok)
 		apiGroup.GET("/assets", ok) // every page but Money is open to members
 		apiGroup.POST("/scans/:id/cancel", ok)
