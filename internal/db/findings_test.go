@@ -124,7 +124,7 @@ func TestFindingStagePartition(t *testing.T) {
 			}
 		}
 		if s.remind > 0 {
-			if err := SetFindingReminder(f.ID, s.remind); err != nil {
+			if err := SetFindingReminder(f.ID, FindingReminder{At: s.remind}); err != nil {
 				t.Fatalf("seed %d SetFindingReminder: %v", i, err)
 			}
 		}

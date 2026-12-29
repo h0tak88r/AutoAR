@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/hackerone"
 	"github.com/h0tak88r/AutoAR/internal/logger"
@@ -221,6 +222,7 @@ func programWatchFastCheck(programs []ProgramSummary) {
 	// Pause/return detection runs on the FULL program list (not just scope
 	// candidates) and regardless of scope timestamps — a program that pauses
 	// without touching its scope must still announce.
+	noteProgramStates(programs)
 	programWatchPauseDiff(programs, time.Now())
 	programWatchScope(programs, time.Now())
 }
@@ -542,8 +544,8 @@ const programWatchFPKey = "PROGRAM_WATCH_FP"
 // ─── Pause / return detection ─────────────────────────────────────────────────
 // Owner directive 2026-09-29: alert when a program pauses AND when it comes
 // back. SubmissionState is already fetched for h1 (submission_state: open /
-// paused / closed), bc (accessStatus), and ywh (status "V" → open, else
-// closed); the fast loop diffs each program's state against the persisted
+// paused / closed), bc (its state), it (suspended → paused) and ywh (disabled →
+// paused); the fast loop diffs each program's state against the persisted
 // previous and announces the transition on the new-scopes channel. First
 // sighting of a program on an already-baselined platform/account is a [NEW]
 // program; a platform or account seen for the first time baselines silently.
@@ -553,6 +555,7 @@ const (
 	programWatchPauseKeyV2 = "PROGRAM_WATCH_PAUSE_STATE_V2" // pauseStore
 	programWatchPauseAlert = 12                             // max pause/return/new-program alerts per refresh cycle
 	programWatchPauseCap   = 20000                          // hard cap on remembered programs (oldest evicted first)
+	programWatchPauseAway  = time.Hour                      // missing longer from its platform's lists: it was away
 )
 
 // pauseEntry is one program's last submission state and when it was last
@@ -705,10 +708,21 @@ func visibleAccountsLine(p ProgramSummary) string {
 // transitions — and are pruned only after programWatchPruneAfter of absence.
 // A program whose alert was dropped by the cap is NOT recorded, so it is
 // announced on a later cycle instead of being baselined silently.
+//
+// A program that takes no reports when it is first seen, or seen again after its
+// platform's lists went without it, is recorded silently: its return is the news. So
+// is that of an open one that was away and that the catalog has dropped, which it does
+// only when no account's list failed.
 func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 	st := loadPauseStore(now)
 	nowUnix := now.Unix()
 	seenPairs := map[string]bool{}
+	var statuses map[string]string // the catalog's, read when a program was away
+	lastList := map[string]int64{} // platform → when any program of it was last seen
+	for k, e := range st.Programs {
+		pl, _, _ := strings.Cut(k, "|")
+		lastList[pl] = max(lastList[pl], e.T)
+	}
 
 	var alerts []string
 	var newPrograms []ProgramSummary // announced as new: each gets an engagement
@@ -736,7 +750,7 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 			for _, l := range labels {
 				announce = announce || st.Baselined[p.Platform+"|"+l]
 			}
-			if announce {
+			if announce && cur == "open" {
 				if len(alerts) >= programWatchPauseAlert {
 					dropped++
 					continue // not recorded: announced next cycle
@@ -757,7 +771,21 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 			st.Programs[key] = pauseEntry{S: cur, T: nowUnix}
 			continue
 		}
-		if kind := pauseTransition(prev.S, cur); kind != "" {
+		kind := pauseTransition(prev.S, cur)
+		if away := lastList[p.Platform]-prev.T > int64(programWatchPauseAway.Seconds()); away && kind == "paused" {
+			kind = ""
+		} else if away && cur == "open" && kind == "" && bbcatalog.CanRefresh(p.Platform) {
+			if statuses == nil {
+				var err error
+				if statuses, err = db.CatalogStatuses(); err != nil {
+					logger.GetLogger().Infof("[PROGRAM-WATCH] reading the catalog's programs: %v", err)
+				}
+			}
+			if _, listed := statuses[strings.ToLower(key)]; !listed && len(statuses) > 0 {
+				kind = "returned"
+			}
+		}
+		if kind != "" {
 			if len(alerts) >= programWatchPauseAlert {
 				dropped++
 				st.Programs[key] = pauseEntry{S: prev.S, T: nowUnix} // keep old state → re-detected next cycle
@@ -813,6 +841,27 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 	savePauseStore(st, now)
 }
 
+// noteProgramStates keeps the catalog's status of the programs that the watch sees as
+// new as the watch itself: the sync of the catalog reads the platforms a few times a day.
+func noteProgramStates(programs []ProgramSummary) {
+	statuses, err := db.CatalogStatuses()
+	for _, p := range programs {
+		cur := pauseNormalize(p.SubmissionState)
+		was, ok := statuses[strings.ToLower(p.Platform+"|"+p.Handle)]
+		if err != nil || !ok || cur == "" || pauseNormalize(was) == cur {
+			continue
+		}
+		status := cur
+		if cur == "open" {
+			status = "active"
+		}
+		err = db.SetCatalogProgramStatus(p.Platform, p.Handle, status)
+	}
+	if err != nil {
+		logger.GetLogger().Infof("[PROGRAM-WATCH] the states of the programs are not in the catalog: %v", err)
+	}
+}
+
 var (
 	programPauseStatesMu   sync.Mutex
 	programPauseStatesMemo map[string]string
@@ -820,8 +869,10 @@ var (
 )
 
 // programPauseStates returns the last known submission state per program
-// ("platform|handle", lowercase → open/paused/closed) from the pause map,
-// memoized for a minute. Used by the race/scope tags to say "[PAUSED] program
+// ("platform|handle", lowercase → open/paused/closed) from the pause map and
+// the catalog, memoized for a minute: a program is paused when either says so,
+// and a program of the catalog that the watch has not seen for a day is what
+// the catalog says. Used by the race/scope tags to say "[PAUSED] program
 // paused" instead of "IN SCOPE" for programs not accepting submissions.
 func programPauseStates() map[string]string {
 	programPauseStatesMu.Lock()
@@ -830,12 +881,25 @@ func programPauseStates() map[string]string {
 		return programPauseStatesMemo
 	}
 	out := map[string]string{}
+	statuses, err := db.CatalogStatuses()
+	if err != nil {
+		logger.GetLogger().Infof("[PROGRAM-WATCH] reading the catalog's states: %v", err)
+	}
 	if v, _ := db.GetSetting(programWatchPauseKeyV2); v != "" {
 		var st pauseStore
 		if json.Unmarshal([]byte(v), &st) == nil {
+			dayAgo := time.Now().Add(-24 * time.Hour).Unix()
 			for k, e := range st.Programs {
-				out[strings.ToLower(k)] = e.S
+				k = strings.ToLower(k)
+				if _, listed := statuses[k]; !listed || e.T > dayAgo {
+					out[k] = e.S
+				}
 			}
+		}
+	}
+	for k, status := range statuses {
+		if st := pauseNormalize(status); st == "paused" || st == "closed" {
+			out[k] = st
 		}
 	}
 	programPauseStatesMemo, programPauseStatesAt = out, time.Now()
@@ -1003,6 +1067,9 @@ const (
 func classifyWatch(p ProgramSummary, prevFP string, seen bool) (watchVerdict, string) {
 	switch pauseNormalize(p.SubmissionState) {
 	case "paused", "closed":
+		if !seen { // what it had when it was first seen is no new scope when it returns
+			return watchSkip, mergeWatchFP("", p)
+		}
 		return watchSkip, prevFP
 	}
 	if strings.TrimSpace(p.LatestTarget) == "" && p.ScopeTargets == 0 && len(p.Assets) == 0 {

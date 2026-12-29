@@ -168,9 +168,10 @@ var mcpTools = []mcpTool{
 			"report":       strProp("1 = only findings with a report link, 0 = only findings without one"),
 			"hide_closed": map[string]any{"type": "boolean",
 				"description": "leave out rejected / dup / wontfix / fixed findings; ignored when status is set"},
-			"sort":   strProp("title | host | severity | status | program | report | finder | added, with - in front the other way round, e.g. -severity; default the latest activity first"),
-			"limit":  intProp("max rows (default 50, max 500)"),
-			"offset": intProp("skip this many rows (paging)"),
+			"reminder": boolProp("only findings with a reminder (remind_at)"),
+			"sort":     strProp("title | host | severity | status | program | report | finder | added, with - in front the other way round, e.g. -severity; default the latest activity first"),
+			"limit":    intProp("max rows (default 50, max 500)"),
+			"offset":   intProp("skip this many rows (paging)"),
 		})},
 	{Name: "scope_autopilot_status",
 		Description: "Scope autopilot: when HackerOne/Bugcrowd/YesWeHack add an asset, the AI plans AutoAR scans for it, they launch (capped), and the AI reviews the results to Discord. Returns the config and recent runs (program, asset, scan type, status, findings, insight). To change how it works, pass any of enabled, platforms, daily_max, max_assets_per_update and bounty_only; the rest stays.",
@@ -251,11 +252,14 @@ var mcpTools = []mcpTool{
 		Description: "Post a finding, with its report when it has one, to the Discord findings channel.",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
 	{Name: "set_finding_reminder",
-		Description: "Set or clear a revisit reminder on a finding (e.g. a CVE a program only accepts 30-90 days after publication). days>0 schedules it that many days out (capped at 365); days=0 clears it. When due, it posts to the findings Discord and the dashboard notification bell, then clears. A reminder is its own axis — it does not change the finding's label; a finding shows it as remind_at.",
+		Description: "Remind the team of a finding at a day and time, once or again and again (the Reminder of its page): its card goes to the findings channel on Discord and a line to the dashboard's bell. Give at or days; days=0 takes the reminder away, a new one replaces it. E.g. to ask for news on a report: {id:5, at:\"2027-01-10 09:00\", timezone:\"Africa/Cairo\", repeat:\"weekly\"}. One that repeats goes on until it is taken away. A finding shows its next one as remind_at (unix); list_findings reminder=true lists all with one.",
 		InputSchema: obj(map[string]any{
-			"id":   intProp("finding id"),
-			"days": intProp("days from now (1-365); 0 clears the reminder"),
-		}, "id", "days")},
+			"id":       intProp("finding id"),
+			"at":       strProp("when: \"2027-01-10 09:00\", \"2027-01-10\" (09:00 that day), or \"09:00\" for the next time it is that late"),
+			"days":     intProp("instead of at: days from now (1-365); 0 clears the reminder"),
+			"timezone": strProp("time zone of at, e.g. Africa/Cairo (default UTC); use the operator's"),
+			"repeat":   map[string]any{"type": "string", "enum": []string{"once", "daily", "weekly", "biweekly", "monthly", "quarterly", "yearly"}, "description": "default once"},
+		}, "id")},
 	{Name: "list_scans",
 		Description: "Scans, active first (queued, running, paused — a queued scan is waiting for a free scan slot and starts on its own), then finished ones, newest first. Each row: scan_id, type, target, status, name, description. The first line counts running and queued scans.",
 		InputSchema: obj(map[string]any{
@@ -511,7 +515,7 @@ var mcpTools = []mcpTool{
 			"confirm":            strProp("changes (action=clear_changes)"),
 		}, "action")},
 	{Name: "programs",
-		Description: "Bug-bounty programs in the catalog. action=list (the Programs page; optional q in the name, platform, offers_bounty) | assets (the scope entries of all programs: q, platform, type, only=in or out) | info (one program: its scope with what is out of it, corpus subdomains, recent findings, HoF intel, your test creds redacted, and the policy text — platform h1|bc|ywh|it|sa|ext + handle; ext is the external programs, mostly on the companies' own pages: only shown until program_import adds one) | policy (the policy text alone; a very long one comes in parts, read on with offset) | search_policies (the programs whose stored policy holds every word of q) | add (add a program by hand so findings on its hosts resolve — handle, platform, scope/out_of_scope are LITERAL, optional finding_id/company/url/offers_bounty) | accounts (which of your accounts can submit to a program — platform+handle or finding_id; check=true probes live on h1/ywh) | refresh_sa (re-import bugbounty.sa programs from Notion) | decisions (which programs we hunt or skip and why; optional platform+handle filter) | add_decision (record one: platform, handle, decision, reason; optional reason_code/evidence/program_name) | intel (labels and note kept on a program; platform+handle for one, else all) | set_intel (platform, handle, and labels[] and/or note: what you leave out stays; both empty deletes it) | lookup (which programs a name, a domain or a URL belongs to: q, mode) | sync (read the catalog of all platforms again, in the background) | sync_status (how many programs and domains it has, and the last sync) | watch_status (the watch for new scopes: whether it runs, its last look, the newest asset) | watch_test (sends a test message to its Discord channel) | test_accounts (the test accounts there are, without passwords; optional handle, target, role).",
+		Description: "Bug-bounty programs in the catalog. action=list (the Programs page; optional q in the name, platform, offers_bounty) | assets (the scope entries of all programs: q, platform, type, only=in or out) | info (one program: its scope with what is out of it, corpus subdomains, recent findings, HoF intel, your test creds redacted, and the policy text — platform h1|bc|ywh|it|sa|ext + handle; ext is the external programs, mostly on the companies' own pages: only shown until program_import adds one) | policy (the policy text alone; a very long one comes in parts, read on with offset) | search_policies (the programs whose stored policy holds every word of q) | add (add a program by hand so findings on its hosts resolve — handle, platform, scope/out_of_scope are LITERAL, optional finding_id/company/url/offers_bounty) | accounts (which of your accounts can submit to a program — platform+handle or finding_id; check=true probes live on h1/ywh) | refresh_sa (re-import bugbounty.sa programs from Notion) | decisions (which programs we hunt or skip and why; optional platform+handle filter) | add_decision (record one: platform, handle, decision, reason; optional reason_code/evidence/program_name) | intel (labels and note kept on a program; platform+handle for one, else all) | set_intel (platform, handle, and labels[] and/or note: what you leave out stays; both empty deletes it) | lookup (which programs a name, a domain or a URL belongs to: q, mode; status paused, closed or gone marks one that takes no reports now, old_scope one that was matched on the last scope it showed) | sync (read the catalog of all platforms again, in the background) | sync_status (how many programs and domains it has, and the last sync) | watch_status (the watch for new scopes: whether it runs, its last look, the newest asset) | watch_test (sends a test message to its Discord channel) | test_accounts (the test accounts there are, without passwords; optional handle, target, role).",
 		InputSchema: obj(map[string]any{
 			"action":        strProp("list | assets | info | policy | search_policies | add | accounts | refresh_sa | decisions | add_decision | intel | set_intel | lookup | sync | sync_status | watch_status | watch_test | test_accounts"),
 			"offset":        intProp("where to read on (action=list, assets, policy, search_policies, lookup, test_accounts)"),
@@ -841,11 +845,12 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(fmt.Errorf("report must be 1 or 0"))
 		}
 		hideClosed, _ := args["hide_closed"].(bool)
+		reminder, _ := args["reminder"].(bool)
 		filter := db.FindingFilter{Stage: getStr("stage"), Status: getStr("status"), AI: getStr("ai"), Module: getStr("module"), Finder: getStr("finder"),
 			BugStatus: commaList(getStr("bug_status")), ReportState: commaList(getStr("report_state")),
 			ScanID: getStr("scan_id"), Target: firstNonEmptyStr(getStr("target"), getStr("host")), Q: getStr("q"), Severity: getStr("severity"), Platform: platform,
 			Program: program, Report: report, HideClosed: hideClosed, ExcludePrivate: role != mcpRoleAdmin,
-			Sort: getStr("sort"), Limit: limit, Offset: getInt("offset", 0)}
+			Sort: getStr("sort"), RemindSet: reminder, Limit: limit, Offset: getInt("offset", 0)}
 		if view := getStr("view"); view != "" && view != "list" {
 			return mcpFindingsView(role, view, getStr("by"), filter)
 		}
@@ -1172,25 +1177,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(msg + ":\n" + mcpJSON(out))
 
 	case "set_finding_reminder":
-		id := int64(getInt("id", 0))
-		days := getInt("days", -1)
-		if id == 0 || days < 0 {
-			return mcpErr(fmt.Errorf("id and days required (days=0 clears)"))
-		}
-		if days > remindMaxDays {
-			days = remindMaxDays
-		}
-		var at int64
-		if days > 0 {
-			at = time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour).Unix()
-		}
-		if err := db.SetFindingReminder(id, at); err != nil {
+		text, err := mcpRemind(args)
+		if err != nil {
 			return mcpErr(err)
 		}
-		if at > 0 {
-			return mcpText(fmt.Sprintf("reminder set for finding #%d in %d day(s)", id, days))
-		}
-		return mcpText(fmt.Sprintf("reminder cleared for finding #%d", id))
+		return mcpText(text)
 
 	case "list_notifications":
 		view, err := notificationsFor(role == mcpRoleAdmin)

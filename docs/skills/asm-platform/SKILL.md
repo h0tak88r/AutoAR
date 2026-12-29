@@ -41,7 +41,9 @@ arguments for that action/kind.
   delete`. A small one goes in as `text` or `base64`; with neither, `add` answers
   with an address that takes one file by curl, once, within 15 minutes.
 - `bulk_add_findings` — many at once. `set_finding_label` — status/label in
-  bulk. `set_finding_reminder`, `send_finding_to_discord`.
+  bulk. `send_finding_to_discord`. `set_finding_reminder` — its card on Discord
+  and a line to the bell at a day and time (`at`, `timezone`), once or again and
+  again (`repeat`); `days=0` takes it away.
 - `write_finding_report` — the report of a finding, ready to paste, with its
   readiness check. `action=write` writes it anew, `action=check` checks a text
   you changed, `action=rewrite` replaces a text of a person or an agent too,

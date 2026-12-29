@@ -255,7 +255,7 @@ Findings combines scanner output, what hunts found, manual findings, and your re
 
 Findings are shared by the team. Members add, edit, label and delete findings, comment, write reports, sync platform reports and send findings to Discord. They do not see bounty amounts.
 
-When a scan finishes, its vulnerability hits go into Findings. The new ones of medium severity and up are posted to the **Findings** channel on Discord in one message per scan: severity, title, host and link, the worst first. **Send to Discord** on a finding posts that one, with its report as a file. Links need the public address of AutoAR: `AUTOAR_PUBLIC_URL`, or the one an admin last opened it at. To stop all of it, mute the channel in **Settings → Notifications**.
+When a scan finishes, its vulnerability hits go into Findings. The new ones of medium severity and up are posted to the **Findings** channel on Discord in one message per scan: severity, title, host and link, the worst first. **Send to Discord** on a finding posts that one, with its report as a file. **Remind me** sends it to Discord and the bell at a day and time you set, once or every day, week, 2 weeks, month, 3 months or year until you remove the reminder. Links need the public address of AutoAR: `AUTOAR_PUBLIC_URL`, or the one an admin last opened it at. To stop all of it, mute the channel in **Settings → Notifications**.
 
 Scope Autopilot can plan and launch capped scans when program assets change (**Assets → Programs → Actions**). HackerOne scope updates are read by a continuous sweep that stays under H1's published 50 requests/minute limit on structured scopes (`H1_SCOPE_RPM`, default 40, capped at 45; `H1_SCOPE_WATCH=off` leaves HackerOne to the two-hourly catalog sync), so an update reaches Discord within one sweep, about 25 minutes for ~950 programs. The same sweep stores what each program has in and out of scope, which hunts and the scope check go by; the catalog sync does that for the other platforms, each in a process of its own with its own time limit. CVE Radar alerts carry the public PoC link and the AI's read of it; you review the PoC, then Race an official template or use **Run nuclei template** (also a scan type) with your own. With `CVE_SCAN_APPROVAL` on (the default) a race sends nothing until an admin has approved its template on the CVE Radar page; agents cannot approve. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the CVE Radar channel in one message. The **Ran before** column says whether anything ran against each CVE. Admins can click it to mark a CVE **Ran** (you tested it yourself, and it leaves the auto-race worklist), **Not run**, or **Auto** to go back to what the runs say. The mark also drives the filter and the counts, and agents can set it with MCP `cves action=mark`. New nuclei templates are announced and run by the [Nuclei Template Watch](#nuclei-template-watch-pdcp).
 
@@ -279,7 +279,7 @@ Fields: `domain` (with `==` also everything below a root domain), `root_domain`,
 
 Agents search the same lists with MCP `corpus action=search`. Members get what admins get, without endpoints and JavaScript files that only private scans found.
 
-The **Actions** menu of a tab holds what you can do there. Programs: find a program by name or domain, sync the catalog, scan for test credentials, the scope watch, Scope Autopilot and the Hall of Fame. Domains: [import from a platform](#bug-bounty-platform-scope-fetching). Subdomains: import a list, or get the subdomains that ProjectDiscovery's Chaos knows of a domain.
+The **Actions** menu of a tab holds what you can do there. Programs: find a program by name or domain (paused ones and those a platform no longer lists are marked), sync the catalog, scan for test credentials, the scope watch, Scope Autopilot and the Hall of Fame. Domains: [import from a platform](#bug-bounty-platform-scope-fetching). Subdomains: import a list, or get the subdomains that ProjectDiscovery's Chaos knows of a domain.
 
 The open ports are the ones that port scans and hunts found. Scans of ports start on the **Monitor** page, in the card Port Monitor: watch a target, or **Scan all live hosts now**.
 
@@ -964,7 +964,7 @@ colour for the severity. Each kind of message can have a channel of its own:
 | **Scans and hits** | Start and end of scans, nuclei hits, Blind XSS, API audits | Default |
 | **CVE Radar** | CVEs with a PoC, new nuclei templates, templates that wait for your approval | Monitors |
 | **Monitors** | Changes of subdomains, URLs, JavaScript, ports and hunters | Default |
-| **Programs and scope** | New programs, scope changes, announcements | Default |
+| **Programs and scope** | New programs, programs that pause or return, scope changes, announcements | Default |
 | **Reports** | News of your reports, digests | Monitors |
 | **Hunts and agent** | Hunts that start, end or pause themselves, what waits for your approval or answer, their findings and leaked secrets; callbacks, the AI agent | Monitors |
 | **Test credentials** | Credentials claimed or revoked, sessions that ended | Default |

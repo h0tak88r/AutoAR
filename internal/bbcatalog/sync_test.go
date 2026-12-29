@@ -836,3 +836,59 @@ func TestSyncLeavesHackerOneToTheSweep(t *testing.T) {
 		}
 	}
 }
+
+// A paused program stays in the catalog and is marked: with its scope when the platform
+// shows that, by name alone when it never did. Nothing of it is announced here, the
+// program watch does that.
+func TestSyncPausedPrograms(t *testing.T) {
+	status := func(code, handle string) string {
+		all, err := db.CatalogStatuses()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all[code+"|"+handle]
+	}
+	for _, code := range []string{"h1", "bc", "it", "ywh"} {
+		t.Run(code, func(t *testing.T) {
+			sent := messages(t)
+			fakeplatform.OpenDB(t)
+			f := fakeplatform.New(t)
+			main := f.Account(t, code, "main")
+			before(t, code, "stops", hosts("stops.example.com"), "main")
+			for _, h := range []string{"stops", "hidden", "runs"} {
+				f.Set(code+"|"+h, hosts(h+".example.com"), main)
+			}
+			f.Pause(code+"|stops", true)
+			f.Pause(code+"|hidden", true)
+			f.Break(code+"|hidden", fakeplatform.Status(http.StatusForbidden))
+			pass := func(stops, news string) {
+				t.Helper()
+				res := newResult()
+				syncPlatform(code, res)
+				res.Announce()
+				if a, b, c := status(code, "stops"), status(code, "hidden"), status(code, "runs"); a != stops || b != "paused" || c != "active" {
+					t.Errorf("stops %q, hidden %q, runs %q", a, b, c)
+				}
+				if got := sent(); len(got) > 0 != (code == "it") || code == "it" && !strings.Contains(got[0], news) {
+					t.Errorf("sent %q", got)
+				}
+				wantScope(t, code, "stops", "stops.example.com")
+				wantScope(t, code, "runs", "runs.example.com")
+				if got := catalog(t, code, "hidden"); got == nil || len(got) > 0 {
+					t.Errorf("a program whose scope cannot be read: %v, want it without hosts", got)
+				}
+			}
+			pass("paused", "Stops went from active to paused.")
+			f.Pause(code+"|stops", false)
+			pass("active", "Stops went from paused to active.")
+
+			f.Pause(code+"|stops", true)
+			if err := RefreshProgram(code, "stops"); code == "bc" != errors.Is(err, ErrPaused) || code != "bc" && err != nil {
+				t.Errorf("read for a hunt: %v", err)
+			}
+			if got := status(code, "stops"); code != "h1" && got != "paused" { // HackerOne says it in its list alone
+				t.Errorf("read for a hunt, it is %q", got)
+			}
+		})
+	}
+}

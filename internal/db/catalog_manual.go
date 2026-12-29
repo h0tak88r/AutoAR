@@ -61,7 +61,7 @@ type CatalogProgramRow struct {
 	URL     string `json:"url"`
 	Domains int    `json:"domains"`
 	InScope int    `json:"-"` // how many of Domains are in scope; only the lists fill it in
-	Changed int64  `json:"-"` // when the program was last written; only CatalogProgramsNamed fills it in
+	Changed int64  `json:"-"` // when the program was last written, 0 when its scope was never read; only CatalogProgramsNamed fills it in
 	Status  string `json:"-"` // active, paused, closed; only CatalogProgramsNamed fills it in
 }
 
@@ -190,12 +190,12 @@ func catalogProgramAt(source, handle string) (*CatalogProgram, error) {
 		return nil, err
 	}
 	var out *CatalogProgram
-	err = c.query(`SELECT id, source, company, handle, url, rewards, safe_harbor, offers_bounty, status
+	err = c.query(`SELECT id, source, company, handle, url, rewards, safe_harbor, offers_bounty, status, COALESCE(updated_at, TIMESTAMP 'epoch')
 		FROM bbp_catalog_programs WHERE source = ? AND lower(handle) = ?`,
 		func(r rowScanner) error {
 			var p CatalogProgram
 			var bounty any
-			if err := r.Scan(&p.ID, &p.Source, &p.Company, &p.Handle, &p.URL, &p.Rewards, &p.SafeHarbor, &bounty, &p.Status); err != nil {
+			if err := r.Scan(&p.ID, &p.Source, &p.Company, &p.Handle, &p.URL, &p.Rewards, &p.SafeHarbor, &bounty, &p.Status, &p.UpdatedAt); err != nil {
 				return err
 			}
 			p.OffersBounty = truthy(bounty)

@@ -150,16 +150,16 @@ func TestScopeAnswers(t *testing.T) {
 	}
 }
 
-func TestHandles(t *testing.T) {
+func TestPrograms(t *testing.T) {
 	var srv *httptest.Server
 	srv = serve(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("page[number]") == "2" {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		fmt.Fprintf(w, `{"data":[{"attributes":{"handle":"acme","offers_bounties":true}},{"attributes":{"handle":"vdp","offers_bounties":false}}],"links":{"next":%q}}`, srv.URL+"/v1/hackers/programs?page%5Bnumber%5D=2")
+		fmt.Fprintf(w, `{"data":[{"attributes":{"handle":"acme","offers_bounties":true,"submission_state":"open"}},{"attributes":{"handle":"vdp","offers_bounties":false,"submission_state":"paused"}}],"links":{"next":%q}}`, srv.URL+"/v1/hackers/programs?page%5Bnumber%5D=2")
 	})
-	if got, err := Handles("dGVzdA=="); err == nil || !slices.Equal(got, []string{"acme", "vdp"}) {
+	if got, err := Programs("dGVzdA=="); err == nil || !slices.Equal(got, []Program{{"acme", "open"}, {"vdp", "paused"}}) {
 		t.Fatalf("got %v, %v; want the pages before the failure and the failure", got, err)
 	}
 }

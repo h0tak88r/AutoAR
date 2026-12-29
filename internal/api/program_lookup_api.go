@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -24,7 +25,17 @@ type lookupResult struct {
 	MatchedDomain string   `json:"matched_domain,omitempty"`
 	MatchKind     string   `json:"match_kind,omitempty"` // domain matches: exact | wildcard | related | guess
 	InScope       *bool    `json:"in_scope,omitempty"`   // set for exact/wildcard domain matches; nil for related
+	Status        string   `json:"status,omitempty"`     // paused, closed, gone (its platform lists it no more); "" = it takes reports
+	OldScope      bool     `json:"old_scope,omitempty"`  // the platform hides the scope now: matched on the last one that was read
 	Accounts      []string `json:"accounts,omitempty"`   // your account labels that can see this program
+}
+
+// lookupStatus is the status of a program that takes no reports now.
+func lookupStatus(status string) string {
+	if status == "active" {
+		return ""
+	}
+	return status
 }
 
 // looksLikeDomain heuristically decides whether a query is a domain vs a keyword.
@@ -68,7 +79,7 @@ func apiProgramLookup(c *gin.Context) {
 				r := lookupResult{
 					Source: m.Source, Company: m.Company, Handle: m.Handle, URL: scopemod.PublicProgramURL(m.URL),
 					Rewards: m.Rewards, SafeHarbor: m.SafeHarbor, OffersBounty: m.OffersBounty,
-					MatchType: "domain", MatchedDomain: m.MatchedDomain, MatchKind: m.MatchKind,
+					MatchType: "domain", MatchedDomain: m.MatchedDomain, MatchKind: m.MatchKind, Status: lookupStatus(m.Status),
 				}
 				// A program that only lists a parent host (or "*.host" for the
 				// apex itself) is related, not a scope verdict either way.
@@ -78,6 +89,17 @@ func apiProgramLookup(c *gin.Context) {
 				}
 				out = append(out, r)
 			}
+		}
+		hidden, err := db.SearchHiddenByDomain(q, limit)
+		if err != nil {
+			log.Printf("[program-lookup] the programs whose scope is hidden: %v", err)
+		}
+		for _, m := range hidden {
+			seen["d|"+m.Source+"|"+m.Handle] = true
+			out = append(out, lookupResult{
+				Source: m.Source, Company: m.Company, Handle: m.Handle, URL: scopemod.PublicProgramURL(m.URL), OffersBounty: true,
+				MatchType: "domain", MatchedDomain: m.MatchedDomain, MatchKind: m.MatchKind, Status: m.Status, OldScope: true,
+			})
 		}
 	}
 
@@ -97,15 +119,19 @@ func apiProgramLookup(c *gin.Context) {
 			out = append(out, lookupResult{
 				Source: p.Source, Company: p.Company, Handle: p.Handle, URL: scopemod.PublicProgramURL(p.URL),
 				Rewards: p.Rewards, SafeHarbor: p.SafeHarbor, OffersBounty: p.OffersBounty,
-				MatchType: "domain", MatchedDomain: rootDomain, MatchKind: "guess",
+				MatchType: "domain", MatchedDomain: rootDomain, MatchKind: "guess", Status: lookupStatus(p.Status),
 			})
 		}
 	}
 
 	if doKeyword {
 		progs, err := db.SearchCatalogByKeyword(q, limit)
+		gone, err2 := db.SearchGoneByKeyword(q, limit)
+		if err2 != nil {
+			log.Printf("[program-lookup] the programs that are gone: %v", err2)
+		}
 		if err == nil {
-			for _, p := range progs {
+			for _, p := range append(progs, gone...) {
 				k := "k|" + p.Source + "|" + p.Handle
 				if seen[k] {
 					continue
@@ -114,7 +140,7 @@ func apiProgramLookup(c *gin.Context) {
 				out = append(out, lookupResult{
 					Source: p.Source, Company: p.Company, Handle: p.Handle, URL: scopemod.PublicProgramURL(p.URL),
 					Rewards: p.Rewards, SafeHarbor: p.SafeHarbor, OffersBounty: p.OffersBounty,
-					MatchType: "keyword",
+					MatchType: "keyword", Status: lookupStatus(p.Status),
 				})
 			}
 		}

@@ -1162,8 +1162,6 @@ func fetchBCScopeSummary(handle, programURL, token string) ProgramSummary {
 // errors instead.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const intigritiAPIBase = "https://api.intigriti.com/external/researcher/v1"
-
 // intigritiToken returns the configured Intigriti token. INTIGRITI_TOKEN is the
 // canonical name; INTIGRITI_API_KEY is accepted as an alias.
 func intigritiToken() string {
@@ -1231,7 +1229,7 @@ func fetchITProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 	offset, total := 0, 0
 
 	for {
-		listURL := fmt.Sprintf("%s/programs?limit=500&offset=%d", intigritiAPIBase, offset)
+		listURL := fmt.Sprintf("%s/external/researcher/v1/programs?limit=500&offset=%d", intigriti.APIBase, offset)
 		req, err := http.NewRequest("GET", listURL, nil)
 		if err != nil {
 			return allPrograms, err
@@ -1267,7 +1265,8 @@ func fetchITProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 
 		for _, rec := range records {
 			maxBounty := rec.Get("maxBounty.value").Int()
-			if bbpOnly && maxBounty == 0 || intigriti.Status(rec) != "active" {
+			status := intigriti.Status(rec)
+			if bbpOnly && maxBounty == 0 || status == "draft" {
 				continue
 			}
 			id := rec.Get("id").String()
@@ -1296,7 +1295,7 @@ func fetchITProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 				Name:                  name,
 				URL:                   url,
 				State:                 state,
-				SubmissionState:       "open",
+				SubmissionState:       submissionStateOf(status),
 				OffersBounties:        maxBounty > 0,
 				Currency:              "EUR",
 				LatestTargetUpdatedAt: firstGJSONString(rec, "lastUpdatedAt", "updatedAt", "lastActivityAt", "lastSolved"),
@@ -1323,6 +1322,9 @@ func enrichITScopeCounts(programs []ProgramSummary, token string) {
 	client := &http.Client{Timeout: 20 * time.Second}
 
 	for i := range programs {
+		if programs[i].SubmissionState != "open" { // Intigriti shows the scope of few of those
+			continue
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(p *ProgramSummary) {
@@ -1396,7 +1398,7 @@ func fetchITScopeSummary(client *http.Client, token, programID string) ProgramSu
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequest("GET", intigritiAPIBase+"/programs/"+url.PathEscape(programID), nil)
+		req, err := http.NewRequest("GET", intigriti.APIBase+"/external/researcher/v1/programs/"+url.PathEscape(programID), nil)
 		if err != nil {
 			return summary
 		}
