@@ -236,11 +236,11 @@ func planScheduledType(typ string, args map[string]any) (scanLaunch, error) {
 // scheduleStart reads the first run ("2026-12-26 03:00", or "03:00" for the
 // next time it is that late) in a time zone and returns it as it is stored.
 func scheduleStart(at, zone string, now time.Time) (startsAt, tz string, err error) {
-	tz = firstNonEmptyStr(strings.TrimSpace(zone), "UTC")
-	loc, err := time.LoadLocation(tz)
-	if err != nil || strings.EqualFold(tz, "local") {
-		return "", "", fmt.Errorf("unknown time zone %q: use a name like Africa/Cairo", tz)
+	loc, err := scheduleZone(zone)
+	if err != nil {
+		return "", "", err
 	}
+	tz = loc.String()
 	at = strings.Replace(strings.TrimSpace(at), " ", "T", 1)
 	if t, err := time.Parse("15:04", at); err == nil {
 		here := now.In(loc)
@@ -257,6 +257,15 @@ func scheduleStart(at, zone string, now time.Time) (startsAt, tz string, err err
 	return t.Format(scheduleTimeLayout), tz, nil
 }
 
+func scheduleZone(zone string) (*time.Location, error) {
+	zone = firstNonEmptyStr(strings.TrimSpace(zone), "UTC")
+	loc, err := time.LoadLocation(zone)
+	if err != nil || strings.EqualFold(zone, "local") {
+		return nil, fmt.Errorf("unknown time zone %q: use a name like Africa/Cairo", zone)
+	}
+	return loc, nil
+}
+
 // scheduleNext returns the first run of s after a moment, 0 when there is none.
 func scheduleNext(s *db.ScanSchedule, after time.Time) (int64, error) {
 	loc, err := time.LoadLocation(s.Timezone)
@@ -267,35 +276,40 @@ func scheduleNext(s *db.ScanSchedule, after time.Time) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	y, m, d := first.Date()
-	at := func(y int, m time.Month, d int) time.Time {
-		return time.Date(y, m, d, first.Hour(), first.Minute(), 0, 0, loc)
-	}
-	days := int(after.Sub(first) / (24 * time.Hour))
-	var nth func(i int) time.Time
-	var i int
 	switch s.Repeat {
 	case "once":
 		if first.After(after) {
 			return first.Unix(), nil
 		}
 		return 0, nil
-	case "daily":
-		nth, i = func(i int) time.Time { return at(y, m, d+i) }, days
-	case "weekly":
-		nth, i = func(i int) time.Time { return at(y, m, d+7*i) }, days/7
-	case "monthly":
-		nth = func(i int) time.Time { // the 31st is the last day in a shorter month
-			last := time.Date(y, m+time.Month(i)+1, 0, 0, 0, 0, 0, loc).Day()
-			return at(y, m+time.Month(i), min(d, last))
-		}
-		i = days / 31
-	default:
-		return 0, fmt.Errorf("repeat must be once, daily, weekly or monthly")
+	case "daily", "weekly", "monthly":
+		return repeatNext(first, s.Repeat, after).Unix(), nil
 	}
-	for i = max(0, i-1); ; i++ {
+	return 0, fmt.Errorf("repeat must be once, daily, weekly or monthly")
+}
+
+// repeatSteps are the days or the months from one time to the next.
+var repeatSteps = map[string]struct{ days, months int }{
+	"daily": {days: 1}, "weekly": {days: 7}, "biweekly": {days: 14},
+	"monthly": {months: 1}, "quarterly": {months: 3}, "yearly": {months: 12},
+}
+
+// repeatNext returns the first time after a moment of what began at first. It keeps the
+// clock of first's time zone, and the 31st is the last day in a shorter month.
+func repeatNext(first time.Time, repeat string, after time.Time) time.Time {
+	step := repeatSteps[repeat]
+	y, m, d := first.Date()
+	nth := func(i int) time.Time {
+		y, m, d := y, m, d+i*step.days
+		if step.months > 0 {
+			m += time.Month(i * step.months)
+			d = min(d, time.Date(y, m+1, 0, 0, 0, 0, 0, time.UTC).Day())
+		}
+		return time.Date(y, m, d, first.Hour(), first.Minute(), 0, 0, first.Location())
+	}
+	for i := max(0, int(after.Sub(first)/(24*time.Hour))/(step.days+31*step.months)-1); ; i++ {
 		if t := nth(i); t.After(after) {
-			return t.Unix(), nil
+			return t
 		}
 	}
 }

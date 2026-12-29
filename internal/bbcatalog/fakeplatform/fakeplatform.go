@@ -116,8 +116,8 @@ func (f *Fake) Remove(program string) {
 	delete(f.scopes, program)
 }
 
-// Pause makes Intigriti list a program as suspended, Bugcrowd hide its scope and
-// YesWeHack say that it is disabled, or ends that.
+// Pause makes a platform list a program as paused in its own words, and Bugcrowd hide
+// its scope as well, or ends that.
 func (f *Fake) Pause(program string, on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -216,21 +216,21 @@ type obj = map[string]any
 func reply(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(v) }
 
 func list(platform string, handles []string, paused map[string]bool) any {
-	items := []obj{}
+	items, state := []obj{}, map[bool]string{false: "open", true: "paused"}
 	for _, h := range handles {
 		switch platform {
 		case "h1":
-			items = append(items, obj{"attributes": obj{"handle": h}})
+			items = append(items, obj{"attributes": obj{"handle": h, "submission_state": state[paused[h]]}})
 		case "bc":
-			items = append(items, obj{"id": "id-" + h, "attributes": obj{"code": h}})
+			items = append(items, obj{"id": "id-" + h, "attributes": obj{"code": h, "engagement_type": "bug_bounty", "state": "in_progress" + map[bool]string{true: "_paused"}[paused[h]]}})
 		case "it":
 			status := "Open"
 			if paused[h] {
 				status = "Suspended"
 			}
-			items = append(items, obj{"id": "id-" + h, "status": obj{"value": status}, "webLinks": obj{"detail": "https://app.intigriti.com/auth/dashboard?redirect=/programs/acmecorp/" + h + "/detail"}})
+			items = append(items, obj{"id": "id-" + h, "status": obj{"value": status}, "maxBounty": obj{"value": 500}, "webLinks": obj{"detail": "https://app.intigriti.com/auth/dashboard?redirect=/programs/acmecorp/" + h + "/detail"}})
 		case "ywh":
-			items = append(items, obj{"slug": h, "status": "V", "disabled": paused[h]})
+			items = append(items, obj{"slug": h, "status": "V", "bounty": true, "disabled": paused[h]})
 		}
 	}
 	switch platform {

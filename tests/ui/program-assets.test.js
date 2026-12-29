@@ -73,3 +73,28 @@ test('a search for a program that finds nothing says so', async () => {
     assert.doesNotMatch(found.innerHTML, /<img|search failed/);
   }
 });
+
+test('a program that takes no reports now is found, and marked', async () => {
+  const at = { source: 'ywh', company: 'Acme', handle: 'acme', url: 'https://example.com/acme', match_type: 'domain', match_kind: 'exact', matched_domain: 'acme.example' };
+  const results = [
+    { ...at, in_scope: true }, { ...at, in_scope: true, status: 'paused' }, { ...at, source: 'bc', status: 'paused', old_scope: true },
+    { ...at, source: 'h1', status: 'gone', old_scope: true }, { ...at, source: 'h1', match_type: 'keyword', status: 'closed' }, { ...at, source: 'it', match_type: 'keyword', status: EVIL },
+  ];
+  const p = await page({ files: ['program-lookup.js'], api: { '/api/assets/program-lookup': { query: 'acme.example', results }, '/api/assets/catalog-status': { programs: 3, domains: 9 } } });
+  const form = { elements: { q: { value: 'acme.example', focus() {} } }, addEventListener(_, fn) { this.submit = fn; } };
+  const found = { innerHTML: '' };
+  p.window.AssetsPage.dialog = () => ({ isConnected: true, querySelector: (sel) => ({ form, '[data-pl-results]': found })[sel] || {} });
+  await p.window.ProgramLookup.open();
+  form.submit({ preventDefault() {} });
+  await p.rest();
+  const lines = found.innerHTML.split('<li>').slice(1).map((l) => l.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+  assert.deepEqual(lines, [
+    'Acme YesWeHack lists acme.example In scope',
+    'Acme YesWeHack Paused lists acme.example In scope',
+    'Acme Bugcrowd Paused listed acme.example when its scope was last read',
+    'Acme HackerOne No longer listed listed acme.example when its scope was last read',
+    'Acme HackerOne Closed',
+    'Acme Intigriti',
+  ]);
+  assert.doesNotMatch(found.innerHTML, /<img|undefined/);
+});

@@ -105,13 +105,19 @@ func Scope(auth, handle string) ([]Asset, error) {
 	return out, nil
 }
 
-// Handles lists every program the token sees, with or without bounties. With an
-// error it returns the pages read before it.
-func Handles(auth string) ([]string, error) {
-	var out []string
+// Program is one entry of the program list.
+type Program struct {
+	Handle string
+	State  string // open, paused, ...
+}
+
+// Programs lists every program the token sees, with or without bounties and also the
+// paused ones. With an error it returns the pages read before it.
+func Programs(auth string) ([]Program, error) {
+	var out []Program
 	err := pages(auth, APIBase+"/v1/hackers/programs?page%5Bsize%5D=100", func() {}, func(item gjson.Result) {
 		if h := item.Get("attributes.handle").Str; h != "" {
-			out = append(out, h)
+			out = append(out, Program{Handle: h, State: item.Get("attributes.submission_state").Str})
 		}
 	})
 	return out, err

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -237,6 +239,61 @@ func TestAttachProgramURLs(t *testing.T) {
 	for i, f := range rows {
 		if f.ProgramURL != want[i] {
 			t.Errorf("row %d (%s %s): %q, want %q", i, f.Platform, f.Program, f.ProgramURL, want[i])
+		}
+	}
+}
+
+// The search has the programs that take no reports now, and says so. Of one whose scope
+// the platform hides, or that it lists no more, the last scope that was read is searched;
+// that is no verdict for a host.
+func TestProgramLookupMarksPausedPrograms(t *testing.T) {
+	withTestDB(t)
+	save := func(source, handle, status string, hosts ...string) {
+		t.Helper()
+		var domains []db.CatalogDomain
+		for _, h := range hosts {
+			domains = append(domains, db.CatalogDomain{Domain: h, InScope: true})
+		}
+		if err := db.SaveCatalogProgram(db.CatalogProgram{Source: source, Handle: handle, Company: "Acme " + handle, Status: status, OffersBounty: true}, domains); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("h1", "runs", "", "acme.example")
+	save("ywh", "off", "paused", "*.acme.example", "acme.example")
+	save("bc", "hides", "paused")
+	for _, p := range [][2]string{{"bc", "hides"}, {"h1", "left"}} {
+		if err := db.ReplaceProgramScopeFor(p[0], p[1], []db.ProgramScopeAsset{{ProgramName: "Acme " + p[1], Asset: "acme.example", AssetType: "url", InScope: true}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.ReplaceProgramScopeFor(p[0], p[1], nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := findingsRouter()
+	r.GET("/api/assets/program-lookup", apiProgramLookup)
+	for q, want := range map[string][]string{
+		"acme.example": {"bc hides paused old", "h1 left gone old", "h1 runs in", "ywh off paused in"},
+		"acme":         {"bc hides paused", "h1 left gone", "h1 runs", "ywh off paused"},
+	} {
+		w, out := doJSON(r, http.MethodGet, "/api/assets/program-lookup?q="+q, "")
+		var got []string
+		for _, res := range out["results"].([]any) {
+			m := res.(map[string]any)
+			line := fmt.Sprintf("%v %v", m["source"], m["handle"])
+			if m["status"] != nil {
+				line += " " + m["status"].(string)
+			}
+			if m["old_scope"] == true {
+				line += " old"
+			}
+			if in, ok := m["in_scope"].(bool); ok && in {
+				line += " in"
+			}
+			got = append(got, line)
+		}
+		slices.Sort(got)
+		if w.Code != http.StatusOK || !slices.Equal(got, want) {
+			t.Errorf("%s: %d %q, want %q", q, w.Code, got, want)
 		}
 	}
 }

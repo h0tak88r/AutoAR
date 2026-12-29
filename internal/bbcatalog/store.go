@@ -1,7 +1,6 @@
 package bbcatalog
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"net/url"
@@ -32,7 +31,7 @@ func StoreProgram(code string, p Program) error {
 	if handle == "" {
 		return fmt.Errorf("no program in %q", p.Url)
 	}
-	public := scopemod.PublicProgramURL(p.Url)
+	entry := catalogEntry(code, p)
 	p.OutOfScope = oneHostEach(p.OutOfScope)
 	var assets []db.ProgramScopeAsset
 	add := func(elements []bbscope.ScopeElement, inScope bool) {
@@ -41,7 +40,7 @@ func StoreProgram(code string, p Program) error {
 			// Postgres indexes at most 2,700 bytes; what is longer is a sentence.
 			target = strings.ToValidUTF8(target[:min(len(target), 2000)], "")
 			if !noEntry[target] {
-				assets = append(assets, db.ProgramScopeAsset{ProgramName: titleize(handle), ProgramURL: public,
+				assets = append(assets, db.ProgramScopeAsset{ProgramName: entry.Company, ProgramURL: entry.URL,
 					Asset: target, AssetType: el.Category, InScope: inScope})
 			}
 		}
@@ -63,8 +62,7 @@ func StoreProgram(code string, p Program) error {
 	if err := db.ReplaceProgramScopeFor(code, handle, assets); err != nil {
 		return err
 	}
-	return db.SaveCatalogProgram(db.CatalogProgram{Source: code, Company: titleize(handle), Handle: handle,
-		URL: public, OffersBounty: true, Status: p.Status}, domains)
+	return db.SaveCatalogProgram(entry, domains)
 }
 
 // oneHostEach makes an entry of every host in one that lists several and says nothing
@@ -190,12 +188,56 @@ func ListPrograms(code string, res *SyncResult) []*Listed {
 	}); err != nil {
 		res.fail("%s: storing which account sees which program: %v", code, err)
 	}
+	if err := noteListed(code, programs, res); err != nil {
+		res.fail("%s: %v", code, err)
+	}
 	if len(failed) == 0 {
 		if err := removeUnlisted(code, byHandle, res); err != nil {
 			res.fail("%s: %v", code, err)
 		}
 	}
 	return programs
+}
+
+// noteListed keeps the state of every listed program in the catalog, and the program
+// itself when its scope cannot be read: the platforms hide that of many paused programs,
+// and those are looked up by name all the same.
+func noteListed(code string, programs []*Listed, res *SyncResult) error {
+	catalog, err := db.CatalogProgramsBySource(code)
+	if err != nil {
+		return err
+	}
+	stored, err := db.ProgramScopeReads(code)
+	if err != nil {
+		return err
+	}
+	known := map[string]db.CatalogProgram{}
+	for handle, p := range catalog {
+		known[strings.ToLower(handle)] = p
+	}
+	for _, l := range programs {
+		p, key := l.seenBy[0].program, strings.ToLower(l.Handle)
+		was, ok := known[key]
+		switch {
+		case !ok:
+			err = db.NoteCatalogProgram(catalogEntry(code, p))
+		case p.Status != "" && p.Status != was.Status:
+			err = db.SetCatalogProgramStatus(code, l.Handle, p.Status)
+			if code == "it" { // the program watch tells it of the other platforms
+				res.changed(code, was, stored[key], "went from "+was.Status+" to "+p.Status+".")
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// catalogEntry is a program's row in the catalog, without its hosts.
+func catalogEntry(code string, p Program) db.CatalogProgram {
+	return db.CatalogProgram{Source: code, Company: titleize(p.handle()), Handle: p.handle(),
+		URL: scopemod.PublicProgramURL(p.Url), OffersBounty: true, Status: p.Status}
 }
 
 // removeUnlisted takes the programs that are in no account's list any more out of
@@ -244,11 +286,6 @@ func syncPlatform(code string, res *SyncResult) {
 		res.fail("%s: %v", code, err)
 		return
 	}
-	catalog, err := db.CatalogProgramsBySource(code)
-	if err != nil {
-		res.fail("%s: %v", code, err)
-		return
-	}
 	of := func(l *Listed) db.ProgramScopeRead { return stored[strings.ToLower(l.Handle)] }
 	sort.SliceStable(programs, func(i, j int) bool { return of(programs[i]).ReadAt < of(programs[j]).ReadAt })
 
@@ -259,9 +296,6 @@ func syncPlatform(code string, res *SyncResult) {
 			failed++
 			logger.GetLogger().Warnf("[CATALOG-SYNC] %s %s: %v", code, p.handle(), err)
 			return
-		}
-		if was, now := catalog[p.handle()], cmp.Or(p.Status, "active"); was.ID > 0 && was.Status != now {
-			res.changed(code, was, stored[strings.ToLower(p.handle())], "went from "+was.Status+" to "+now+".")
 		}
 		res.Sources[code]++
 		res.Programs++
@@ -389,6 +423,11 @@ func RefreshProgram(code, handle string) error {
 			return nil
 		}
 		logger.GetLogger().Warnf("[CATALOG-SYNC] %s/%s %s: %v", code, visibilityName(*a), handle, err)
+		if errors.Is(err, ErrPaused) {
+			if err := db.SetCatalogProgramStatus(code, handle, "paused"); err != nil {
+				return err
+			}
+		}
 		saw := slices.Contains(sees, visibilityName(*a))
 		if errors.Is(err, ErrNotVisible) {
 			gone = gone || saw

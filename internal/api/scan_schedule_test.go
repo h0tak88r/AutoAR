@@ -83,6 +83,21 @@ func TestScheduleNext(t *testing.T) {
 	}
 }
 
+func TestRepeatNext(t *testing.T) {
+	for _, c := range []struct{ first, repeat, after, want string }{
+		{"2026-12-28T09:00:00Z", "biweekly", "2026-12-28T09:00:00Z", "2027-01-11T09:00:00Z"},
+		{"2026-12-28T09:00:00Z", "biweekly", "2027-02-01T00:00:00Z", "2027-02-08T09:00:00Z"},
+		{"2026-11-30T09:00:00Z", "quarterly", "2026-12-01T00:00:00Z", "2027-02-28T09:00:00Z"},
+		{"2026-11-30T09:00:00Z", "quarterly", "2027-02-28T09:00:00Z", "2027-05-30T09:00:00Z"},
+		{"2028-02-29T09:00:00Z", "yearly", "2028-02-29T09:00:00Z", "2029-02-28T09:00:00Z"},
+		{"2028-02-29T09:00:00Z", "yearly", "2031-12-31T00:00:00Z", "2032-02-29T09:00:00Z"},
+	} {
+		if got := repeatNext(mustTime(t, c.first), c.repeat, mustTime(t, c.after)); !got.Equal(mustTime(t, c.want)) {
+			t.Errorf("%s from %s after %s = %s, want %s", c.repeat, c.first, c.after, got, c.want)
+		}
+	}
+}
+
 func TestScheduleStart(t *testing.T) {
 	now := mustTime(t, "2026-12-25T02:30:00Z") // 04:30 in Cairo
 	for at, want := range map[string]string{"05:00": "2026-12-25T05:00", "03:00": "2026-12-26T03:00", "2027-01-02 03:15": "2027-01-02T03:15"} {

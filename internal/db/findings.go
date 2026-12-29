@@ -48,6 +48,10 @@ type Finding struct {
 	// RemindAt is a unix time to resurface this finding (0 = none) — e.g. a CVE
 	// a program only accepts 30-90 days after publication.
 	RemindAt int64 `json:"remind_at,omitempty"`
+	// A reminder that comes again: how often, and its first time in its time zone.
+	RemindRepeat string `json:"remind_repeat,omitempty"`
+	RemindStart  string `json:"remind_start,omitempty"`
+	RemindZone   string `json:"remind_zone,omitempty"`
 	// Owner is who on the team is working this finding (free text, e.g. a
 	// handle). "" = unassigned. Set from the Findings grid; group/filter on it.
 	Owner string `json:"owner,omitempty"`
@@ -174,7 +178,7 @@ type FindingFilter struct {
 	ExcludePrivate bool
 }
 
-const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at, f.owner, f.reproduction_count, f.bug_status, f.hunt_id, f.hunt_name, f.hunt_check`
+const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at, f.remind_repeat, f.remind_start, f.remind_zone, f.owner, f.reproduction_count, f.bug_status, f.hunt_id, f.hunt_name, f.hunt_check`
 
 // The stored judgement joined onto a finding. ai_triage is created alongside
 // findings (see findingDB) so the join never meets a missing table.
@@ -281,6 +285,9 @@ var findingSchema = []string{
 		evidence TEXT NOT NULL DEFAULT '',
 		last_seen BIGINT NOT NULL DEFAULT 0,
 		remind_at BIGINT NOT NULL DEFAULT 0,
+		remind_repeat TEXT NOT NULL DEFAULT '',
+		remind_start TEXT NOT NULL DEFAULT '',
+		remind_zone TEXT NOT NULL DEFAULT '',
 		reproduction_count BIGINT NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status)`,
@@ -298,6 +305,9 @@ func findingsMigrate(c triageConn) error {
 	if err := addColumns(c, "findings", append(columns,
 		`last_seen BIGINT NOT NULL DEFAULT 0`,
 		`remind_at BIGINT NOT NULL DEFAULT 0`,
+		`remind_repeat TEXT NOT NULL DEFAULT ''`,
+		`remind_start TEXT NOT NULL DEFAULT ''`,
+		`remind_zone TEXT NOT NULL DEFAULT ''`,
 		`owner TEXT NOT NULL DEFAULT ''`,
 		`reproduction_count BIGINT NOT NULL DEFAULT 0`,
 		`bug_status TEXT NOT NULL DEFAULT ''`,
@@ -310,6 +320,7 @@ func findingsMigrate(c triageConn) error {
 	// One finding per scanner hit; manual findings (fkey '') are exempt.
 	_ = c.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_fkey ON findings(fkey) WHERE fkey <> ''`)
 	_ = c.exec(`CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id)`)
+	_ = c.exec(`CREATE INDEX IF NOT EXISTS idx_findings_remind ON findings(remind_at) WHERE remind_at > 0`)
 	// Member reads filter on it, so it must exist before the first one.
 	_ = c.exec(privateScansSchema)
 	// Every read joins the platform's answer.
@@ -665,7 +676,7 @@ func scanFinding(r rowScanner, detail bool) (*Finding, error) {
 	dest := []any{&f.ID, &f.Title, &f.CVE, &f.Host, &f.Program, &f.Platform,
 		&f.Severity, &f.CVSS, &f.Source, &f.Status, &f.ReportRef, &f.PocRef, &f.Notes, &f.ReportMD,
 		&f.FirstSeen, &f.UpdatedAt, &f.FKey, &f.ScanID, &f.Module, &f.TemplateID, &f.MatchedAt, &f.LastSeen,
-		&f.ProgramMatch, &f.RemindAt, &f.Owner, &f.ReproductionCount, &bugStatus, &f.HuntID, &f.HuntName, &f.HuntCheck, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
+		&f.ProgramMatch, &f.RemindAt, &f.RemindRepeat, &f.RemindStart, &f.RemindZone, &f.Owner, &f.ReproductionCount, &bugStatus, &f.HuntID, &f.HuntName, &f.HuntCheck, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
 		&ai.Scope, &ai.ScopeProgram, &ai.HumanVerdict, &ai.NotifiedAt, &ai.NotifyNote, &ai.Provider, &ai.Model,
 		&ai.ReplayStatus, &ai.UpdatedAt, &hasReport, &f.BugStatus, &f.ReportState}
 	if detail {

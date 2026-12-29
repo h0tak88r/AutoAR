@@ -38,14 +38,28 @@ type Program struct {
 	Title       string `json:"title"`
 	Bounty      bool   `json:"bounty"`
 	Disabled    bool   `json:"disabled"`
+	Archived    bool   `json:"archived"`
 	Public      bool   `json:"public"`
 	Status      string `json:"status"`
 	ScopesCount int    `json:"scopes_count"`
 	LastUpdate  string `json:"last_update_at"`
 }
 
-// Programs lists every running program the token sees. With an error it returns
-// the pages read before it.
+// State is "active", "paused" for a program that is switched off for now, or "closed".
+func (p Program) State() string {
+	switch {
+	case p.Archived:
+		return "closed"
+	case p.Disabled:
+		return "paused"
+	case p.Status != "" && p.Status != "V": // V is validated: it runs
+		return "closed"
+	}
+	return "active"
+}
+
+// Programs lists every program the token sees, also those that take no reports now (see
+// State). With an error it returns the pages read before it.
 func Programs(token string) ([]Program, error) {
 	var out []Program
 	for page, last := 1, 1; page <= last; page++ {
@@ -67,7 +81,7 @@ func Programs(token string) ([]Program, error) {
 			return out, fmt.Errorf("YesWeHack returned no programs on page %d of %d", page, last)
 		}
 		for _, p := range list.Items {
-			if p.Slug != "" && !p.Disabled {
+			if p.Slug != "" {
 				out = append(out, p)
 			}
 		}

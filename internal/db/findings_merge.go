@@ -235,19 +235,46 @@ func CatalogProgramsByHandle(handles []string) (map[string][]CatalogProgram, err
 	return out, err
 }
 
-// SetFindingReminder sets (or clears, at=0) the time to resurface a finding.
+// FindingReminder says when a finding resurfaces. The zero value is none.
+type FindingReminder struct {
+	At     int64  // the next time
+	Repeat string // how often it comes again, "" = once
+	Start  string // the first time ("2026-12-26T09:00") in Zone: the later ones go by it
+	Zone   string
+}
+
+// SetFindingReminder sets (or clears) the time to resurface a finding.
 // updated_at is untouched so setting a reminder doesn't reorder the list.
-func SetFindingReminder(id, at int64) error {
+func SetFindingReminder(id int64, r FindingReminder) error {
 	c, _, err := findingDB()
 	if err != nil {
 		return err
 	}
-	return c.exec(`UPDATE findings SET remind_at = ? WHERE id = ?`, at, id)
+	return c.exec(`UPDATE findings SET remind_at = ?, remind_repeat = ?, remind_start = ?, remind_zone = ? WHERE id = ?`, r.At, r.Repeat, r.Start, r.Zone, id)
+}
+
+// FindingReminded moves a reminder that was sent on to its next time, 0 = it was the
+// last one. One that was changed meanwhile stays as it is.
+func FindingReminded(f *Finding, next int64) error {
+	c, _, err := findingDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`UPDATE findings SET remind_at = ? WHERE id = ? AND remind_at = ?`, next, f.ID, f.RemindAt)
 }
 
 // DueFindingReminders returns findings whose reminder has arrived (remind_at
 // in (0, now]), oldest-due first.
 func DueFindingReminders(now int64, limit int) ([]*Finding, error) {
+	c, _, err := findingDB()
+	if err != nil {
+		return nil, err
+	}
+	due := false // the list below is a heavy query for every minute
+	err = c.query(`SELECT 1 FROM findings WHERE remind_at > 0 AND remind_at <= ? LIMIT 1`, func(rowScanner) error { due = true; return nil }, now)
+	if err != nil || !due {
+		return nil, err
+	}
 	rows, _, err := ListFindings(FindingFilter{RemindDueBefore: now, Limit: limit})
 	return rows, err
 }

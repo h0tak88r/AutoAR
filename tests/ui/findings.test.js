@@ -1145,6 +1145,51 @@ test('the menu of a finding: Discord, its scan or hunt, sharing and deleting', a
   assert.deepEqual(odd.$$('#fx-panel .eg-menu-item').map((e) => e.textContent), ['Copy link', 'Copy ID', 'Share with a collaborator', 'Delete']);
 });
 
+test('a reminder: at a day and time, once or again and again, changed and taken away', async () => {
+  const f = finding({ title: 'SSRF' });
+  let made = 0;
+  const p = await page({ at: '/findings/5', items: [f], answers: { 'POST /api/findings/5/remind': (b) => (b.days === 0
+    ? { id: 5, remind_at: 0, remind_repeat: '', remind_start: '', remind_zone: '' }
+    : b.at.startsWith('2020') ? new Error('that time has passed')
+      : { id: 5, remind_at: made = new Date(b.at.replace(' ', 'T')).getTime() / 1000, remind_repeat: b.repeat, remind_start: b.at.replace(' ', 'T'), remind_zone: b.timezone }) } });
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const said = (often) => new Date(made * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) + often;
+  const field = (name) => p.$(`.ff-dialog [name="${name}"]`);
+  assert.equal(p.text('#fx-p-remind'), '');
+  assert.equal(p.$$('.fx-bell').length, 0);
+
+  // It starts with tomorrow at nine and does not repeat.
+  await p.click('.fx-panel-head [data-fx="remind"]');
+  const day = new Date(Date.now() + 86400000);
+  assert.deepEqual([field('date').value, field('time').value, field('repeat').value],
+    [[day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, '0')).join('-'), '09:00', '']);
+  assert.deepEqual(p.$$('.ff-dialog option').map((o) => o.textContent), ['Does not repeat', 'Every day', 'Every week', 'Every 2 weeks', 'Every month', 'Every 3 months', 'Every year']);
+  p.fill({ date: '2020-01-01' });
+  await p.submit();
+  assert.match(p.text('.ff-err'), /that time has passed/);
+  p.fill({ date: '2099-01-31', time: '18:30', repeat: 'monthly' });
+  await p.submit();
+  assert.deepEqual(p.sent('POST /api/findings/5/remind').at(-1)[1], { at: '2099-01-31 18:30', timezone: zone, repeat: 'monthly' });
+  assert.equal(p.$('#fx-p-remind .fx-edit').textContent, said(', every month'));
+  assert.equal(p.$('.fx-bell').attrs.title, `Reminder: ${said(', every month')}`);
+
+  // Changed: one that repeats shows its first day, also when it has moved on since.
+  await p.click('#fx-p-remind .fx-edit');
+  assert.deepEqual([field('date').value, field('time').value, field('repeat').value], ['2099-01-31', '18:30', 'monthly']);
+  p.fill({ repeat: '' });
+  await p.submit();
+  assert.equal(p.$('#fx-p-remind .fx-edit').textContent, said(''));
+
+  await p.click('[data-fx="unremind"]');
+  assert.deepEqual(p.sent('POST /api/findings/5/remind').at(-1)[1], { days: 0 });
+  assert.equal(p.text('#fx-p-remind'), '');
+  assert.equal(p.$$('.fx-bell').length, 0);
+
+  const odd = await page({ at: '/findings/5', items: [finding({ remind_at: 4073652000, remind_repeat: EVIL, remind_start: EVIL, remind_zone: EVIL })] });
+  await odd.click('#fx-p-remind .fx-edit');
+  assert.ok(odd.$('.ff-dialog'));
+});
+
 test('the link and the number of a finding are copied, and shown when the browser refuses', async () => {
   const p = await page({ at: '/findings/5' });
   await p.click('[data-fx="copy-link"]');
@@ -1235,9 +1280,9 @@ test('the page has the few things that were asked for and none of the old ones',
     poc_ref: 'https://poc.example.com', remind_at: 1766361600, last_seen: 1766361600, report_md: 'Text', scan_id: 's1', module: 'nuclei', template_id: 't', collab: { bounty: 900 } });
   const p = await page({ at: '/findings/5', items: [all] });
   assert.deepEqual(p.$$('#fx-panel h3').map((e) => e.textContent), ['Report', 'Files', 'Comments']);
-  assert.deepEqual(p.$$('.fx-fields span').map((e) => e.textContent).filter((t) => /^[A-Z][a-z]+( link)?$/.test(t)), ['Status', 'Report', 'Severity', 'Program', 'Host', 'Report link']);
-  assert.deepEqual(p.$$('#fx-panel button').map((e) => e.textContent).filter(Boolean), ['Send to Discord', 'Copy link', 'Copy ID', 'Open scan', 'Share with a collaborator', 'Delete', 'Copy for HackerOne', 'Edit', 'Add files', 'Comment']);
-  const words = /\b(submit\b|agent|validat|AI\b|verdict|evidence|traffic|track|source|reference|model|re-?check|remind|owner|PoC|seen|CVE|CVSS|fix PR|bounty|confidence)/i;
+  assert.deepEqual(p.$$('.fx-fields span').map((e) => e.textContent).filter((t) => /^[A-Z][a-z]+( link)?$/.test(t)), ['Status', 'Report', 'Severity', 'Program', 'Host', 'Report link', 'Reminder']);
+  assert.deepEqual(p.$$('#fx-panel button').map((e) => e.textContent).filter((t) => t && !/^Dec 2[12], 2025/.test(t)), ['Remind me', 'Send to Discord', 'Copy link', 'Copy ID', 'Open scan', 'Share with a collaborator', 'Delete', 'Copy for HackerOne', 'Edit', 'Add files', 'Comment']);
+  const words = /\b(submit\b|agent|validat|AI\b|verdict|evidence|traffic|track|source|reference|model|re-?check|owner|PoC|seen|CVE|CVSS|fix PR|bounty|confidence)/i;
   assert.doesNotMatch(p.$('#view-findings').textContent.replace(/Submissions|Ready to submit/g, ''), words);
   for (const e of p.$('#view-findings').all()) assert.doesNotMatch([e.attrs.title, e.attrs.placeholder, e.attrs['aria-label']].join(' '), words);
   assert.doesNotMatch(read('pages/findings.js'), /isAdmin|_me\b/, 'members see the same page');

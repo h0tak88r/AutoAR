@@ -46,10 +46,11 @@ func huntProgramRead(platform, handle string) (p *huntProgram, note string, herr
 		}
 		return p, note, nil
 	}
-	if age < huntScopeFresh {
+	if age < huntScopeFresh && p.Inactive == "" { // a paused one may be open by now
 		return p, "", nil
 	}
 	err := readHuntScope(p.source, p.id.Handle)
+	programPauseStatesInvalidate() // the platform has just told that too
 	if err == nil {
 		p, herr = huntProgramFor(platform, handle)
 		return p, "", herr
