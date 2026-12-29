@@ -51,8 +51,8 @@ func TestBrowserSessionsToolRegistrationAndSafety(t *testing.T) {
 	if hasBrowserSessions(WithWireRecorder(t.Context(), &fakeWireRecorder{})) {
 		t.Fatal("browser_sessions should not exist when recorder lacks sessionVaultReader")
 	}
-	if !hasBrowserSessions(m.ctx) {
-		t.Fatal("browser_sessions must be registered when Traffic recorder is attached")
+	if hasBrowserSessions(m.ctx) { // AutoAR: the original offers it here
+		t.Fatal("browser_sessions is offered, but nothing fills the store it lists")
 	}
 
 	_, err := m.tr.Sessions().Upsert(traffic.SessionUpsert{
