@@ -522,6 +522,10 @@ at a time. No request comes for a host that a block rule or the program excludes
 that is always closed: these stay closed whatever is asked. All this is the same with the target gate off: off only means that no tool
 call waits for you.
 
+You are asked about hosts a call connects to, not about names it only sends: a URL inside the body of a raw request opens no request.
+**Allow** on a name without an address opens nothing. The request closes then and says why; when the lookup only failed for the moment
+it stays open, and you can press Allow again or Deny.
+
 **Approve new hosts automatically**, in New hunt and on the tab **Overview**, opens a host the moment the hunt asks for it, and at once
 those that already wait. It is off until you switch it on, for one hunt at a time, and whoever may approve a host may do that. What is
 excluded, private or always closed stays closed, and so does a host that you refused; one that you closed again waits for your click.

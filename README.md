@@ -16,6 +16,11 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.30.2
+
+- **No approvals for hosts inside a payload:** a hunt asked to open the host `x` because a test value such as `https://x'or'1'='1.example.com` stood in the body of a raw request. It now asks only for hosts that a request connects to or that can route it. What is checked when the request is sent is the same as before.
+- **Allow on a name without an address** closes the request and says why, instead of failing again and again.
+
 ## New in 7.30.1
 
 - **A CAPTCHA solved for a hunt's workers:** a worker that meets a CAPTCHA on a page in scope asks for the token with the new `captcha_solve` tool. AutoAR solves it with the solver set in Settings (2captcha, anti-captcha or capsolver) and the key stays there. Sensors that keep their own challenge in the browser, such as PerimeterX, are not solved this way.

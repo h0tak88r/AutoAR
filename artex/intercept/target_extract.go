@@ -127,6 +127,8 @@ func extractDeclared(toolName string, input []byte) targetList {
 		}
 	case "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract":
 		out.addProbed(input)
+	case "RawHTTP", "RaceHTTP":
+		out.scanWire(input)
 	default:
 		out.scanStrings(input)
 	}
