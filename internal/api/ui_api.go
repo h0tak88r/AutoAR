@@ -301,6 +301,7 @@ type UpdateSettingsBody struct {
 	CommandCodeKey   string  `json:"commandcode_key"`
 	OpenCodeGoModel  *string `json:"opencode_go_model,omitempty"`
 	CommandCodeModel *string `json:"commandcode_model,omitempty"`
+	OpenScaleModel   *string `json:"openscale_model,omitempty"`
 	VercelModel      *string `json:"vercel_model,omitempty"`
 	MillionSeekModel *string `json:"millionseek_model,omitempty"`
 	CommandCodeMOAT  *bool   `json:"commandcode_moat,omitempty"` // pay from its credits, not from the plan
@@ -666,6 +667,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel("ANTHROPIC_MODEL", body.AnthropicModel)
 	saveModel("OPENCODE_GO_MODEL", body.OpenCodeGoModel)
 	saveModel("COMMANDCODE_MODEL", body.CommandCodeModel)
+	saveModel("OPENSCALE_MODEL", body.OpenScaleModel)
 	saveModel("VERCEL_MODEL", body.VercelModel)
 	saveModel("MILLIONSEEK_MODEL", body.MillionSeekModel)
 	saveModel(brain.ClaudeCodeModelEnv, body.ClaudeCodeModel)

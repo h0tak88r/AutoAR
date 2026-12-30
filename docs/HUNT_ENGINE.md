@@ -80,7 +80,7 @@ An agent without one is on **Automatic**, and its tile says what that is right n
 | Report writer | writes the report of each new finding | same |
 | Vulnerability Retest | the button Retest on a finding | same |
 
-- **Providers to choose from**: Command Code, Vercel, 100millionseek, OpenRouter, OpenCode Zen, OpenCode Go, DeepSeek and Z.ai with a
+- **Providers to choose from**: Command Code, OpenScale, Vercel, 100millionseek, OpenRouter, OpenCode Zen, OpenCode Go, DeepSeek and Z.ai with a
   key in Settings ▸ AI Providers, your Claude plan, and the models you added yourself on the page LLM. Gemini and the Claude API
   speak another language than the hunt engine, so they are not on the list.
 - **The model** comes from the provider's list, without those that cannot use tools. You can type another name.
@@ -108,6 +108,10 @@ request for up to 90 days and share it as training data, and a hunt's requests h
 cookies and the bugs it found. It takes 10 calls a minute on Starter, 20 on Builder and 40 on Scale, and an agent at work makes
 about five. That is enough for 1, 2 and 5 workers. Calls above the limit go to the next provider, and so do requests above its
 198,000 tokens of context.
+
+[OpenScale](https://openscale.so) says that it stores no request and trains on none. An Unlimited plan has its own key, which works
+only for DeepSeek V4.1 Flash; its calls count as $0 in the cost of a hunt. The plan is for your own agents, not for a key that several
+people use, and it sets how many calls are answered at once. A call that finds no room goes to the next provider.
 
 Vercel's [Token Pass](https://vercel.com/docs/ai-gateway/token-pass) comes as a key of its AI Gateway. Make it with **Restrict to
 Token Pass only**: with any other key your Vercel credits pay once the plan is used up.
@@ -287,7 +291,8 @@ From the hunt:
 What comes back, within a minute:
 
 - **Findings.** Each finding is copied with its hunt, its report, request and response, and stays **Pending** until ARTEX has
-  checked its proof or a person confirmed it there. Then it is **Confirmed** and you get one notification. What the hunt rejects
+  checked its proof or a person confirmed it there. Then it is **Confirmed**, on the hunt's pages too, and you get one notification.
+  A bug that an agent reports a second time joins its first finding, with the assets and the requests it adds. What the hunt rejects
   becomes **False positive**, what it closes as a duplicate or an accepted risk **Ignored**, with the reason, and what it finds
   fixed **Fixed**. What you set in AutoAR stays. A bug AutoAR already has from a scan, a person or another hunt gets a comment
   instead of a second entry, if its class and address leave no doubt, and **Found by** on Findings names this hunt too. For what an
@@ -305,7 +310,8 @@ What comes back, within a minute:
 - **Reports.** AutoAR writes its own [report to submit](REPORTS.md) from the hunt's report and the requests linked to the finding: a draft at once, the full
   one when the bug is proven. The hunt's own report stays in the hunt as its agent wrote it. What the hunt proves later about the
   finding is added, at most three times; to a report you edited or submitted it comes as a comment instead. When the check of a report
-  misses a proof, AutoAR first looks for it in the hunt's traffic, and asks the hunt for the rest, once, while it runs.
+  misses a proof, AutoAR first looks for it in the hunt's traffic, and asks the hunt for the rest, once, while it runs. The answer is
+  added to the report the same way.
 - **Coverage.** What the workers recorded as tested, with their evidence. **Clean** stands only on what was tested: one narrow check
   is **partial** and says what it covered, and a host that answers everything with its block page is **blocked**.
 - **Found Secrets.** Credentials the agents wrote on an asset of the target, one row per value and host. One message says
@@ -454,7 +460,7 @@ the answer tells the agents where it lies.
 
 The same need stands there once, and one answer settles all checks that have it. A second answer is refused and says when the first one came
 and from whom. What the target simply does not offer (its sign-up is closed, a name has no DNS entry, a host is not listed) stays a note in
-the broadcast below and does not ask for you, and so does a check that only waits until another one has left its host. When it is not clear
+the broadcast below and does not ask for you, and so does a check that only waits until another one has left its host, or that the hunt has settled since. When it is not clear
 which of the two something is, it is listed. The filter **Blocker** still shows everything that stopped a check, with the answers.
 
 **In Turbo mode** nobody is asked for decisions. One kind of question reaches you all the same: what only a person can settle, that is a
@@ -575,6 +581,23 @@ offered them, so no run ends in one, and they come back by themselves with what 
 
 The page **Skill** says it below the name, as "Not offered: needs adb". An agent that names such a skill gets the same short answer.
 Which agents see a skill stays as you set it there.
+
+**A check can start with a skill.** Agents decide themselves when to load a skill, and workers rarely do. A skill you added can say
+which checks it is made for. Add the line `fits` to the header of its `SKILL.md`, on the page **Skill** or over MCP with
+`skill_file_save`:
+
+```yaml
+---
+name: sql-injection
+description: Find and prove SQL injection
+fits: [sql injection, sqli, sql error*, time-based, injectable parameter*]
+---
+```
+
+A check starts with the skill when its text has two of these words, or one of them four times, and no other skill comes near. A `*`
+stands for the rest of a word. The skill stands beside the text of the check, which wins where the two differ. The check's activity then says "Started
+with the skill sql-injection, which fits this check." This holds for the agent Worker and the skills you show it. Skills over 40 KB and
+skills that name an MCP server are left to the agent. Remove the line to stop it. The skills that come with ARTEX have no such line.
 
 **bbot.** The skill `bbot-recon` and its program are in the image. Worker and Penetration Testing have it, as in the original;
 you can take it away on the page Skill. The sources it asks, such as `crt.sh` or `archive.org`, are outside of every scope: they

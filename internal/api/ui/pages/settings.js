@@ -976,7 +976,7 @@
  // Rendered from GET /api/ai/providers. Exactly one provider is
  // active (DeepSeek by default); each provider has a masked key and a model.
  // Handlers are bound via data-* attributes, never interpolated into onclick.
- const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', vercel: 'vercel_model', '100millionseek': 'millionseek_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', anthropic: 'anthropic_model', claudecode: 'claude_code_model' };
+ const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openscale: 'openscale_model', vercel: 'vercel_model', '100millionseek': 'millionseek_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', anthropic: 'anthropic_model', claudecode: 'claude_code_model' };
 
  async function loadAIProviders() {
  const host = document.getElementById('ai-providers-panel');

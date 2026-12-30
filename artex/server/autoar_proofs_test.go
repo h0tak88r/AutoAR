@@ -54,6 +54,8 @@ func TestAutoarUpdatesTellOfLaterProofs(t *testing.T) {
 		return node
 	}
 	start := get(0).Next
+	answer1 := fact("verified", fmt.Sprintf("Answer to AutoAR's question about finding %d: the same request without a session is refused (1797000003-1203).", invoices), "")
+	answer2 := fact("verified", fmt.Sprintf("Answer to operator hint #7 for finding #%d (standalone finding_id 1): a member of another team gets 403.", exports), "")
 	write := fact("verified", fmt.Sprintf("WRITE variant of finding %d (add to that report): a user deletes invoices of others.", invoices),
 		"DELETE /v1/invoices/7 -> 200 (1797000001-1201), read after (1797000002-1202), again 1797000001-1201.")
 	both := fact("verified", fmt.Sprintf("Variants of findings %d/%d, higher impact: the archive has the same gap.", invoices, exports), "")
@@ -80,10 +82,10 @@ func TestAutoarUpdatesTellOfLaterProofs(t *testing.T) {
 	for _, p := range got.Proofs {
 		of = append(of, fmt.Sprintf("%d:%d", p.ID, p.FindingID))
 	}
-	if want := []string{fmt.Sprintf("%d:%d", write, invoicesID), fmt.Sprintf("%d:%d", both, invoicesID), fmt.Sprintf("%d:%d", both, exportsID)}; !slices.Equal(of, want) {
+	if want := []string{fmt.Sprintf("%d:%d", answer1, invoicesID), fmt.Sprintf("%d:%d", answer2, exportsID), fmt.Sprintf("%d:%d", write, invoicesID), fmt.Sprintf("%d:%d", both, invoicesID), fmt.Sprintf("%d:%d", both, exportsID)}; !slices.Equal(of, want) {
 		t.Fatalf("proofs %q, want %q", of, want)
 	}
-	if p := got.Proofs[0]; !slices.Equal(p.Traffic, []string{"1797000001-1201", "1797000002-1202"}) || p.TaskID != id || p.FindingCreated == "" {
+	if p := got.Proofs[2]; !slices.Equal(p.Traffic, []string{"1797000001-1201", "1797000002-1202"}) || p.TaskID != id || p.FindingCreated == "" {
 		t.Fatalf("%+v", p)
 	}
 	if _, err := m.pg.Exec(`INSERT INTO task_relations(task_id, source_task_id) VALUES ($1,$2)`, id, sourceID); err != nil {

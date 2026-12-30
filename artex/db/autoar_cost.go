@@ -18,7 +18,7 @@ type modelPrice struct{ cached, input, output float64 }
 
 // modelPrices are DeepSeek's prices in USD per 1M tokens in its peak hours; at all other times
 // a call costs half. Command Code bills the same, Vercel the lower price at all hours, and
-// Command Code's MOAT 40% of it. AutoAR names these two before the model. They are those of internal/brain/usage.go,
+// Command Code's MOAT 40% of it. AutoAR names the last two before the model. They are those of internal/brain/usage.go,
 // whose test compares them.
 var modelPrices = map[string]modelPrice{
 	"deepseek-flash":               {0.006, 0.30, 1.20},
@@ -28,6 +28,10 @@ var modelPrices = map[string]modelPrice{
 	"deepseek-v4.1-flash-1214":     {0.006, 0.30, 1.20},
 	"deepseek-v4-pro":              {0.044, 1.32, 3.96},
 }
+
+// openScalePrice is what OpenScale bills for DeepSeek V4.1 Flash at all hours, without a plan
+// (openscale.so/pricing, read on 2026-12-30).
+var openScalePrice = modelPrice{0.003, 0.06, 0.24}
 
 // peakSQL is true for a call in DeepSeek's peak hours: 01:00-04:00 and 06:00-10:00 UTC from
 // Monday to Friday.
@@ -39,10 +43,13 @@ func (c *HuntCost) add(model string, peak bool, calls int, input, cached, output
 	by, _, _ := strings.Cut(model, "/")
 	model = strings.ToLower(model[strings.LastIndexByte(model, '/')+1:])
 	price, known := modelPrices[model]
+	if by == "openscale" {
+		price, known, peak = openScalePrice, model == "deepseek-v4.1-flash", true
+	}
 	switch {
 	case onPlan:
 		c.Plan += calls
-	case strings.HasSuffix(model, "-free") || strings.HasSuffix(model, ":free"):
+	case by == "openscale-plan" || strings.HasSuffix(model, "-free") || strings.HasSuffix(model, ":free"):
 	case !known:
 		c.Unpriced += calls
 	default:

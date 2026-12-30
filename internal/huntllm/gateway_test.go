@@ -38,7 +38,7 @@ type rig struct {
 
 var chainKeys = map[string]string{"openrouter": "OPENROUTER_API_KEY", "commandcode": "COMMANDCODE_API_KEY",
 	"opencode": "OPENCODE_API_KEY", "deepseek": "DEEPSEEK_API_KEY", "opencode-go": "OPENCODE_GO_API_KEY",
-	"vercel": "AI_GATEWAY_API_KEY", "100millionseek": "MILLIONSEEK_API_KEY"}
+	"openscale": "OPENSCALE_API_KEY", "vercel": "AI_GATEWAY_API_KEY", "100millionseek": "MILLIONSEEK_API_KEY"}
 
 // newRig configures the providers in handlers; the others have no key.
 func newRig(t *testing.T, handlers map[string]http.HandlerFunc) *rig {
@@ -391,6 +391,7 @@ func TestTheEngineLearnsWhoBilledACall(t *testing.T) {
 		{"vercel", "", "deepseek/deepseek-v4.1-flash", "vercel/deepseek/deepseek-v4.1-flash"},
 		{"commandcode", "", "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash"},
 		{"commandcode", "on", "deepseek/deepseek-v4.1-flash", "moat/deepseek/deepseek-v4.1-flash"},
+		{"openscale", "on", "deepseek/deepseek-v4.1-flash", "openscale/deepseek/deepseek-v4.1-flash"},
 		{"deepseek", "on", "deepseek-flash", "deepseek-flash"},
 	} {
 		for body, h := range map[string]http.HandlerFunc{workerReq: status(200, okReply), workerStreamReq: okStream} {
@@ -400,6 +401,29 @@ func TestTheEngineLearnsWhoBilledACall(t *testing.T) {
 			if a.status != 200 || a.model != c.told || !strings.Contains(r.bodies[c.id], `"model":"`+c.asked+`"`) {
 				t.Errorf("%+v: the engine reads %q, the provider %s", c, a.model, r.bodies[c.id])
 			}
+		}
+	}
+}
+
+// The key of an OpenScale plan bills no call, and does not know the models outside the plan.
+func TestKeyOfAnOpenScalePlan(t *testing.T) {
+	p, ok := brain.ProviderByID("openscale")
+	if !ok {
+		t.Fatal("no OpenScale")
+	}
+	plan := p.WithKey("sk-openscale-" + "plan-abc")
+	if got := billedAs(plan, "deepseek/deepseek-v4.1-flash"); got != "openscale-plan/deepseek/deepseek-v4.1-flash" {
+		t.Error(got)
+	}
+	for status, c := range map[int]struct{ body, kind string }{
+		400: {`{"error":{"message":"The model 'vendor/dear' is not included in your plan, so a plan key cannot call it.","type":"invalid_request_error","param":"model","code":"model_not_in_plan"}}`, Down},
+		403: {`{"error":{"message":"Your plan has ended.","type":"permission_error","code":"plan_ended"}}`, BadKey},
+		402: {`{"error":{"message":"Your plan renewal payment failed.","type":"billing_error","code":"plan_payment_failed"}}`, NoCredit},
+		429: {`{"error":{"message":"Every agent your plan runs at once is busy.","type":"rate_limit_error","code":"plan_slots_busy"}}`, Limited},
+	} {
+		var f *failure
+		if err := statusFailure(plan, status, []byte(c.body), http.Header{}); !errors.As(err, &f) || f.kind != c.kind {
+			t.Errorf("%d: %v, want the next provider and %s", status, err, c.kind)
 		}
 	}
 }

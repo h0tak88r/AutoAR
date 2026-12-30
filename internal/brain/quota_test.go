@@ -153,7 +153,7 @@ func TestQuotaThatCannotBeRead(t *testing.T) {
 			t.Errorf("%s %s: %v, want %q and no key", tc.id, tc.body, err, tc.want)
 		}
 	}
-	for _, id := range []string{"opencode", "gemini", "vercel"} {
+	for _, id := range []string{"opencode", "gemini", "openscale", "vercel"} {
 		p, _ := ProviderByID(id)
 		if _, err := p.WithKey("k").Quota(context.Background()); !errors.Is(err, ErrNoQuotaAPI) {
 			t.Errorf("%s: %v", id, err)

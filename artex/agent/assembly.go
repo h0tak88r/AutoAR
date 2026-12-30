@@ -27,6 +27,7 @@ type DeferredInfo struct {
 	GlobalNames              []string          // MCP names to list in the system-prompt block
 	Unlock                   *actool.UnlockSet // shared call-gate; nil when no MCP tools
 	UnlockSkill              func(skillName string)
+	FittingSkill             func(text string) *StartSkill // AutoAR: the skill a check starts with, nil when none clearly fits
 }
 
 // ToolAugmentFunc is the ToolAugment hook. If set, it returns the EXTRA tools
