@@ -87,7 +87,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			}
 		}
 		if len(f.TrafficBindings) > 0 {
-			if err := writeFindingPoCZipEntries(zw, f, store, fmt.Sprintf("poc/%d/", f.ID), now); err != nil {
+			if err := writeFindingPoCZipEntries(zw, f, store, fmt.Sprintf("poc/%d/", f.ID), now, mask...); err != nil {
 				return err
 			}
 		}
@@ -95,11 +95,12 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 	return nil
 }
 
-func writeFindingPoCZipEntries(zw *zip.Writer, f *db.DBFinding, store *evidence.Store, prefix string, now time.Time) error {
+func writeFindingPoCZipEntries(zw *zip.Writer, f *db.DBFinding, store *evidence.Store, prefix string, now time.Time, mask ...*textMasker) error {
 	bundle, err := evidence.BuildPoCBundle(f, store, now)
 	if err != nil {
 		return err
 	}
+	cmp.Or(mask...).proof(bundle, f.TrafficBindings) // AutoAR
 	pocJSON, err := evidence.MarshalPoCBundleJSON(bundle)
 	if err != nil {
 		return err
@@ -123,13 +124,13 @@ func writeFindingPoCZipEntries(zw *zip.Writer, f *db.DBFinding, store *evidence.
 	return nil
 }
 
-func buildSingleFindingPoCZip(path string, f *db.DBFinding, stage string, now time.Time) error {
+func buildSingleFindingPoCZip(path string, f *db.DBFinding, stage string, now time.Time, mask ...*textMasker) error {
 	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	writeErr := func() error {
-		zw := zip.NewWriter(out)
+		zw, start := zip.NewWriter(out), time.Now()
 		store := evidence.New(nil, nil, stage)
 		w, err := zw.Create("finding.md")
 		if err != nil {
@@ -140,7 +141,7 @@ func buildSingleFindingPoCZip(path string, f *db.DBFinding, stage string, now ti
 			zw.Close()
 			return err
 		}
-		if err := writeFindingPoCZipEntries(zw, f, store, "", now); err != nil {
+		if err := writeFindingPoCZipEntries(zw, f, store, "", now, mask...); err != nil {
 			zw.Close()
 			return err
 		}
@@ -157,18 +158,18 @@ func buildSingleFindingPoCZip(path string, f *db.DBFinding, stage string, now ti
 			}
 			for _, side := range []string{"request", "response"} {
 				if err := func() error {
-					body, _, err := store.OpenBody(b.Snapshot, side)
+					stored, _, err := store.OpenBody(b.Snapshot, side)
 					if err != nil {
 						return err
 					}
-					defer body.Close()
+					defer stored.Close()
+					head, body, err := cmp.Or(mask...).file(evidenceHead(b.Snapshot, side), stored, start) // AutoAR
+					if err != nil {
+						return err
+					}
 					w, err := zw.Create(prefix + side + ".http")
 					if err != nil {
 						return err
-					}
-					head := b.Snapshot.ReqHead
-					if side == "response" {
-						head = b.Snapshot.RespHead
 					}
 					if _, err = io.WriteString(w, strings.TrimRight(head, "\r\n")+"\n\n"); err != nil {
 						return err

@@ -46,13 +46,19 @@ skill worker nuclei-scan {"enabled":true}
 skill worker patch-diff {"enabled":true}
 skill worker rea {"enabled":true}
 skill worker third-party-code-review {"enabled":true}
+tool ad_attack_paths {"agents":["worker"],"deferred":false,"description":"3f019e8d1fcb0a7f","enabled":true,"exec":{},"key":"ad_attack_paths","kind":"builtin","schema":"25f608739bb6c42a","system":true}
 tool add_company_scope {"agents":["mainagent","planner","auto"],"deferred":false,"description":"18fe5d6d075dda79","enabled":true,"exec":{},"key":"add_company_scope","kind":"builtin","schema":"0da02ae3619cc1a3","system":true}
 tool add_hint {"agents":["mainagent"],"deferred":false,"description":"cb568da61bf7a833","enabled":true,"exec":{},"key":"add_hint","kind":"builtin","schema":"5997d3edc9c765c9","system":true}
 tool add_intent {"agents":["mainagent","planner"],"deferred":false,"description":"95f767d6bb845830","enabled":true,"exec":{},"key":"add_intent","kind":"builtin","schema":"1d7e8928abc82b69","system":true}
 tool add_task_hint {"agents":["auto"],"deferred":false,"description":"e7ad9ef8811ce572","enabled":true,"exec":{},"key":"add_task_hint","kind":"builtin","schema":"efc397fcac4f6c13","system":true}
-tool add_task_scope {"agents":["mainagent","planner"],"deferred":false,"description":"a5180d2a6a50b2c3","enabled":true,"exec":{},"key":"add_task_scope","kind":"builtin","schema":"0ac0a858cefada72","system":true}
+tool add_task_scope {"agents":["mainagent","planner"],"deferred":false,"description":"a5180d2a6a50b2c3","enabled":true,"exec":{},"key":"add_task_scope","kind":"builtin","schema":"cb0aefa77ed92e46","system":true}
 tool ask_operator {"agents":["worker","pentest"],"deferred":false,"description":"ee6711487d8d17bd","enabled":true,"exec":{},"key":"ask_operator","kind":"builtin","schema":"991dfe0064e8cecf","system":true}
 tool bind_finding_traffic {"agents":["reporter","auto"],"deferred":false,"description":"cfddb34df5d766d6","enabled":true,"exec":{},"key":"bind_finding_traffic","kind":"builtin","schema":"caf668703bc0d63d","system":true}
+tool cloud_attack_paths {"agents":["worker"],"deferred":false,"description":"0d7ceb2b4a05c1a8","enabled":true,"exec":{},"key":"cloud_attack_paths","kind":"builtin","schema":"2cd11b7f9041773f","system":true}
+tool code_auth_matrix {"agents":["worker"],"deferred":false,"description":"65aee8dbd2e6b6b7","enabled":true,"exec":{},"key":"code_auth_matrix","kind":"builtin","schema":"d88faa0f8b907354","system":true}
+tool code_callgraph {"agents":["worker"],"deferred":false,"description":"1abd5ac88b3c9901","enabled":true,"exec":{},"key":"code_callgraph","kind":"builtin","schema":"cf2c225457dcd078","system":true}
+tool code_symbols {"agents":["worker"],"deferred":false,"description":"bbaa814250745f8e","enabled":true,"exec":{},"key":"code_symbols","kind":"builtin","schema":"a0c311dcb170efab","system":true}
+tool code_taint_slice {"agents":["worker"],"deferred":false,"description":"77912ccbad114718","enabled":true,"exec":{},"key":"code_taint_slice","kind":"builtin","schema":"7d83413b3cc28157","system":true}
 tool create_custom_tool {"agents":["auto"],"deferred":false,"description":"ca9b55af34c4bd5f","enabled":true,"exec":{},"key":"create_custom_tool","kind":"builtin","schema":"2db9665dbfb24f59","system":true}
 tool create_mcp {"agents":["auto"],"deferred":false,"description":"be09c4fb3df18f1d","enabled":true,"exec":{},"key":"create_mcp","kind":"builtin","schema":"ec41a1171315797f","system":true}
 tool create_skill {"agents":["auto"],"deferred":false,"description":"195588b4ad0a0291","enabled":true,"exec":{},"key":"create_skill","kind":"builtin","schema":"e4e936b3e0f6c061","system":true}
@@ -69,7 +75,7 @@ tool get_task_node_detail {"agents":["auto","reporter"],"deferred":false,"descri
 tool get_task_worker_trace {"agents":["auto","reporter"],"deferred":false,"description":"cacdcfa40753b31e","enabled":true,"exec":{},"key":"get_task_worker_trace","kind":"builtin","schema":"c1ee456a75cbe64e","system":true}
 tool get_worker_output {"agents":["mainagent","planner"],"deferred":false,"description":"dcc959c9f5b8ee2c","enabled":true,"exec":{},"key":"get_worker_output","kind":"builtin","schema":"f1e9e9d43a4dfaf8","system":true}
 tool get_worker_trace {"agents":["mainagent","planner","worker"],"deferred":false,"description":"bea0135c6e05e6f5","enabled":true,"exec":{},"key":"get_worker_trace","kind":"builtin","schema":"c70deabda34be897","system":true}
-tool ghidra_analyze {"agents":["worker"],"deferred":false,"description":"303024aac2c507fd","enabled":true,"exec":{},"key":"ghidra_analyze","kind":"builtin","schema":"5b15d9a86f3bddfc","system":true}
+tool ghidra_analyze {"agents":["worker"],"deferred":false,"description":"2cdbe7e208ca0022","enabled":true,"exec":{},"key":"ghidra_analyze","kind":"builtin","schema":"932b5eec03805d07","system":true}
 tool ghidra_attack_surface {"agents":["worker"],"deferred":false,"description":"17ba217cd8f2f8ed","enabled":true,"exec":{},"key":"ghidra_attack_surface","kind":"builtin","schema":"8f294308c96fa1b3","system":true}
 tool ghidra_cancel {"agents":["worker"],"deferred":false,"description":"c3e8ce16c492d11a","enabled":true,"exec":{},"key":"ghidra_cancel","kind":"builtin","schema":"1d7bde2378151a8c","system":true}
 tool ghidra_decompile {"agents":["worker"],"deferred":false,"description":"abe0a936e3623c1f","enabled":true,"exec":{},"key":"ghidra_decompile","kind":"builtin","schema":"76a3a34b289723f1","system":true}
@@ -81,12 +87,17 @@ tool ghidra_status {"agents":["worker"],"deferred":false,"description":"ba7acd6a
 tool ghidra_strings {"agents":["worker"],"deferred":false,"description":"ba652f28b6893602","enabled":true,"exec":{},"key":"ghidra_strings","kind":"builtin","schema":"29a0f4781b808a20","system":true}
 tool ghidra_summary {"agents":["worker"],"deferred":false,"description":"5277958792658638","enabled":true,"exec":{},"key":"ghidra_summary","kind":"builtin","schema":"1c35f9f14cab6e64","system":true}
 tool ghidra_xrefs {"agents":["worker"],"deferred":false,"description":"1e77db273dd5a36e","enabled":true,"exec":{},"key":"ghidra_xrefs","kind":"builtin","schema":"557e08388334f7b1","system":true}
+tool git_diff_surface {"agents":["worker"],"deferred":false,"description":"1dd6be94e537ab0e","enabled":true,"exec":{},"key":"git_diff_surface","kind":"builtin","schema":"c8610e800987ff8e","system":true}
 tool goal_met {"agents":[],"deferred":false,"description":"204569892bb58049","enabled":true,"exec":{},"key":"goal_met","kind":"builtin","schema":"96dc9b26b7f1f7b3","system":true}
 tool graph_overview {"agents":["mainagent","planner"],"deferred":false,"description":"38d40680d0cc68b8","enabled":true,"exec":{},"key":"graph_overview","kind":"builtin","schema":"47055dafa1144126","system":true}
+tool ingest_ad_surface {"agents":["worker"],"deferred":false,"description":"39708217ef38e63b","enabled":true,"exec":{},"key":"ingest_ad_surface","kind":"builtin","schema":"06cfb04a0ce8facd","system":true}
 tool ingest_android_surface {"agents":["worker"],"deferred":false,"description":"ac6621017604f19c","enabled":true,"exec":{},"key":"ingest_android_surface","kind":"builtin","schema":"a85850598bb6dbb6","system":true}
 tool ingest_bbot {"agents":["worker"],"deferred":false,"description":"d492bb0bed743049","enabled":true,"exec":{},"key":"ingest_bbot","kind":"builtin","schema":"8a9add4478ef6cb7","system":true}
+tool ingest_binary_surface {"agents":["worker"],"deferred":false,"description":"c40ab9faa409fead","enabled":true,"exec":{},"key":"ingest_binary_surface","kind":"builtin","schema":"dc2ddab2dc70e563","system":true}
+tool ingest_cloud_surface {"agents":["worker"],"deferred":false,"description":"6ebcbf4b1b6effd8","enabled":true,"exec":{},"key":"ingest_cloud_surface","kind":"builtin","schema":"a222d4c8486b3ee5","system":true}
+tool ingest_openapi_surface {"agents":["worker"],"deferred":false,"description":"0f14108f5974b57d","enabled":true,"exec":{},"key":"ingest_openapi_surface","kind":"builtin","schema":"b4da2d79349f34ec","system":true}
 tool ingest_scan_output {"agents":["worker"],"deferred":false,"description":"96537b05ba3fc008","enabled":true,"exec":{},"key":"ingest_scan_output","kind":"builtin","schema":"129fc5f218b98455","system":true}
-tool ingest_source_surface {"agents":["worker"],"deferred":false,"description":"877f57d1dfbf79f7","enabled":true,"exec":{},"key":"ingest_source_surface","kind":"builtin","schema":"581b6030b3525aff","system":true}
+tool ingest_source_surface {"agents":["worker"],"deferred":false,"description":"aeeeecc949769232","enabled":true,"exec":{},"key":"ingest_source_surface","kind":"builtin","schema":"581b6030b3525aff","system":true}
 tool insert_assets {"agents":["mainagent","worker","auto","pentest"],"deferred":false,"description":"8d89255391fdb34f","enabled":true,"exec":{},"key":"insert_assets","kind":"builtin","schema":"d9a6c37ae442ea5a","system":true}
 tool kill_work {"agents":["planner"],"deferred":false,"description":"481af52721f929dd","enabled":true,"exec":{},"key":"kill_work","kind":"builtin","schema":"eb9431eadc8dd408","system":true}
 tool knowledge_lookup {"agents":["planner","worker"],"deferred":false,"description":"91221b2fc62dc1f5","enabled":true,"exec":{},"key":"knowledge_lookup","kind":"builtin","schema":"478363ce21e0c70e","system":true}
@@ -97,8 +108,9 @@ tool list_facts {"agents":["mainagent","planner"],"deferred":false,"description"
 tool list_findings {"agents":["mainagent","planner","worker","pentest"],"deferred":false,"description":"91f91753dde19d25","enabled":true,"exec":{},"key":"list_findings","kind":"builtin","schema":"47055dafa1144126","system":true}
 tool list_goals {"agents":["planner"],"deferred":false,"description":"22c21bc28bb3780a","enabled":true,"exec":{},"key":"list_goals","kind":"builtin","schema":"64316240c95e3a1a","system":true}
 tool list_llm_profiles {"agents":["auto"],"deferred":false,"description":"282c1ca84f9efbe9","enabled":true,"exec":{},"key":"list_llm_profiles","kind":"builtin","schema":"47055dafa1144126","system":true}
+tool list_pivots {"agents":["worker"],"deferred":false,"description":"232485db6a0a2e4f","enabled":true,"exec":{},"key":"list_pivots","kind":"builtin","schema":"06df1ed664cc5313","system":true}
 tool list_planning_continuations {"agents":["planner"],"deferred":false,"description":"5cfa794395bd13bd","enabled":true,"exec":{},"key":"list_planning_continuations","kind":"builtin","schema":"374fd8a2fb845603","system":true}
-tool list_task_credentials {"agents":["worker","pentest"],"deferred":false,"description":"32e5a1515cf64f7d","enabled":true,"exec":{},"key":"list_task_credentials","kind":"builtin","schema":"8a2f7fca75177323","system":true}
+tool list_task_credentials {"agents":["worker","pentest"],"deferred":false,"description":"9b2d356e0941f7d3","enabled":true,"exec":{},"key":"list_task_credentials","kind":"builtin","schema":"8a2f7fca75177323","system":true}
 tool list_task_findings {"agents":["auto","reporter"],"deferred":false,"description":"d6a71375c73450d4","enabled":true,"exec":{},"key":"list_task_findings","kind":"builtin","schema":"76c5cb874c290ee2","system":true}
 tool list_task_worker_traces {"agents":["auto","reporter"],"deferred":false,"description":"ee3d42c890fff129","enabled":true,"exec":{},"key":"list_task_worker_traces","kind":"builtin","schema":"76c5cb874c290ee2","system":true}
 tool list_tasks {"agents":["auto"],"deferred":false,"description":"3e14f22a021e6d51","enabled":true,"exec":{},"key":"list_tasks","kind":"builtin","schema":"47055dafa1144126","system":true}
@@ -112,11 +124,13 @@ tool prove_goal {"agents":["planner"],"deferred":false,"description":"c2993e7ab7
 tool py_exec {"agents":["worker"],"deferred":false,"description":"7c47c33f38ad86b6","enabled":true,"exec":{},"key":"py_exec","kind":"builtin","schema":"d66e54fadc4a5748","system":true}
 tool record_capability {"agents":["planner"],"deferred":false,"description":"ee7d6759a67afbe6","enabled":true,"exec":{},"key":"record_capability","kind":"builtin","schema":"68c11b730a983645","system":true}
 tool record_coverage {"agents":["worker"],"deferred":false,"description":"7645c7932a8e1b2e","enabled":true,"exec":{},"key":"record_coverage","kind":"builtin","schema":"c6afa44ec34bf2ca","system":true}
-tool record_fact {"agents":["mainagent","worker"],"deferred":false,"description":"287b42083d24cff8","enabled":true,"exec":{},"key":"record_fact","kind":"builtin","schema":"6d202e1d8e48197f","system":true}
+tool record_fact {"agents":["mainagent","worker"],"deferred":false,"description":"287b42083d24cff8","enabled":true,"exec":{},"key":"record_fact","kind":"builtin","schema":"8da4f53df97e55d0","system":true}
 tool record_finding_retest_result {"agents":["retester"],"deferred":false,"description":"6c1020a36872ac4c","enabled":true,"exec":{},"key":"record_finding_retest_result","kind":"builtin","schema":"bf6f0814f047bfe6","system":true}
+tool register_pivot {"agents":["worker"],"deferred":false,"description":"5f63477f5f50e3fb","enabled":true,"exec":{},"key":"register_pivot","kind":"builtin","schema":"1815175fd0dbe189","system":true}
+tool remove_pivot {"agents":["worker"],"deferred":false,"description":"da020ae43f6f6ad7","enabled":true,"exec":{},"key":"remove_pivot","kind":"builtin","schema":"a0b1c62328e185ed","system":true}
 tool report_finding {"agents":["mainagent","planner","worker","auto","pentest"],"deferred":false,"description":"4871216964e0c0a1","enabled":true,"exec":{},"key":"report_finding","kind":"builtin","schema":"bcd470e5d2a1cc9f","system":true}
 tool report_planning_wait {"agents":["planner"],"deferred":false,"description":"3a490c64fcbab74e","enabled":true,"exec":{},"key":"report_planning_wait","kind":"builtin","schema":"ae2fb953ec69cfb4","system":true}
-tool save_task_credential {"agents":["worker","pentest"],"deferred":false,"description":"60689c74b861f74f","enabled":true,"exec":{},"key":"save_task_credential","kind":"builtin","schema":"947a3f75ec912c25","system":true}
+tool save_task_credential {"agents":["worker","pentest"],"deferred":false,"description":"68b3af0982ff7d4c","enabled":true,"exec":{},"key":"save_task_credential","kind":"builtin","schema":"5c97b48ff88813b5","system":true}
 tool search_all_worker_traces {"agents":["mainagent","planner","worker"],"deferred":false,"description":"ac255924ca6ca1a6","enabled":true,"exec":{},"key":"search_all_worker_traces","kind":"builtin","schema":"5fa32c3bcc065c95","system":true}
 tool search_task_worker_traces {"agents":["auto","reporter"],"deferred":false,"description":"c973eaf11dd55f2a","enabled":true,"exec":{},"key":"search_task_worker_traces","kind":"builtin","schema":"8457694863201dc2","system":true}
 tool set_constraints {"agents":["mainagent","goals","auto"],"deferred":false,"description":"3622c8a1dd2d5ab0","enabled":true,"exec":{},"key":"set_constraints","kind":"builtin","schema":"89da168347ac89da","system":true}
@@ -132,7 +146,8 @@ tool traffic_get {"agents":["worker","reporter"],"deferred":false,"description":
 tool traffic_messages {"agents":["worker","reporter"],"deferred":false,"description":"312f00a1e86fd56b","enabled":true,"exec":{},"key":"traffic_messages","kind":"builtin","schema":"85bd4df6af40cfed","system":true}
 tool traffic_object_flow {"agents":["worker"],"deferred":false,"description":"538c86ea593dc5bf","enabled":true,"exec":{},"key":"traffic_object_flow","kind":"builtin","schema":"ca6f083d37b237e9","system":true}
 tool traffic_search {"agents":["worker","reporter"],"deferred":false,"description":"17e422ea72baa8e1","enabled":true,"exec":{},"key":"traffic_search","kind":"builtin","schema":"c2977e8e28e5a75d","system":true}
-tool traffic_signals {"agents":["worker"],"deferred":false,"description":"8b6d885765996f94","enabled":true,"exec":{},"key":"traffic_signals","kind":"builtin","schema":"03b753feec7f9101","system":true}
+tool traffic_signals {"agents":["worker"],"deferred":false,"description":"36edd1d388eae2b4","enabled":true,"exec":{},"key":"traffic_signals","kind":"builtin","schema":"03b753feec7f9101","system":true}
+tool traffic_state_twin {"agents":["worker"],"deferred":false,"description":"1ca4b57c4baa26e7","enabled":true,"exec":{},"key":"traffic_state_twin","kind":"builtin","schema":"67108505631fc6c8","system":true}
 tool traffic_surface {"agents":["worker"],"deferred":false,"description":"f640fc21df27612a","enabled":true,"exec":{},"key":"traffic_surface","kind":"builtin","schema":"814ce0b2c8a7224a","system":true}
 tool update_custom_tool {"agents":["auto"],"deferred":false,"description":"b45f8c4478ef6c2a","enabled":true,"exec":{},"key":"update_custom_tool","kind":"builtin","schema":"b018f534e5140b10","system":true}
 tool update_finding_report {"agents":["auto","reporter"],"deferred":false,"description":"12ee613907aaa2c9","enabled":true,"exec":{},"key":"update_finding_report","kind":"builtin","schema":"91ee4d1146f067bd","system":true}

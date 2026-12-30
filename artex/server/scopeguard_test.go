@@ -387,7 +387,7 @@ func TestTurboScopeOpensNothingBehindTheGuard(t *testing.T) {
 	}
 	// Without the guard, in a sandbox of its own, they open their hosts as in the original.
 	info, err := taskSandboxRunInfoChecked(g.m.pg, g.m.dir, id)
-	if err != nil || !slices.Contains(info.ScopeDomains, "www.shop.acme.test") || !slices.Contains(info.ScopeDomains, "pay.acme.test") {
+	if err != nil || !slices.Contains(info.ScopeDomains, "www.shop.acme.test") || !slices.Contains(info.ScopeDomains, "=pay.acme.test") {
 		t.Errorf("the sandbox gets %v (%v)", info.ScopeDomains, err)
 	}
 }

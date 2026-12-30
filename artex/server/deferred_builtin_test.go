@@ -145,10 +145,12 @@ func TestDeferredBuiltinToolsInWorkerRuns(t *testing.T) {
 	}
 
 	off := work("", "find SQL injection in the login form")
+	// AutoAR: without a sandbox the tools that record a tunnel are not offered (deadTool).
+	offered := slices.DeleteFunc(specialisedTools(), func(name string) bool { return strings.HasSuffix(name, "_pivot") || name == "list_pivots" })
 	if other := work("off", "decompile the native library of the app"); other.tools != off.tools {
 		t.Error("option off: the lists of two workers differ")
 	}
-	for _, name := range specialisedTools() {
+	for _, name := range offered {
 		if !slices.Contains(off.names, name) {
 			t.Errorf("option off: %s is not in the list", name)
 		}
@@ -175,7 +177,7 @@ func TestDeferredBuiltinToolsInWorkerRuns(t *testing.T) {
 	if other := work("on", "decompile the native library of the app"); other.tools != on.tools {
 		t.Error("option on with tool RAG: the list depends on the intent")
 	}
-	for _, name := range specialisedTools() {
+	for _, name := range offered {
 		if !strings.Contains(on.system, "\n"+name+"\n") {
 			t.Errorf("option on: the prompt does not name %s", name)
 		}

@@ -162,8 +162,7 @@ func TestDeferrableTargetBuiltinsKeepTargetExtractionAndGate(t *testing.T) {
 					"headers": []map[string]string{{"name": "Referer", "value": "https://admin.example.com/panel"}},
 				}},
 			},
-			wantHost: []string{"admin.example.com"},
-			wantURLs: []string{"https://admin.example.com/panel"},
+			// AutoAR: a header it sends names no target (autoar_probed.go).
 		},
 	}
 

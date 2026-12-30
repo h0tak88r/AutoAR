@@ -31,6 +31,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		{"findings", "GET /api/exploration/findings?task_id={id}", "q severity status page:int limit", "item of the finding actions is the finding_id"},
 		{"finding", "GET /api/exploration/findings/{item}", "", ""},
 		{"retests", "GET /api/exploration/findings/{item}/retests", "", ""},
+		{"proof", "GET /api/exploration/findings/{item}/poc-bundle", "", "the recorded requests that prove a finding, and a script that sends them"},
 		{"lineage", "GET /api/exploration/findings/{item}/lineage", "", "the steps that led to a finding"},
 		{"lessons", "GET /api/tasks/{id}/lessons + GET /api/tasks/{id}/dreamer/candidates + GET /api/tasks/{id}/dreamer/settings", "", "what was learned"},
 		{"commands", "GET /api/commands?task={id} + GET /api/commands/stats?task={id}", "q page:page0 limit>size", "what its agents ran"},
@@ -117,6 +118,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		{"coverage_waive", "POST /api/tasks/{id}/coverage/waive", "cells! reason!", ""},
 		{"finding_edit", "PATCH /api/exploration/findings/{item}", "name kind>vulnclass severity status report_state", ""},
 		{"finding_retest", "POST /api/exploration/findings/{item}/retests", "text>notes", ""},
+		{"finding_replay", "POST /api/exploration/findings/{item}/verify-replay", "allow_mutating", "sends the requests of its proof again, without a model, and compares the answers; a proof that needs a sign-in is replayed on the page"},
 		{"finding_deepen", "POST /api/exploration/findings/{item}/deepen", "text>description!", "a new check that goes on from a finding"},
 		{"finding_delete", "DELETE /api/exploration/findings/{item}", "confirm:same!", "for good"},
 		{"lessons_extract", "POST /api/tasks/{id}/lessons/extract", "", ""},
@@ -187,6 +189,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		"turbo":        boolProp("true gives approvals by itself, but opens no new host"),
 		"hunt":         huntFormProp,
 
+		"allow_mutating":  boolProp("true: finding_replay may send requests that change something on the target. Only when the person decided it"),
 		"auto_open_hosts": boolProp("true: a new host that the hunt asks for opens at once, without a person. What is excluded, private, refused or closed again by a person stays closed"),
 		"new_subdomains":  boolProp("quick hunts on new live subdomains"),
 		"new_scope":       boolProp("quick hunts on what a platform adds to a scope"),
@@ -599,7 +602,7 @@ var huntKeeps = map[string]struct{ list, of string }{
 }
 
 // huntLongTexts are the actions whose texts are the point: they are not cut like those of a list.
-var huntLongTexts = map[string]bool{"agent": true, "prompt_versions": true, "evidence_body": true, "file": true, "judge": true, "lessons": true, "asked": true, "check_asked": true, "chat_asked": true}
+var huntLongTexts = map[string]bool{"agent": true, "prompt_versions": true, "evidence_body": true, "file": true, "judge": true, "lessons": true, "proof": true, "asked": true, "check_asked": true, "chat_asked": true}
 
 // huntHidesKeys names the reads whose page shows an admin passwords, keys or code with keys.
 func huntHidesKeys(tool, action string) bool {

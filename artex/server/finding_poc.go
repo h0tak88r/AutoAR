@@ -143,7 +143,7 @@ func (s *Server) getFindingPoCBundle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		zipPath := filepath.Join(stage, fmt.Sprintf("finding-%d-poc.zip", f.ID))
-		if err := buildSingleFindingPoCZip(zipPath, f, stage, now); err != nil {
+		if err := buildSingleFindingPoCZip(zipPath, f, stage, now, s.secretMasker(r, maskedTask(r))); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -175,6 +175,8 @@ func (s *Server) getFindingPoCBundle(w http.ResponseWriter, r *http.Request) {
 		evidenceError(w, err)
 		return
 	}
+
+	s.secretMasker(r, maskedTask(r)).proof(bundle, f.TrafficBindings) // AutoAR
 
 	switch format {
 	case "json":
