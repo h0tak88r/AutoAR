@@ -291,6 +291,9 @@ func (h *huntActionCall) run(args map[string]any) (string, error) {
 	if err := h.check(); err != nil {
 		return "", err
 	}
+	if h.action.Name == "watch" {
+		return h.watch()
+	}
 	if h.action.reads() {
 		return h.read(limit)
 	}

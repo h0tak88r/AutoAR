@@ -4877,6 +4877,7 @@ export const browserLinks: BrowserLink[] = [
     linked_at: minutesAgo(95),
     last_seen: minutesAgo(1),
     connected: true,
+    lent: true,
     sites: [
       { host: "app.acme.example.com", cookies: 14, authorization: true, updated_at: minutesAgo(1) },
       { host: "admin.acme.example.com", cookies: 1, authorization: false, updated_at: minutesAgo(4) },
@@ -4889,6 +4890,7 @@ export const browserLinks: BrowserLink[] = [
     linked_at: minutesAgo(80),
     last_seen: minutesAgo(62),
     connected: false,
+    lent: false,
     sites: [],
   },
 ];
@@ -4901,5 +4903,6 @@ export const newBrowserLink = (): BrowserLink => ({
   linked_at: minutesAgo(0),
   last_seen: minutesAgo(0),
   connected: true,
+  lent: false,
   sites: [],
 });

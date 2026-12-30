@@ -456,6 +456,10 @@ stays closed alone, and the page says so. The entry says which hosts the program
 program excludes, a host you refused and a private address are not offered, and the click stands under **Approval Records**. Over MCP it is
 `hunt_approvals action=open_host`.
 
+**Your own agent can stay with a hunt:** `hunt_approvals action=watch id=<hunt>` over MCP answers as soon as the hunt needs something new,
+and says which call settles it. The agent gives `seen` back with its next call and stops at `over=true`. What the hunt's browser cannot do,
+such as a page with a CAPTCHA, the agent can do in your real browser: you solve the CAPTCHA, it does the step and answers with what it saw.
+
 A **file** the hunt asked for, such as an app, goes with the answer: the paper clip uploads it as in the hunt's chat, up to 512 MB, and
 the answer tells the agents where it lies.
 
@@ -752,7 +756,8 @@ Your agent can run a hunt from its start to its end with them:
 
 1. `hunt_runs action=create` with the whole New hunt form in `hunt`: name, goal, instructions, limits, targets, typed and saved test
    accounts, sign-ups, host rules, time limit (0 = none). `status`, `credentials` and `signups_left` read it back; passwords never come out.
-2. `browser_code` for [your own browser](#your-own-browser): it answers with a link. You open it and press **Connect** in the extension.
+2. `browser_code` for [your own browser](#your-own-browser): it answers with a link. You open it and press **Connect** in the extension,
+   or [your agent does](#your-own-browser).
 3. `message` talks to the main agent of the hunt, `ask` asks a side question, and `hunt_setup action=chat_send` talks to an agent in
    **Chats**. With `wait=60` the same call brings the answer, for up to 120 seconds; without it the text says where the answer will be.
 4. `blockers` lists what the hunt waits for. `hunt_approvals` answers one (`answer`), opens a host (`open_host`), approves or refuses a
@@ -776,7 +781,7 @@ A Chrome, Brave or Edge of yours can work for a hunt: under **Sign-in** in **New
 once and for ten minutes. A browser linked in **New hunt** waits for your next hunt on that program, for a day at most, and the hunt has
 its sign-ins from the first second; recording a tab starts with the hunt. An agent of yours can prepare the code over MCP and gives you a
 link: open it in the browser that you want to link and click the extension's icon. The code and the name of the account are filled in, and you
-press **Connect** (extension 1.1.0 or newer, downloaded at the address the link has). The extension asks
+press **Connect** (extension 1.2.0 or newer, downloaded at the address the link has). The extension asks
 Chrome for one entry of the hunt's scope at a time, when you press a button on a page of it, and for nothing outside the scope:
 
 - **Keep signed in** sends the site's sign-in to the hunt: its cookies, also those that scripts cannot read, and the latest
@@ -789,12 +794,30 @@ Chrome for one entry of the hunt's scope at a time, when you press a button on a
   never recorded. The content of images and fonts, of answers that the page itself does not read,
   and frames of another site are left out, and bodies are cut at 256 KB.
 
+- **Let the hunt use this browser** lends the whole browser, until you switch it off. The agents of the hunt open tabs of their own in it,
+  one each and at most 8, and read, click and type there with the tool `operator_browser`. They use it where their own browser is turned
+  away, or where a sign-in exists only in yours. Lend a Chrome profile that you made for testing: the tabs have all its sign-ins.
+  - They open hosts in scope only. When a click leads elsewhere, they learn nothing of that page. Tabs that you opened are never touched.
+  - A CAPTCHA is yours to solve. They do not touch it and ask you; the extension's icon shows a **!**, and the popup names the host.
+  - What the tabs send lands in Traffic like a recorded tab.
+  - These requests come from your computer, not through AutoAR. So the delete check, host rules for single addresses, the rate and the header
+    that a program demands do not work on them. The agents are told to sign nobody out and to delete only what the hunt made.
+  - Chrome shows a bar while an agent works. Closing it takes the browser back, as the switch does. After Chrome was closed, the hunt goes on
+    with it at the next start, until you switch it off.
+
+**Your agent can do all of this itself** when it works in that browser: switch on **My agent may use this** in the extension once. Chrome
+then asks you once, for all sites, because only a person can answer that question; the extension still sends nothing of hosts outside
+the scope. From then on the link's page has the buttons **Connect**, **Record this tab**, **Stop recording**, **Keep signed in**,
+**Let the hunt use it**, **Take it back** and **Disconnect** for the agent. To record a flow from its first request, it presses **Record this tab**, opens the target in the same tab, and
+comes back to the page to stop. The page shows it the open tabs in scope and no others. With the switch off, no page can use the
+extension, and a browser that is linked stays linked.
+
 A second account is a second browser profile, linked with its own name, such as attacker and victim. A hunt has at most 5 linked
 browsers with 25 sites each. Who may add a test account to a hunt may link a browser to it. When pages of `app.example.org` call an API on
 `api.example.org` and the scope has no wildcard for both, open the API in a tab once and keep it signed in too: until then Chrome does
 not show the extension its `Authorization` header.
 
-A **!** on the extension's icon means that AutoAR cannot be reached, or that the cookies of the sign-in are gone. **Remove** deletes
+A **!** on the extension's icon means that AutoAR cannot be reached, that the cookies of the sign-in are gone, or that a CAPTCHA waits for you. **Remove** deletes
 what was sent for a site, **Disconnect**, in the extension or on the hunt's page, all of it.
 
 The sign-ins are stored encrypted, with a key made from `AUTOAR_HUNT_SECRET`, and no page shows them. AutoAR deletes them when you

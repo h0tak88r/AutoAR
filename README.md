@@ -16,12 +16,11 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
-## New in 7.29
+## New in 7.30
 
-- **Quick hunts:** a full hunt starts by itself on each address that is really new, and asks you first when AutoAR is not sure.
-- **An unlimited AI plan, used fully:** with OpenScale's Unlimited plan, the AI looks at every scan hit from low severity up and writes the reports.
-- **40 kinds of Discord news:** each can have a channel, a webhook and a mute of its own.
-- **Hunts over MCP from start to end:** your agent creates a hunt, answers its blockers, talks to its agents and links your browser.
+- **Lend a hunt your Chrome:** one switch in the browser extension, and the hunt's agents open tabs of their own in a Chrome profile that you made for testing. A CAPTCHA there waits for you.
+- **Your agent links the browser itself:** once you allow it in the extension, it connects the browser, records a tab and keeps a site signed in without you.
+- **Your agent stays with a hunt:** over MCP it hears at once when the hunt needs a decision, and settles it.
 
 All versions with their changes are on the [releases page](https://github.com/h0tak88r/AutoAR/releases).
 
@@ -239,7 +238,7 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Security Lab | Reference and analysis tools for testing by hand, from checks for leaked API keys to search dorks |
 | Mobile auditors | Browser-based APK, IPA, and ADB analysis with manifest, binary, certificate, tracker, secret, and MASVS-oriented checks |
 | Money Management | Accounts, holdings, stock P&L, cash flow, bounty analytics, transaction imports, currency conversion, and exchange or platform synchronization |
-| MCP Integration | Read-only stdio exploration plus an authenticated HTTP API for findings, programs, scans, scope checks and whitelisted automation, and for hunts from start to end: goal, instructions, rules, test accounts, a linked browser, approvals, blockers and talks with the agents |
+| MCP Integration | Read-only stdio exploration plus an authenticated HTTP API for findings, programs, scans, scope checks and whitelisted automation, and for hunts from start to end: goal, instructions, rules, test accounts, a linked browser, approvals, blockers and talks with the agents. An agent can stay with one hunt: `hunt_approvals action=watch` answers as soon as the hunt needs something |
 | Search | Ctrl+K finds programs, domains, findings and CVEs from every page |
 | Storage and settings | Result files in the database, backups on Cloudflare R2, persistent dashboard settings, multi-key providers, and scan timeouts |
 

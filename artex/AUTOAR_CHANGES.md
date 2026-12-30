@@ -18,7 +18,7 @@ below the description of `ask_operator` in a task in Turbo mode (`server/autoar_
 that is not offered (`server/autoar_offer.go`), a skill of yours that fits a check (`agent/autoar_start_skill.go`), four sentences about the reservation of a host in what its tools answer
 (`intercept/autoar_lease_queue.go`, `intercept/autoar_soft_call.go`), the notes at the end of "What the agents know" below and one message to a check that was put back for it (`server/autoar_lease.go`), the first
 check that AutoAR gives a task, the data of its task, the tool `signup_mail` in a task that may sign up, the tool
-`browser_session` of its workers, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started on a program and not
+`browser_session` and `operator_browser` of its workers, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started on a program and not
 as a blind hunt.
 
 Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard has its own switch, `ARTEX_SCOPE_GUARD`.
@@ -207,6 +207,10 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   a host in scope, or that none is linked, so that a check which runs already can use a browser linked later. It is in no table and bound to no agent. What it shows is hidden from a reader like the password of a test account,
   and so are the cookies and the `Authorization` header of a recorded tab.
   The page of a hunt links a browser under Credentials (`web/src/app/(main)/function/tasks/detail/_components/linked-browsers.tsx`).
+- **Lent browser** (`server/autoar_operator_browser.go`): the operator can let the workers of a hunt work in their own Chrome, with a switch in
+  the same extension. The tool `operator_browser` hands one step at a time to AutoAR, which gives it to the extension and gives back the page, on
+  hosts in scope only. The target gate reads the address that `goto` opens as it does for `WebFetch` (`intercept/target_extract.go`). A CAPTCHA is left to
+  the person. These requests do not come through the recording proxy, so the delete guard, the pace and the identity header do not see them.
 - **Saved sign-ins** (`server/autoar_signin.go`, `server/autoar_signin_page.go`): the workers of a hunt have the tool `saved_sign_in`, which starts
   their browser with the saved sign-in of a test account, checks on a page of the target who is signed in, and saves what the browser
   holds. **Hand back** on the page Browser asks a person whether to save theirs

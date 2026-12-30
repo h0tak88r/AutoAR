@@ -58,8 +58,8 @@ function blockerTexts(blocker: Blocker, standsStill: boolean): { result: string;
       return {
         result: join(t("The host is closed for this hunt."), !blocker.listed && t("The program does not list it.")),
         need: blocker.call
-          ? t("One click that opens it for this hunt and lets this call run, if it still waits.")
-          : t("One click that opens it for this hunt."),
+          ? t("Your decision: Allow lets this hunt test the host and runs the waiting call, Deny keeps it closed.")
+          : t("Your decision: Allow lets this hunt test the host, Deny keeps it closed."),
       };
     default:
       return { result: blocker.text, need: blocker.needs ?? t("Say how to go on, or close it as not needed.") };

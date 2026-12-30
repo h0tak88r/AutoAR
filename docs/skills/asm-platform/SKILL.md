@@ -167,8 +167,26 @@ the agents, which are the admin's. Passwords stay hidden.
   and `ask` take `wait=60` (up to 120 seconds) and then bring the answer in the
   same call. `browser_code` prepares the link of the person's own browser, for a
   hunt that is there (`id`) or before you create one (`platform`, `handle`):
-  give them the `link` from the answer. They open it and press Connect in the
-  extension; never press it for them.
+  the `link` from the answer opens AutoAR's page Browser Link. When you work in that
+  browser yourself, open it there and press **Connect**, **Record this tab**, **Stop
+  recording**, **Keep signed in** or **Disconnect** on it. These buttons are there
+  once the person has switched on "My agent may use this" in the extension (1.2.0
+  or newer). Without them, give the person the link: they press the extension's icon
+  and Connect. To record a flow from its first request: press Record this tab, open
+  the target in the same tab, do the flow, and come back to `/browser-link` to stop.
+  **Let the hunt use it** lends the whole browser: the hunt's agents then open tabs of
+  their own there, on hosts in scope, with the sign-ins of that Chrome profile. Press it
+  only when the person asked for it, and only in a profile made for testing. The page
+  names a CAPTCHA that waits in such a tab: tell the person, who solves it there.
+  **Take it back** ends it, and `browsers` shows `lent`.
+- **Watching one hunt:** `hunt_approvals action=watch id=<hunt>` waits up to 50
+  seconds (`wait`, at most 120) and answers as soon as the hunt needs something
+  new: a question, a blocker, a host or a command. `settle_with` is the call that
+  settles it. Give `seen` back in the next call, and call it again until
+  `over=true`. When the hunt is stuck at a CAPTCHA, a sign-in or a page that turns
+  its browser away, open that page in the person's own browser if you have a tool
+  for it. The person solves the CAPTCHA; you do the step there and answer with
+  what you saw. Stay on hosts that the program lists or the person allowed.
 - `hunt_approvals`: what waits for a person. `list`, `decide` (or `approve` and
   `deny`), `blockers`,
   `answer`, `history`. `blockers` is all that one hunt waits for: a host
