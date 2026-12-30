@@ -47,6 +47,8 @@ const (
 	SignInsPath = "/internal/hunt/sign-ins"
 	// RecordsPath is where the engine looks up what AutoAR has on the program of a hunt.
 	RecordsPath = "/internal/hunt/records"
+	// CaptchaSolvePath is where the engine asks AutoAR to solve a CAPTCHA for a hunt.
+	CaptchaSolvePath = "/internal/hunt/captcha-solve"
 	// OwnHitHeader marks a request to a callback address as one of the engine's own
 	// browsers (IsOwnHit).
 	OwnHitHeader = "X-Autoar-Own-Hit"

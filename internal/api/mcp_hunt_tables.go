@@ -681,7 +681,7 @@ var huntNotOverMCP = func() map[string]string {
 
 	add("only the hunt engine calls it, with its own token",
 		"POST /internal/hunt/llm/v1/chat/completions", "GET /internal/hunt/llm/v1/models", "POST /internal/hunt/callbacks", "GET /internal/hunt/callbacks", "GET /internal/hunt/callbacks/{id}",
-		"POST /internal/hunt/signups/address", "POST /internal/hunt/signups/given", "POST /internal/hunt/signups/mails", "POST /internal/hunt/signups/search", "POST /internal/hunt/browser-sessions", "POST /internal/hunt/browser-drive", "POST /internal/hunt/sign-ins/:do", "POST /internal/hunt/records")
+		"POST /internal/hunt/signups/address", "POST /internal/hunt/signups/given", "POST /internal/hunt/signups/mails", "POST /internal/hunt/signups/search", "POST /internal/hunt/browser-sessions", "POST /internal/hunt/browser-drive", "POST /internal/hunt/sign-ins/:do", "POST /internal/hunt/records", "POST /internal/hunt/captcha-solve")
 	add("only a linked browser calls it, with its own token",
 		"POST /api/browser-link/claim", "GET /api/browser-link", "DELETE /api/browser-link", "PUT /api/browser-link/session", "DELETE /api/browser-link/session", "POST /api/browser-link/traffic",
 		"POST /api/browser-link/drive", "POST /api/browser-link/drive/done", "DELETE /api/browser-link/drive")
