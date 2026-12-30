@@ -64,6 +64,50 @@ func TestQueuePositionIsTheOrderOfArrival(t *testing.T) {
 	}
 }
 
+// A scan that someone puts first starts although every slot is taken; the others wait on.
+func TestAQueuedScanThatIsPutFirstStartsAtOnce(t *testing.T) {
+	withTestDB(t)
+	free := fillScanSlots(t)
+	ran := make(chan string, 9)
+	launch := func(id string) {
+		go RunScanInProcess(id, "nuclei-panels", "admin.example.com", func() error { ran <- id; return nil })
+		waitFor(t, id+" to be queued", func() bool { return scanStatus(id) == db.ScanStatusQueued })
+	}
+	launch("scan-a")
+	launch("scan-b")
+	rec, err := db.GetScan("scan-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := scanQueueState(rec); q == nil || q.Position != 2 {
+		t.Errorf("before: %+v", q)
+	}
+	if text, bad := control(t, "run_first", "scan-b"); bad || !strings.Contains(text, "before every other scan") {
+		t.Fatal(text)
+	}
+	if got := <-ran; got != "scan-b" || scanStatus("scan-a") != db.ScanStatusQueued {
+		t.Fatalf("%s ran", got)
+	}
+	// Put first before it is even in line, as the launch form does.
+	if err := db.SetScanRunFirst("scan-c"); err != nil {
+		t.Fatal(err)
+	}
+	go RunScanInProcess("scan-c", "nuclei-panels", "admin.example.com", func() error { ran <- "scan-c"; return nil })
+	if got := <-ran; got != "scan-c" {
+		t.Fatalf("%s ran", got)
+	}
+	free()
+	if got := <-ran; got != "scan-a" {
+		t.Fatalf("%s ran", got)
+	}
+	wait := mcpLaunchWait
+	mcpLaunchWait = 10 * time.Millisecond
+	t.Cleanup(func() { mcpLaunchWait = wait })
+	if text, bad := control(t, "run_first", "no-such-scan"); !bad || !strings.Contains(text, "scan not found") {
+		t.Errorf("an unknown scan: %s", text)
+	}
+}
+
 // A scan launched while every slot is busy used to have no DB row until it got
 // one: scan_detail said "not found" and list_scans could not see it. Its row
 // is now written at once as queued, and it starts on its own when a slot frees.

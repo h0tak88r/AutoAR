@@ -182,7 +182,7 @@ func whyNoEnd(sess *ssh.Session, stderr *tail) error {
 	}
 	why := stderr.why()
 	if exit.ExitStatus() == 137 {
-		why = "it was killed, most likely because the node ran out of memory"
+		return fmt.Errorf("the scan's process on the node ended (exit code 137): %w", ErrKilled)
 	}
 	if exit.ExitStatus() == 125 { // docker's own: the worker never started
 		return fmt.Errorf("Docker did not start the scan on the node: %s", firstNonEmpty(why, "no reason given"))

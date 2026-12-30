@@ -1117,6 +1117,12 @@ before that, the sweep is paused then. **Resume** goes on from there, also days 
 Other scans have no point to go on from, so they only have **Stop**. Agents do the same with
 `scan_control`.
 
+**Run first.** A scan that waits has a **Run first** button, and the launch form has the same as a
+checkbox. The scan then goes before all others that wait and does not need a free slot (up to two such
+scans run on top of the limit below). If it is a nuclei sweep over all hosts, a running sweep makes
+room for it after its current batch, usually within some minutes, and goes on right after it. It stays
+first over a restart. Agents use `scan_control action=run_first` or `run_scan run_first=true`.
+
 **Parallel scans.** Settings ▸ Scans & Timeouts ▸ **Parallel scans** sets how many scans run at
 once (1–50, default 8); the rest wait in the queue and start in order as slots free up. A
 change applies at once without a restart: raising it starts queued scans, lowering it
@@ -1146,9 +1152,14 @@ Hosting providers suspend servers that send scan traffic. **Settings ▸ Scans &
   nodes off, scans run here again.
 - Logs, live hits and result files come back while a scan runs, and nothing stays on the node. Cancel stops
   it there. A nuclei sweep sends one batch after the other, so Pause and Resume work as always.
+- A node runs one nuclei sweep over all hosts at a time, or up to four if you say so on its row. Each needs about
+  1 GB of memory and half a processor core. The other sweeps wait for their turn, and the Scans
+  page shows how many hosts each has done.
 - Each scan gets a database login of its own through the SSH connection. It reads and writes targets,
   subdomains and ports, and is dropped after the scan. It cannot read settings, users, findings, platform
   accounts or money. The API keys a scan uses (Shodan, GitHub …) go with it, so use servers you trust.
+- A new node without a key uses the key of the node added last, so several servers with the same public key are
+  added by name and address alone.
 - The SSH keys are stored encrypted, which needs `AUTOAR_HUNT_SECRET`. A node whose host key changes is
   refused until you remove it and add it again.
 - Still sent from this server: hunts, the monitors, the fingerprinting of live hosts and re-checks of findings.

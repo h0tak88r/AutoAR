@@ -70,6 +70,33 @@ test('a new node is sent with its key, and the form is empty and closed afterwar
   assert.equal(p.els['scan-node-form'].hidden, true);
 });
 
+test('a second node may use the key of the node added last', async () => {
+  const p = await open([{ ...node, id: 9, label: 'newest', user: 'ubuntu' }, node]);
+  for (const id of ['sn-label', 'sn-host', 'sn-port', 'sn-user', 'sn-key']) p.els[id] = { value: '', defaultValue: '' };
+  p.page.showScanNodeForm();
+  assert.equal(p.els['sn-key'].placeholder, 'Leave empty to use the key of "newest"');
+  assert.equal(p.els['sn-user'].value, 'ubuntu');
+  Object.assign(p.els['sn-label'], { value: 'two' });
+  Object.assign(p.els['sn-host'], { value: '203.0.113.11' });
+  await p.page.saveScanNode();
+  assert.deepEqual(JSON.parse(JSON.stringify(p.calls)), [['/api/scan-nodes', { label: 'two', host: '203.0.113.11', port: 22, user: 'ubuntu', ssh_key: '' }]]);
+
+  const first = await open([]);
+  for (const [id, value] of Object.entries({ 'sn-label': 'one', 'sn-host': 'h', 'sn-port': '', 'sn-user': '', 'sn-key': '' })) first.els[id] = { value, defaultValue: '' };
+  await first.page.saveScanNode();
+  assert.equal(first.calls.length, 0);
+  assert.match(first.toasts[0].join(' '), /first node needs an SSH key/);
+});
+
+test('a node says how many full scans it runs at once, and that can be changed', async () => {
+  const p = await open([{ ...node, full_scans: 4, label: '"><img src=x>' }]);
+  assert.match(p.html, /<option value="4" selected>4 full scans at once</);
+  assert.equal(p.html.match(/ selected/g).length, 1);
+  assert.ok(!p.html.includes('<img'));
+  await p.page.setScanNodeFullScans(3, '2');
+  assert.deepEqual(JSON.parse(JSON.stringify(p.calls)), [['/api/scan-nodes/3/full-scans', { full_scans: 2 }]]);
+});
+
 test('switching off or removing the last node says that scans run here again', async () => {
   let p = await open([node, { ...node, id: 4, enabled: false }], false);
   await p.page.toggleScanNode(3);

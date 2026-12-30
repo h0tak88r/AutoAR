@@ -253,6 +253,7 @@ type DB interface {
 	InsertScanNode(n ScanNode) (int64, error)
 	SetScanNodeEnabled(id int64, enabled bool) error
 	SetScanNodeHealth(id int64, healthy bool, version, checkError string) error
+	SetScanNodeFullScans(id int64, n int) error
 	SetScanNodeImage(id int64, image string) error
 	SetScanNodeHostKey(id int64, hostKey string) error
 	DeleteScanNode(id int64) error
@@ -413,6 +414,13 @@ type ScanRecord struct {
 	// layer fills them from the running worker (scan_pause.go).
 	CanPause       bool `json:"can_pause,omitempty"`
 	PauseRequested bool `json:"pause_requested,omitempty"`
+	// How far a nuclei sweep over all hosts is, and whether it waits for its
+	// turn behind another one. The API layer fills these in too.
+	HostsDone    int  `json:"hosts_done,omitempty"`
+	HostsTotal   int  `json:"hosts_total,omitempty"`
+	WaitsForTurn bool `json:"waits_for_turn,omitempty"`
+	// RunFirst: it waits, and someone put it before all others that do.
+	RunFirst bool `json:"run_first,omitempty"`
 }
 
 // ScanArtifact is a result file of a scan; scan_files.go holds its content.

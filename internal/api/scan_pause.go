@@ -176,7 +176,7 @@ func waitToResume(ctx context.Context, scanID string) bool {
 		}
 		log.Printf("[runner] scan %s (%s) goes on when one of the %d scan slots is free", scanID, rec.ScanType, scanSlots.Limit())
 	}
-	got := scanSlots.Acquire(ctx)
+	got := acquireScanSlot(ctx, scanID)
 	if got && ctx.Err() != nil {
 		scanSlots.Release() // stopped as the slot freed: give it back
 		got = false
@@ -255,7 +255,7 @@ func markScanPaused(scanID string) error {
 }
 
 // withPauseState returns copies of rows with what this process knows about
-// pausing them. A paused scan that was resumed and waits for a slot is shown
+// pausing them, and how far a sweep over all hosts is (its checkpoint). A paused scan that was resumed and waits for a slot is shown
 // as queued, also before its row says so.
 func withPauseState(rows []*db.ScanRecord) []*db.ScanRecord {
 	out := make([]*db.ScanRecord, 0, len(rows))
@@ -271,12 +271,20 @@ func withPauseState(rows []*db.ScanRecord) []*db.ScanRecord {
 			}
 			if running := si.Status == "running"; running {
 				c.PauseRequested = si.PauseRequested
+				c.WaitsForTurn = si.WaitsForTurn
 				c.CanPause = !si.PauseRequested && (si.ExecCmd != nil || sweepCanPause(si.ScanType, si.Target, si.Command))
 			}
 		}
 		ScansMutex.RUnlock()
 		if strings.EqualFold(c.Status, scanStatusPaused) && scanQueued(c.ScanID) {
 			c.Status = db.ScanStatusQueued
+		}
+		if c.CompletedAt == nil && sweepCanPause(c.ScanType, c.Target, c.Command) {
+			ck := readSweepCheckpoint(c.ScanID)
+			c.HostsDone, c.HostsTotal = ck.Scanned, ck.Total
+		}
+		if c.WaitsForTurn || strings.EqualFold(c.Status, db.ScanStatusQueued) {
+			c.RunFirst = scanRunsFirst(c.ScanID)
 		}
 		out = append(out, &c)
 	}

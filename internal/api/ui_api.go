@@ -1237,7 +1237,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	// so it skips the lock.
 	release := func() {}
 	if !targeted {
-		free, err := acquireGlobalSweepFor(scanID, opts.Priority)
+		free, err := acquireGlobalSweep(scanID)
 		if err != nil {
 			return err
 		}
@@ -1540,7 +1540,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 			}
 			return ErrScanPaused
 		}
-		if !targeted && !opts.Priority {
+		if !targeted {
 			var err error
 			if release, err = yieldGlobalSweep(scanID, release); err != nil {
 				return err

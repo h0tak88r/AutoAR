@@ -124,8 +124,17 @@ func scanQueueState(rec *db.ScanRecord) *scanQueueInfo {
 			waiting = append(waiting, r)
 		}
 	}
+	first := map[string]bool{}
+	for _, r := range waiting {
+		first[r.ScanID] = scanRunsFirst(r.ScanID)
+	}
 	// last_update is when it joined the queue; a scan that goes on started long before.
-	sort.SliceStable(waiting, func(i, j int) bool { return waiting[i].LastUpdate.Before(waiting[j].LastUpdate) })
+	sort.SliceStable(waiting, func(i, j int) bool {
+		if a, b := first[waiting[i].ScanID], first[waiting[j].ScanID]; a != b {
+			return a
+		}
+		return waiting[i].LastUpdate.Before(waiting[j].LastUpdate)
+	})
 	pos := 0
 	for i, r := range waiting {
 		if r.ScanID == rec.ScanID {
@@ -137,7 +146,7 @@ func scanQueueState(rec *db.ScanRecord) *scanQueueInfo {
 		Position: pos,
 		Queued:   len(waiting),
 		Slots:    scanSlots.Limit(),
-		Note:     "all scan slots are busy; this scan starts on its own when one frees (started_at is reset then). scan_control cancel removes it from the queue.",
+		Note:     "all scan slots are busy; this scan starts on its own when one frees (started_at is reset then). scan_control run_first puts it before all others, cancel removes it from the queue.",
 	}
 }
 

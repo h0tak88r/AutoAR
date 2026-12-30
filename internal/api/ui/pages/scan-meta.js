@@ -30,6 +30,13 @@
   // (most launch endpoints don't take them). The server holds them if the scan
   // row isn't written yet.
   async function applyLaunchMeta(scanId, meta) {
+    if (scanId && meta && meta.runFirst) {
+      try {
+        await window.apiPost(`/api/scans/${encodeURIComponent(scanId)}/run-first`, {});
+      } catch (e) {
+        window.showToast('error', 'Not put first', `The scan waits in line like the others: ${e.message || e}`);
+      }
+    }
     const body = {};
     if (meta && meta.name) body.name = meta.name;
     if (meta && meta.description) body.description = meta.description;
@@ -57,6 +64,8 @@
         <input id="${prefix}-title" maxlength="120" placeholder="e.g. Smarty CVE-2026-82531 sweep" autocomplete="off"></label>
       <label class="ff-field"><span>Description (optional)</span>
         <textarea id="${prefix}-desc" rows="2" maxlength="2000" placeholder="Why this scan, what to look for"></textarea></label>
+      <label class="sm-check" id="${prefix}-first-row"><input type="checkbox" id="${prefix}-first">
+        <span><b>Run first</b>: skip the queue and start before every other scan that waits</span></label>
       ${isAdmin() ? privateField(`${prefix}-private`, false) : ''}
     </div>`;
   }
@@ -70,6 +79,7 @@
       name: v(prefix + '-title'),
       description: v(prefix + '-desc'),
       private: isAdmin() && !!document.getElementById(prefix + '-private')?.checked,
+      runFirst: !!document.getElementById(prefix + '-first')?.checked,
     };
   }
 
