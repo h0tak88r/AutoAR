@@ -361,6 +361,11 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   the planner back to `report_finding` when a finding has no asset or no traffic. The original compares the assets and one path, so the
   second report with the missing asset became a second finding. A report with the class and the name of an open finding of the same hunt
   now joins it and brings its assets. The name must say where the bug is, and neither the assets nor the hosts may contradict.
+- **One flaw on many routes is one finding** (`agent/autoar_same_finding.go`, `db/autoar_finding_assets.go`, `agent/variant_sweep.go`): a sweep
+  told agents to report each route next to a flaw "as a finding of its own", so one weak decryption helper filled the list. A report of the
+  same class, on the same host, whose name has the same words before the route (four or more, one may differ) now joins the oldest open
+  finding: the route goes to its summary ("Also on: ..."), the proof to its evidence. A higher severity stays a finding of its own, and so do bugs
+  that each route has for itself, such as IDOR, XSS and injections. `force_register=true` still records a second one.
 - **How much source was read** (`agent/source_exposure.go`): the source is measured as the user of the run, like every other file of it.
 
 ## Database

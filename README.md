@@ -16,6 +16,10 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.30.3
+
+- **One flaw on many routes is one finding:** a hunt recorded the same flaw again for every route behind it, so one weak decryption helper could fill the Findings page. The next route now joins the first finding, which lists it under "Also on" and keeps its proof. A worse impact, another host, and bugs that belong to one route, such as IDOR, XSS and injections, stay findings of their own.
+
 ## New in 7.30.2
 
 - **No approvals for hosts inside a payload:** a hunt asked to open the host `x` because a test value such as `https://x'or'1'='1.example.com` stood in the body of a raw request. It now asks only for hosts that a request connects to or that can route it. What is checked when the request is sent is the same as before.

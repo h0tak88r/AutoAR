@@ -289,6 +289,7 @@ func variantSweeps(facts, findings, open []*db.Node, history chainHistory, room 
 		c.NextAction = fmt.Sprintf("check whether the flaw of finding #%d (%s) repeats in %s. With the source at hand, start from the other callers of the code at fault. "+
 			"Prove each variant as the first one was, report it as a finding of its own, and record the routes that hold as negative facts with their observation_scope",
 			group[0].id, cmp.Or(group[0].words, k.class), where)
+		c.NextAction = sweepRecord(c.NextAction, group[0]) // AutoAR: autoar_same_finding.go
 		out = append(out, c)
 	}
 	return append(leads, out...)
