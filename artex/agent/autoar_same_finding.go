@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -130,7 +131,7 @@ func sameFlawAs(in, was db.RecordFindingInput) bool {
 	if len(short) > len(long) {
 		short, long = long, short
 	}
-	if len(short) < 4 || len(long)-len(short) > 1 || slices.ContainsFunc(short, func(w string) bool { return !slices.Contains(long, w) }) ||
+	if len(short) < minFlawWords || len(long)-len(short) > 1 || slices.ContainsFunc(short, func(w string) bool { return !slices.Contains(long, w) }) ||
 		severityOrder(in.Severity) > severityOrder(was.Severity) || routeBug(in.VulnClass, strings.Join(a, " ")) || routeBug(was.VulnClass, strings.Join(b, " ")) {
 		return false
 	}
@@ -145,37 +146,51 @@ func sameFlawAs(in, was db.RecordFindingInput) bool {
 	return slices.Equal(hostsA, hostsB)
 }
 
+// minFlawWords is how many words have to say what the flaw is. "Reflected XSS" can be two bugs.
+const minFlawWords = 4
+
 // flawFillers are words that say nothing about the flaw.
 var flawFillers = strings.Fields("a an the and or of on in at to for via with from by as is are also again another additional further same " +
 	"confirmed repeat repeats repeated extend extends extended route routes endpoint endpoints")
 
 // flawOf reads the name of a finding: the words for the flaw, which stand before the first host,
-// route or bracket, and the hosts it names, both sorted.
+// route or bracket, and the hosts it names, both sorted. An IP address can be what the flaw gives
+// away ("internal address 10.0.0.1 shown in redirects of ..."), so it only ends a text that says enough.
 func flawOf(name string) (words, hosts []string) {
-	end := len(name)
-	cut := func(at int) {
-		if at >= 0 {
-			end = min(end, at)
-		}
+	end, address := len(name), len(name)
+	if i := strings.IndexByte(name, '('); i >= 0 {
+		end = i
 	}
-	cut(strings.IndexByte(name, '('))
 	for _, at := range [][]int{fpURLRe.FindStringIndex(name), fpMethodPathRe.FindStringIndex(name), fpBarePathRe.FindStringIndex(name)} {
 		if at != nil {
-			cut(at[0])
+			end = min(end, at[0])
 		}
 	}
 	for _, field := range strings.Fields(name) {
-		if h := canonicalWireHost(extractFirstHost(field)); h != "" {
-			hosts = append(hosts, h)
-			cut(strings.Index(name, field))
+		h := canonicalWireHost(extractFirstHost(field))
+		if h == "" {
+			continue
+		}
+		hosts = append(hosts, h)
+		if at := strings.Index(name, field); net.ParseIP(h) == nil {
+			end = min(end, at)
+		} else {
+			address = min(address, at)
 		}
 	}
-	for w := range strings.SplitSeq(normalizeFingerprintToken(name[:end]), "_") {
+	if words = flawWords(name[:min(end, address)]); len(words) < minFlawWords {
+		words = flawWords(name[:end])
+	}
+	return words, dedupSortedStrings(hosts)
+}
+
+func flawWords(text string) (words []string) {
+	for w := range strings.SplitSeq(normalizeFingerprintToken(text), "_") {
 		if w != "" && !slices.Contains(flawFillers, w) {
 			words = append(words, w)
 		}
 	}
-	return dedupSortedStrings(words), dedupSortedStrings(hosts)
+	return dedupSortedStrings(words)
 }
 
 // routeBug tells whether a bug belongs to the route it was found on: a check that is missing
