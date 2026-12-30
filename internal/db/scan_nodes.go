@@ -12,6 +12,7 @@ type ScanNode struct {
 	SSHKey         string // sealed with AUTOAR_HUNT_SECRET
 	HostKey        string // the node's SSH host key as it was at the first connection
 	Enabled        bool
+	FullScans      int    // nuclei sweeps over all hosts it runs at once
 	Healthy        bool   // the last check passed
 	Version        string // of AutoAR, at the last check that passed
 	PulledImage    string // the image AutoAR downloaded there, and may remove again
@@ -39,6 +40,13 @@ func SetScanNodeEnabled(id int64, enabled bool) error {
 		return err
 	}
 	return dbInstance.SetScanNodeEnabled(id, enabled)
+}
+
+func SetScanNodeFullScans(id int64, n int) error {
+	if err := Init(); err != nil {
+		return err
+	}
+	return dbInstance.SetScanNodeFullScans(id, n)
 }
 
 // SetScanNodeHealth saves a check. An empty version keeps the one of the last good check.

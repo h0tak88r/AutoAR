@@ -58,7 +58,7 @@ var mcpDoesRoutes = map[string][]string{
 	"anthropic_keys action=remove": {"DELETE /api/anthropic-keys/:id"},
 	"scan_nodes action=list":       {"GET /api/scan-nodes"}, "scan_nodes action=add": {"POST /api/scan-nodes"},
 	"scan_nodes action=enable": {"POST /api/scan-nodes/:id/toggle"}, "scan_nodes action=disable": {"POST /api/scan-nodes/:id/toggle"},
-	"scan_nodes action=check": {"POST /api/scan-nodes/:id/check"}, "scan_nodes action=remove": {"DELETE /api/scan-nodes/:id"},
+	"scan_nodes action=full_scans": {"POST /api/scan-nodes/:id/full-scans"}, "scan_nodes action=check": {"POST /api/scan-nodes/:id/check"}, "scan_nodes action=remove": {"DELETE /api/scan-nodes/:id"},
 
 	// Tasks
 	"tasks action=list": {"GET /api/tasks", "GET /api/engagements"}, "tasks action=get": {"GET /api/engagements/card"},
@@ -86,7 +86,8 @@ var mcpDoesRoutes = map[string][]string{
 	"scan_results what=manifest":    {"GET /api/scans/:id/manifest"},
 	"scan_results what=logs":        {"GET /api/scans/:id/logs"},
 	"scan_control action=cancel":    {"POST /api/scans/:id/cancel"}, "scan_control action=pause": {"POST /api/scans/:id/pause"},
-	"scan_control action=resume": {"POST /api/scans/:id/resume"}, "scan_control action=resume_run": {"POST /api/scans/:id/resume-run"},
+	"scan_control action=run_first": {"POST /api/scans/:id/run-first"},
+	"scan_control action=resume":    {"POST /api/scans/:id/resume"}, "scan_control action=resume_run": {"POST /api/scans/:id/resume-run"},
 	"scan_control action=rescan": {"POST /api/scans/:id/rescan"}, "scan_control action=edit": {"PATCH /api/scans/:id"},
 	"scan_control action=delete": {"DELETE /api/scans/:id"},
 	"schedules action=list":      {"GET /api/scan-schedules"}, "schedules action=add": {"POST /api/scan-schedules"},

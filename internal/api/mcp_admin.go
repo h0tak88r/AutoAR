@@ -119,10 +119,10 @@ func mcpAdmin(role, action string, args map[string]any) map[string]any {
 		return mcpText(buildBountyDigest(role != mcpRoleAdmin))
 	case "digest_send":
 		msg := buildBountyDigest(false)
-		utils.SendDiscordText("reports", msg)
+		utils.SendDiscordText("reports_digests", msg)
 		_ = db.SetSetting(digestLastSentKey, fmt.Sprintf("%d", time.Now().UTC().Unix()))
 		mcpAudit("digest_send", "", "")
-		return mcpText("digest sent to the Reports channel on Discord")
+		return mcpText("digest sent to the channel for digests on Discord")
 
 	// ── AI ────────────────────────────────────────────────────────────────
 	case "ai_providers":

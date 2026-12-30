@@ -31,6 +31,7 @@ func registerHuntBridgeRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	g.GET("/agent-models/:provider", apiHuntProviderModels)
 	g.PUT("/agent-models/:agent", apiHuntSetAgentModel)
 	registerHuntScheduleRoutes(g)
+	registerQuickHuntRoutes(g)
 }
 
 func apiHuntEnginePrograms(c *gin.Context) {
@@ -137,6 +138,7 @@ type huntStatus struct {
 	Running          int               `json:"running"`
 	Paused           int               `json:"paused"`
 	PendingApprovals int               `json:"pending_approvals"`
+	QuickWaiting     int               `json:"quick_waiting"` // new addresses a person decides about
 	Agents           []huntStatusAgent `json:"agents"`
 	Models           string            `json:"models"` // what the hunts do without, in the words for the caller's role
 }
@@ -189,6 +191,9 @@ func huntEngineStatus() huntStatus {
 	default:
 		st.Enabled = true
 		huntAskStatus(cl, &st)
+		if counts, err := db.CountQuickHunts(); err == nil {
+			st.QuickWaiting = counts[db.QuickWaiting]
+		}
 	}
 	huntStatusVal, huntStatusAt, huntStatusURL = st, time.Now(), key
 	return st

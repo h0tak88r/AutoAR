@@ -100,11 +100,11 @@
  const copyEnv = (key, isSet) => (isSet ? `copyEnvSecret('${key}', this)` : '');
 
  // row puts them together. act stands before the Edit button, end after it. open is the text
- // of that button, and cls its look.
- function row({ key, tile, name, chips = '', about = '', act = '', end = '', edit, open, cls }) {
+ // of that button, and cls its look. below holds the rows that belong to this one.
+ function row({ key, tile, name, chips = '', about = '', act = '', end = '', edit, open, cls, below = '' }) {
  return `<div class="st-item"><div class="st-row">${tile ? `<div class="st-ico">${tile}</div>` : ''}
  <div class="st-main"><div class="st-name">${name} ${chips}</div>${about ? `<div class="st-desc">${about}</div>` : ''}</div>
- <div class="st-act">${act}${edit ? editButton(key, open, cls) : ''}${end}</div></div>${edit ? editor(key, edit) : ''}</div>`;
+ <div class="st-act">${act}${edit ? editButton(key, open, cls) : ''}${end}</div></div>${edit ? editor(key, edit) : ''}${below}</div>`;
  }
  const card = (html, cls = '') => `<div class="st-card ${cls}">${html}</div>`;
  const fields = (...html) => `<div class="st-fields">${html.join('')}</div>`;
@@ -411,7 +411,7 @@
  edit: fields(field({ id: 'bb-hunter-id-input', label: 'Your name at the platforms', hint: cfg.bb_hunter_id || 'e.g. your HackerOne handle' })) + actions(saveButton('saveBBHunterID()')),
  })))}
  ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}
- ${group('Scan Nodes', scanNodesSection(), { act: button('Add node', 'showScanNodeForm()'), about: 'Other servers that run your scans. While one is on, every scan runs there and none on this server. Hunts are not affected.' })}`)}
+ ${group('Scan Nodes', scanNodesSection(), { act: button('Add node', 'showScanNodeForm()'), about: 'Other servers that run your scans. While one is on, every scan runs there and none on this server. Hunts are not affected. A full scan needs about 1 GB of memory and half a processor core: give a small server one.' })}`)}
 
  ${section('hunts', 'AutoAi', about('What every hunt may use, and the settings of the hunt engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
  ${group('AutoAi engine', card(huntRows()))}`)}
@@ -898,7 +898,7 @@
  if (!q) { settingsTab(window.state._settingsTab || 'platforms'); return; }
  const has = (el) => !!el && el.textContent.toLowerCase().includes(q);
  const named = (el) => { const g = el.closest('[data-group]'); return !!g && has(g.querySelector('[data-title]')); };
- const rows = '.st-item, [data-row]';
+ const rows = '.st-item:not(.st-below .st-item), [data-row]'; // what belongs to a row is shown with it
  let hits = 0;
  root.querySelectorAll('.settings-tab').forEach((b) => b.classList.remove('active'));
  root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
@@ -976,7 +976,7 @@
  // Rendered from GET /api/ai/providers. Exactly one provider is
  // active (DeepSeek by default); each provider has a masked key and a model.
  // Handlers are bound via data-* attributes, never interpolated into onclick.
- const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', vercel: 'vercel_model', '100millionseek': 'millionseek_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', anthropic: 'anthropic_model', claudecode: 'claude_code_model' };
+ const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openscale: 'openscale_model', vercel: 'vercel_model', '100millionseek': 'millionseek_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', anthropic: 'anthropic_model', claudecode: 'claude_code_model' };
 
  async function loadAIProviders() {
  const host = document.getElementById('ai-providers-panel');
@@ -1336,7 +1336,7 @@
  + actions('<button class="btn btn-primary btn-sm" type="button" id="ai-hunt-calls-save">Save</button>'),
  })}`), { about: `You choose the provider and the model of each agent on the ${AGENTS_PAGE}. ${on.length
  ? `The agents on Automatic run on ${on.length > 1 ? `your plans: hunts ask ${askedInTurn(on)}` : `your ${HUNT_PLANS[on[0]][1]} plan`}. When a key is at its limit, the next one goes on. When none is left, your other providers do.`
- : `On Automatic, the planner runs <code>${escValue(usual('hunt_planner_model'))}</code>, the Dreamer <code>${escValue(usual('hunt_brainstorm_model'))}</code> and the others ${worker.startsWith('claude-') ? `<code>${escValue(worker)}</code>` : 'DeepSeek V4.1 Flash'}. Claude models use your Claude plan, only in hunts an admin started. DeepSeek runs on the first of Command Code, Vercel, OpenRouter, OpenCode and DeepSeek with a working key.`}` });
+ : `On Automatic, the planner runs <code>${escValue(usual('hunt_planner_model'))}</code>, the Dreamer <code>${escValue(usual('hunt_brainstorm_model'))}</code> and the others ${worker.startsWith('claude-') ? `<code>${escValue(worker)}</code>` : 'DeepSeek V4.1 Flash'}. Claude models use your Claude plan, only in hunts an admin started. DeepSeek runs on the first of Command Code, OpenScale, Vercel, OpenRouter, OpenCode and DeepSeek with a working key. A hunt waits up to 2 minutes while an Unlimited plan of OpenScale is busy, before the next one answers.`}` });
  host.appendChild(part);
  restore();
  part.querySelectorAll('[data-hunt-plan]').forEach((box) => box.addEventListener('change', () => saveHuntPlan(box, on, (id) => (data.providers || []).some((p) => p.id === id && (p.keys || []).length))));
@@ -2195,6 +2195,7 @@
  showScanNodeForm,
  saveScanNode,
  toggleScanNode,
+ setScanNodeFullScans,
  deleteScanNode,
  checkScanNode,
  };
@@ -2492,7 +2493,7 @@
  // name and about are the user's own words, act are the calls of its buttons.
  const listRow = (name, chips, about, act, bad = '') => row({ name: escValue(name), chips,
    about: escValue(about) + (bad ? `<div class="is-bad" role="alert">${escValue(bad)}</div>` : ''),
-   act: act.map(([text, run, cls]) => button(text, run, cls)).join('') });
+   act: act.map((a) => (typeof a === 'string' ? a : button(...a))).join('') });
  const lastUsed = (at) => (at ? `Last used ${new Date(at).toLocaleString()}` : 'Never used');
 
  // ── Scan nodes: other servers that run the scans ────────────────────────────
@@ -2502,7 +2503,7 @@
 
  function scanNodesSection() {
    return `<div class="st-card">
-     ${addForm('scan-node-form', 'saveScanNode', note('The server needs Docker and about 5 GB of free disk. Use a key without a passphrase, made for this node only.'),
+     ${addForm('scan-node-form', 'saveScanNode', note('The server needs Docker and about 5 GB of free disk. Use a key without a passphrase, made for scan nodes only.'),
        field({ id: 'sn-label', label: 'Label', hint: 'e.g. scanner-1' }), field({ id: 'sn-host', label: 'Host', hint: '203.0.113.10' }),
        field({ id: 'sn-port', label: 'SSH port', type: 'number', value: '22' }), field({ id: 'sn-user', label: 'SSH user', value: 'root' }),
        field({ id: 'sn-key', label: 'SSH private key', lines: 4, hint: '-----BEGIN OPENSSH PRIVATE KEY-----' }))}
@@ -2510,9 +2511,16 @@
    </div>`;
  }
 
+ // The node added last: a new one can use its key.
+ const lastScanNode = () => scanNodes.reduce((a, b) => (a && a.id > b.id ? a : b), null);
+
  function showScanNodeForm() {
    const form = document.getElementById('scan-node-form');
    form.hidden = !form.hidden;
+   const last = lastScanNode();
+   if (form.hidden || !last) return;
+   document.getElementById('sn-key').placeholder = `Leave empty to use the key of "${last.label}"`;
+   document.getElementById('sn-user').value = last.user;
  }
 
  // What a node is doing: [text, class of the chip].
@@ -2527,7 +2535,9 @@
 
  function scanNodeRow(n) {
    const checked = n.last_check_at ? ` · checked ${new Date(n.last_check_at).toLocaleString()}` : '';
+   const places = [1, 2, 3, 4].map(i => `<option value="${i}" ${i === n.full_scans ? 'selected' : ''}>${i} full scan${i > 1 ? 's' : ''} at once</option>`).join('');
    return listRow(n.label, chip(...scanNodeState(n)), `${n.user}@${n.host}:${n.port}${checked}`, [
+     `<select aria-label="Full scans at once on ${escValue(n.label)}" onchange="window.SettingsPage.setScanNodeFullScans(${Number(n.id)}, this.value)">${places}</select>`,
      ['Check', `checkScanNode(${Number(n.id)})`],
      [n.enabled ? 'Disable' : 'Enable', `toggleScanNode(${Number(n.id)})`],
      ['Remove', `deleteScanNode(${Number(n.id)})`, 'btn-ghost is-danger']], n.last_check_error);
@@ -2553,7 +2563,8 @@
    const port = parseInt(document.getElementById('sn-port').value, 10) || 22;
    const user = document.getElementById('sn-user').value.trim() || 'root';
    const ssh_key = document.getElementById('sn-key').value.trim();
-   if (!label || !host || !ssh_key) { window.showToast('error', 'Missing', 'Label, host and SSH key are required.'); return; }
+   if (!label || !host) { window.showToast('error', 'Missing', 'Label and host are required.'); return; }
+   if (!ssh_key && !lastScanNode()) { window.showToast('error', 'Missing', 'The first node needs an SSH key.'); return; }
    try {
      await window.apiPost('/api/scan-nodes', { label, host, port, user, ssh_key });
      closeForm('scan-node-form');
@@ -2562,6 +2573,16 @@
    } catch (e) {
      window.showToast('error', 'Not saved', e.message || String(e));
    }
+ }
+
+ async function setScanNodeFullScans(id, value) {
+   try {
+     await window.apiPost(`/api/scan-nodes/${id}/full-scans`, { full_scans: Number(value) });
+     window.showToast('success', 'Saved', 'Waiting full scans start by themselves when there is room.');
+   } catch (e) {
+     window.showToast('error', 'Not saved', e.message || String(e));
+   }
+   loadScanNodes();
  }
 
  async function toggleScanNode(id) {

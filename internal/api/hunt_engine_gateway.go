@@ -34,6 +34,7 @@ var huntLLM atomic.Pointer[huntllm.Gateway]
 func registerHuntGatewayRoutes(r *gin.Engine) {
 	gw := huntllm.New()
 	gw.Notify, gw.Tell, gw.Recovered = notifyHuntModel, tellHuntOutage, huntModelBack
+	gw.Only = quickHuntModel
 	changeHuntOutages(func(told map[string]huntOutage) bool {
 		for k, o := range told {
 			if path.Dir(k) == huntllm.Workers && o.on() {
@@ -136,7 +137,7 @@ func tellHuntOutage(key, title, body string) bool {
 			link = "/settings"
 		}
 		// The channel can take a while, and a model call waits for this.
-		go huntTell(db.Notification{Kind: huntModelNotifKind, Title: title, Body: body, Link: link})
+		go huntTell("hunts_runs", db.Notification{Kind: huntModelNotifKind, Title: title, Body: body, Link: link})
 	}
 	return fresh || known
 }

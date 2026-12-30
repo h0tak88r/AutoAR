@@ -20,6 +20,8 @@ type output struct {
 	mu       sync.Mutex
 	started  bool // the status line is out
 	answered bool // bytes of an answer are out
+
+	quiet func() // ends the comments of keepAlive, nil before the first
 }
 
 func newOutput(w http.ResponseWriter) *output {
@@ -35,10 +37,14 @@ func (o *output) startStream() {
 	o.started = true
 }
 
-// keepAlive sends a comment every interval until an answer starts. The returned
-// function stops it and waits for the last write.
-func (o *output) keepAlive(every time.Duration) (stop func()) {
+// keepAlive sends a comment on a stream every interval until an answer starts: the
+// engine hangs up after five minutes without a byte.
+func (o *output) keepAlive(every time.Duration) {
+	if !o.stream || o.quiet != nil {
+		return
+	}
 	quit, done := make(chan struct{}), make(chan struct{})
+	o.quiet = func() { close(quit); <-done }
 	go func() {
 		defer close(done)
 		t := time.NewTicker(every)
@@ -65,8 +71,14 @@ func (o *output) keepAlive(every time.Duration) (stop func()) {
 			}
 		}
 	}()
-	var once sync.Once
-	return func() { once.Do(func() { close(quit) }); <-done }
+}
+
+// endKeepAlive stops the comments and waits for the last one.
+func (o *output) endKeepAlive() {
+	if o.quiet != nil {
+		o.quiet()
+		o.quiet = nil
+	}
 }
 
 // answer marks the start of a streamed answer by servedBy.

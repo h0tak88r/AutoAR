@@ -57,9 +57,9 @@ func TestDiscordSettings(t *testing.T) {
 	var got struct {
 		BotSet     bool `json:"bot_set"`
 		Categories []struct {
-			ID, Name, Channel, Via, Of string
-			WebhookSet                 bool `json:"webhook_set"`
-			Muted                      bool
+			ID, Name, Parent, Channel, Via, Of string
+			WebhookSet                         bool `json:"webhook_set"`
+			Sub, Muted                         bool
 		}
 		Default struct {
 			Channel    string
@@ -75,8 +75,12 @@ func TestDiscordSettings(t *testing.T) {
 	for _, c := range got.Categories {
 		switch c.ID {
 		case "cves":
-			if !c.WebhookSet || c.Muted || c.Via != "webhook" || c.Of != "cves" {
+			if !c.WebhookSet || c.Muted || c.Via != "webhook" || c.Of != "cves" || c.Sub {
 				t.Errorf("cves = %+v", c)
+			}
+		case "cves_poc":
+			if c.WebhookSet || c.Muted || c.Via != "webhook" || c.Of != "cves" || !c.Sub || c.Parent != "cves" {
+				t.Errorf("a kind of the CVEs = %+v", c)
 			}
 		case "money":
 			if !c.Muted || c.Via != "" { // it follows the monitors; without a bot the default channel is no place
@@ -100,6 +104,36 @@ func TestDiscordSettings(t *testing.T) {
 	}
 	if w := req(t, r, http.MethodPost, "/api/settings/discord/test", "", map[string]any{"category": "cves"}); w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "no channel or webhook") {
 		t.Errorf("test without a place = %d %s", w.Code, w.Body.String())
+	}
+}
+
+// A kind that is switched to what its category has follows it again. One that differs
+// keeps its own.
+func TestDiscordKindFollowsItsCategoryAgain(t *testing.T) {
+	setupUsersTestDB(t)
+	t.Chdir(t.TempDir())
+	for _, k := range utils.DiscordEnvKeys() {
+		t.Setenv(k, "")
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/settings/discord", apiSaveDiscordSettings)
+	mute := func(id string, on bool, stored string, kindMuted bool) {
+		t.Helper()
+		if w := req(t, r, http.MethodPost, "/api/settings/discord", "", map[string]any{"category": id, "muted": on}); w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		if v, _ := db.GetSetting("WEBHOOK_SCOPE_NEW_MUTED"); v != stored || utils.DiscordMuted("scope_new") != kindMuted {
+			t.Errorf("%s = %v: stored %q, muted %v", id, on, v, utils.DiscordMuted("scope_new"))
+		}
+	}
+	mute("scope_new", true, "1", true)
+	mute("new_scopes", true, "1", true)
+	mute("scope_new", false, "0", false)
+	mute("scope_new", true, "", true)
+	mute("new_scopes", false, "", false)
+	if v, _ := db.GetSetting("WEBHOOK_NEW_SCOPES_MUTED"); v != "0" {
+		t.Errorf("a category is stored as %q", v)
 	}
 }
 
@@ -127,7 +161,19 @@ func TestSettingsToolChangesDiscordChannels(t *testing.T) {
 	if !utils.DiscordMuted("hunts") {
 		t.Error("hunts are not muted")
 	}
-	if events, _ := db.ListAuditEvents(5, "mcp-admin", "settings.discord"); len(events) != 1 || events[0].Target != "hunts" {
+	// A kind and its parent, and only what the change was about.
+	if text, isErr = call(admin, "settings", map[string]any{"action": "set_discord", "category": "scope_new", "channel": "300000000000000007"}); isErr ||
+		!strings.Contains(text, "300000000000000007") || !strings.Contains(text, `"parent": "new_scopes"`) || strings.Contains(text, `"scope_updated"`) {
+		t.Errorf("a kind: %s", text)
+	}
+	if text, isErr = call(admin, "settings", map[string]any{"action": "set_discord", "category": "new_scopes", "channel": ""}); isErr ||
+		!strings.Contains(text, `"scope_updated"`) || strings.Contains(text, `"hunts"`) {
+		t.Errorf("a category: %s", text)
+	}
+	if text, isErr = call(admin, "settings", map[string]any{"action": "discord"}); isErr || !strings.Contains(text, `"parent": "new_scopes"`) || !strings.Contains(text, `"scope_updated"`) {
+		t.Errorf("all of them: %s", text)
+	}
+	if events, _ := db.ListAuditEvents(5, "mcp-admin", "settings.discord"); len(events) != 3 || events[2].Target != "hunts" {
 		t.Errorf("activity log: %+v", events)
 	}
 	for want, args := range map[string]map[string]any{

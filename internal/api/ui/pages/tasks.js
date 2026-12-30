@@ -1168,8 +1168,14 @@
       await made(res.task);
       return false;
     });
-    d.form.elements.name.addEventListener('input', () => suggest(d.form, d.layer.querySelector('.tk-suggest')));
-    d.form.elements.name.focus();
+    const f = d.form.elements;
+    f.name.addEventListener('input', () => suggest(f.name, d.layer.querySelector('.tk-suggest'), (p) => {
+      f.name.value = p.name;
+      f.platform.value = mapPlatform(p.platform);
+      if (p.url) f.program_url.value = p.url;
+      f.status.focus();
+    }));
+    f.name.focus();
   }
 
   // openRecord notes a test you did by hand on the row's program.
@@ -1199,11 +1205,11 @@
     f.host.focus();
   }
 
-  // suggest offers the programs of your platforms while you type.
+  // suggest offers the programs of your platforms in box while you type in input. pick gets
+  // the one that was clicked.
   let suggestTimer = null;
   let suggestSeq = 0;
-  function suggest(form, box) {
-    const input = form.elements.name;
+  function suggest(input, box, pick) {
     const q = input.value.trim();
     const seq = ++suggestSeq;
     const show = (on) => { box.hidden = !on; input.setAttribute('aria-expanded', String(on)); };
@@ -1215,17 +1221,13 @@
       if (seq !== suggestSeq) return;
       if (!programs.length) { show(false); return; }
       box.innerHTML = programs.map((p, i) => `<button type="button" role="option" class="tk-suggest-item" data-i="${i}">
-        <span>${esc(p.name)}</span><span class="tk-muted">${esc(PLATFORMS[mapPlatform(p.platform)])}</span></button>`).join('');
+        <span>${esc(p.name)}</span><span class="tk-muted">${esc(PLATFORMS[p.platform] || PLATFORMS[mapPlatform(p.platform)])}</span></button>`).join('');
       show(true);
       box.onclick = (e) => {
         const b = e.target.closest('[data-i]');
         if (!b) return;
-        const p = programs[Number(b.dataset.i)];
-        input.value = p.name;
-        form.elements.platform.value = mapPlatform(p.platform);
-        if (p.url) form.elements.program_url.value = p.url;
         show(false);
-        form.elements.status.focus();
+        pick(programs[Number(b.dataset.i)]);
       };
     }, 200);
   }
@@ -1544,7 +1546,7 @@
   window.TasksPage = {
     loadTasksPage, open, stateOf, testedCounts, blockedOf, checklistCounts, statusOf, filterRows, sortRows, groupRows, cellsOf,
     agentHandoff, removeText, mapPlatform, cardOnProgram, noteHTML, noteLink, factsHTML, findingsHTML, notesHTML, isTodo, kindOf, rowHTML, tableHTML, boardHTML, peekHTML, stepsHTML, testsTabHTML, needsHTML, tabsOf, summaryOf, staleParts, applyView,
-    REASONS, COLUMNS, VIEWS,
+    REASONS, COLUMNS, VIEWS, PLATFORMS, suggest,
     _state: state,
   };
 })();

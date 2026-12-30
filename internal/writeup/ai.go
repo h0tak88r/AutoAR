@@ -115,6 +115,8 @@ type Result struct {
 	Changed  []string `json:"changed,omitempty"`   // what the report made different on the finding itself
 	NoAI     string   `json:"no_ai,omitempty"`     // why no AI wrote or checked it
 	NotShown string   `json:"not_shown,omitempty"` // of a scan's hit: why its answer is not the bug
+	Looked   bool     `json:"-"`                   // of a scan's hit: an AI looked whether it is the bug
+	Shown    bool     `json:"-"`                   // and says that the server's answer shows it
 }
 
 // Rounds is how often a report is corrected and checked again.

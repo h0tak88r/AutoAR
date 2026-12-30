@@ -89,6 +89,51 @@ func TestScanSlotPoolSetLimit(t *testing.T) {
 	}
 }
 
+// Those put first go in the order they were put there, over the limit only by extra; a scan
+// that hands its slot over comes right after them.
+func TestScanSlotPoolRunFirst(t *testing.T) {
+	p := &scanSlotPool{limit: 1, extra: 1}
+	p.TryAcquire()
+	turns := map[string]*scanSlotWaiter{}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		turns[id] = p.Join(id)
+	}
+	got := func(id string) bool {
+		select {
+		case <-turns[id].ready:
+			return true
+		default:
+			return false
+		}
+	}
+	if p.HandOver("holder") != nil {
+		t.Fatal("nobody was put first")
+	}
+	if !p.MoveFirst("c") || !got("c") || p.Used() != 2 {
+		t.Fatal("c did not start over the limit")
+	}
+	if !p.MoveFirst("b") || !p.MoveFirst("d") || !p.MoveFirst("b") || p.MoveFirst("c") || p.MoveFirst("") || got("b") {
+		t.Fatal("b and d wait: one over the limit is enough")
+	}
+	turns["holder"] = p.HandOver("holder")
+	if !got("b") || got("d") || got("holder") {
+		t.Fatal("the slot that was handed over is b's")
+	}
+	p.Release()
+	if !got("d") || got("holder") {
+		t.Fatal("d is next")
+	}
+	p.Release()
+	p.Release()
+	if !got("holder") || got("a") {
+		t.Fatal("the one that made room goes on before a")
+	}
+	p.Release()
+	if !got("a") || p.Used() != 1 {
+		t.Fatalf("a is last; used %d", p.Used())
+	}
+}
+
 // A waiter that is cancelled leaves the queue and holds nothing.
 func TestScanSlotPoolCancel(t *testing.T) {
 	p := newScanSlotPool(1)

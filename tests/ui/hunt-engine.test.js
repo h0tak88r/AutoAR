@@ -42,8 +42,8 @@ function menuItems() {
 
 function harness({ url = '/ui', role = 'admin', status = { enabled: true, reachable: true, pending_approvals: 0 } } = {}) {
   const els = {};
-  const own = ['overview', 'ai-agent', 'findings', 'assets', 'settings'].map((view) => `nav-${view}`);
-  for (const id of ['nav-group-hunt', 'hunt-approvals-badge', 'hunt-head-badge', 'hunt-tabs', 'hunt-body', 'hunt-state', 'hunt-models',
+  const own = ['overview', 'ai-agent', 'findings', 'assets', 'settings', 'quick-hunts'].map((view) => `nav-${view}`);
+  for (const id of ['nav-group-hunt', 'hunt-approvals-badge', 'quick-hunts-badge', 'hunt-head-badge', 'hunt-tabs', 'hunt-body', 'hunt-state', 'hunt-models',
     'stat-card-hunts', 'stat-hunts', 'stat-hunts-footer', 'topbar-title', ...own]) {
     assert.ok(html.includes(`id="${id}"`), id);
     els[id] = element({ label: id });
@@ -148,6 +148,37 @@ test('Hunt is always in the menu, with what waits for approval', async () => {
   assert.equal(h.els['hunt-head-badge'].hidden, false, 'a failed status check changes nothing');
 });
 
+test('the menu counts the quick hunts that wait for a decision', async () => {
+  const h = harness({ status: { enabled: true, reachable: true, pending_approvals: 3, quick_waiting: 1 } });
+  const badges = () => ['quick-hunts-badge', 'hunt-approvals-badge', 'hunt-head-badge'].map((id) => (h.els[id].hidden ? '' : `${h.els[id].textContent} ${h.els[id].title}`));
+  h.page.quickWaiting(5);
+  h.page.init();
+  assert.deepEqual(badges(), ['', '', ''], 'nothing is known yet');
+  await flush();
+  assert.deepEqual(badges(), ['1 1 quick hunt waits for your decision', '3 3 waiting for approval', '4 3 waiting for approval, 1 quick hunt waits for your decision']);
+  h.page.quickWaiting(120); // the page itself has read a newer count
+  assert.deepEqual(badges(), ['99+ 120 quick hunts wait for your decision', '3 3 waiting for approval', '99+ 3 waiting for approval, 120 quick hunts wait for your decision']);
+  h.page.quickWaiting(0);
+  assert.deepEqual(badges(), ['', '3 3 waiting for approval', '3 3 waiting for approval']);
+  h.status = { enabled: false, quick_waiting: 2 };
+  await h.page.loadStatus();
+  assert.deepEqual(badges(), ['', '', '']);
+});
+
+test('the Quick hunts page keeps the group open and its entry lit', async () => {
+  const h = await opened();
+  const group = h.els['nav-group-hunt'].classList;
+  const state = () => [h.lit().join(), group.contains('has-active-child')];
+  assert.deepEqual(state(), ['AutoAi runs', true]);
+  group.remove('expanded');
+  h.window.state.view = 'quick-hunts'; // as router-navigation.js opens it
+  h.page.leave();
+  assert.deepEqual([...state(), group.contains('expanded')], ['nav-quick-hunts', true, true]);
+  h.window.state.view = 'overview';
+  h.page.leave();
+  assert.deepEqual(state(), ['', false]);
+});
+
 test('without an engine the page says how to set Hunt up, and opens once it is', async () => {
   const guide = fs.readFileSync(path.join(root, 'docs/HUNT_ENGINE.md'), 'utf8');
   for (const role of ['admin', 'member']) {
@@ -180,7 +211,7 @@ test('the page says when no AI model answers, until one does', async () => {
   assert.match(html, /<div class="hunt-models" id="hunt-models" role="status" hidden><\/div>/);
 });
 
-test('the AutoAi menu has four entries, and every page of ARTEX has a place', () => {
+test('the AutoAi menu has four entries for the engine, and every page of ARTEX has a place', () => {
   const h = harness();
   assert.deepEqual(h.menu.map((el) => `${el.dataset.label} ${el.dataset.huntPath}`), ['AutoAi runs /function/tasks/', 'Approvals /system/intercept/', 'Evidence /function/traffic/', 'Agents /system/agents/']);
   const artex = fs.readFileSync(path.join(root, 'artex/web/src/navigation/sidebar/sidebar-items.ts'), 'utf8');
@@ -488,6 +519,9 @@ test('the router knows /hunts and everything below it', () => {
   assert.equal(h.window.viewForPath('/hunts'), 'hunt-engine');
   assert.equal(h.window.viewForPath('/hunts/function/tasks/detail/'), 'hunt-engine');
   assert.equal(h.window.viewForPath('/huntsman'), null);
+  assert.equal(h.window.viewForPath('/quick-hunts'), 'quick-hunts');
+  assert.equal(h.window.viewForPath('/ui/quick-hunts/'), 'quick-hunts');
+  assert.equal(h.window.pathForView('quick-hunts'), '/quick-hunts');
   for (const old of ['/hunt-runs', '/ui/hunt', '/ui/hunt/', '/ui/graph/', '/leaked-keys']) assert.equal(h.window.viewForPath(old), 'hunt-engine', old);
   // Links in search results and notifications start with /ui.
   assert.equal(h.window.viewForPath('/ui/findings'), 'findings');

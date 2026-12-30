@@ -49,7 +49,7 @@ var (
 
 	// scanSlots limits how many scans run at once (scan_slots.go); its size
 	// follows the Parallel scans setting without a restart.
-	scanSlots          = newScanSlotPool(maxConcurrentScans)
+	scanSlots          = &scanSlotPool{limit: maxConcurrentScans, extra: runFirstExtra}
 	resourceLimitsOnce sync.Once
 )
 
@@ -512,7 +512,7 @@ func SetupAPI() *gin.Engine {
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js, whose
 	// viewForPath also knows the addresses of pages that are gone.
-	for _, v := range []string{"monitor", "assets", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "engagements", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts", "securitylab", "mobile"} {
+	for _, v := range []string{"monitor", "assets", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "engagements", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts", "quick-hunts", "securitylab", "mobile"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 	// The hunt engine's pages inside the dashboard: /hunts + the engine's path.
@@ -767,6 +767,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.PATCH("/scans/:id", scanGate(apiUpdateScanMeta))
 		apiGroup.POST("/scans/:id/cancel", scanGate(apiCancelScan))
 		apiGroup.POST("/scans/:id/pause", scanGate(apiPauseScan))
+		apiGroup.POST("/scans/:id/run-first", scanGate(apiRunScanFirst))              // before all others that wait (scan_first.go)
 		apiGroup.POST("/scans/:id/resume", scanGate(apiResumeScan))                   // SIGCONT a paused live process
 		apiGroup.POST("/scans/:id/resume-run", scanGate(apiResumeScanFromCheckpoint)) // resume a failed/timed-out workflow from its last completed phase
 		apiGroup.POST("/scans/:id/rescan", scanGate(apiRescan))
@@ -880,6 +881,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/scan-nodes", apiAddScanNode)
 		apiGroup.POST("/scan-nodes/:id/toggle", apiToggleScanNode)
 		apiGroup.POST("/scan-nodes/:id/check", apiCheckScanNode)
+		apiGroup.POST("/scan-nodes/:id/full-scans", apiSetScanNodeFullScans)
 		apiGroup.DELETE("/scan-nodes/:id", apiDeleteScanNode)
 
 		// Report Templates: for admins and members alike.

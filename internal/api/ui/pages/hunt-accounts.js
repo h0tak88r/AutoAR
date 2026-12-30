@@ -184,8 +184,8 @@
   const input = (name, label, attrs, wide = '') => `<label class="ff-field${wide}"><span>${label}</span><input name="${name}" spellcheck="false" ${attrs}></label>`;
 
   // openForm shows a dialog with one form. send gets what was typed in, and the dialog stays
-  // open with the reason when it fails.
-  function openForm(title, body, okText, send) {
+  // open with the reason when it fails. The Quick hunts page uses it too, with a done of its own.
+  function openForm(title, body, okText, send, done = load) {
     const box = document.createElement('dialog');
     box.className = 'ff-dialog ta-dialog';
     box.setAttribute('aria-label', title);
@@ -210,7 +210,7 @@
       try {
         await send((key) => String(f.get(key) || '').trim());
         close();
-        load();
+        done();
       } catch (err) { fail(why(err)); }
       ok.disabled = false;
     });
@@ -325,5 +325,5 @@
   }
 
   window.loadTestAccountsPage = load;
-  window.TestAccountsPage = { open, clearSessionState };
+  window.TestAccountsPage = { open, openForm, clearSessionState };
 })();

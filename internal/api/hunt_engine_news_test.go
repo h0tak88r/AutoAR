@@ -395,8 +395,8 @@ func TestHuntNewsWaitForTheEngine(t *testing.T) {
 	}
 }
 
-// All of it goes to the channel of the hunts, and one switch there silences all of it. The
-// app has it all the same.
+// All of it goes to the channel of the hunts, and one switch there silences all of it. What
+// waits for a person can have a channel of its own. The app has it all the same.
 func TestHuntNewsOnDiscord(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
@@ -439,5 +439,17 @@ func TestHuntNewsOnDiscord(t *testing.T) {
 	happens(17)
 	if len(posts) != 5 || len(huntBell(t)) != 10 {
 		t.Errorf("muted: %d cards, %d notices, want 5 and 10", len(posts), len(huntBell(t)))
+	}
+	t.Setenv("WEBHOOK_HUNTS_MUTED", "")
+	t.Setenv("WEBHOOK_HUNTS_WAITING", discord.URL+"/hook/2")
+	posts = nil
+	happens(27)
+	if len(posts) != 5 {
+		t.Fatalf("%d cards, want 5: %q", len(posts), posts)
+	}
+	for _, p := range posts {
+		if waits := strings.Contains(p, " waits for ") || strings.Contains(p, " needs you"); waits != strings.HasPrefix(p, "/hook/2 ") {
+			t.Errorf("in the wrong channel: %q", p)
+		}
 	}
 }

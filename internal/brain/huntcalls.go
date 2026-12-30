@@ -460,6 +460,17 @@ func (m listedModel) reads() int {
 	}
 	_ = json.Unmarshal(m.Limit, &limit)
 	n := limit.Context
+	var inputs []struct {
+		Supported struct {
+			Context struct {
+				Value float64 `json:"value"`
+			} `json:"max_context_length"`
+		} `json:"supported_inputs"`
+	}
+	_ = json.Unmarshal(m.Inputs, &inputs) // others have words there
+	for _, in := range inputs {
+		n = max(n, in.Supported.Context.Value)
+	}
 	for _, raw := range []json.RawMessage{m.Length, m.Window} {
 		var v float64
 		if json.Unmarshal(raw, &v) == nil && v > 0 {

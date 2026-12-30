@@ -22,6 +22,8 @@
     resolved: ['Resolved', 'done'], paid: ['Paid', 'done'],
   };
   const FINDERS = { hunts: 'AutoAi', scans: 'Scans', reports: 'Reports', manual: 'Added by hand' };
+  // What the AI said when it looked at a scan's hit (the Look values of internal/db/finding_writeups.go).
+  const LOOKS = { confirmed: 'AI: confirmed', not_this_bug: 'AI: not this bug', not_looked: 'AI: not looked at yet' };
   const REPEATS = { '': 'Does not repeat', daily: 'Every day', weekly: 'Every week', biweekly: 'Every 2 weeks', monthly: 'Every month', quarterly: 'Every 3 months', yearly: 'Every year' };
   const GROUPS = { hunt: 'Hunt', program: 'Program', host: 'Host', severity: 'Severity', status: 'Status', report: 'Report' };
   // The labels links used before there were two columns.
@@ -34,8 +36,8 @@
   const WIDTHS = { severity: 100, host: 136, status: 132, report: 170, program: 118, finder: 100, mates: 100, comments: 46, added: 76 }; // the finding gets the rest
   const PAGE_SIZES = [25, 50, 100, 200];
   const NO_PROGRAM = '__none__';
-  const NO_FILTER = { q: '', severity: '', platform: '', program: '', status: [], report: [], finder: '', target: '', scanId: '' };
-  const KEPT = ['severity', 'platform', 'program', 'status', 'report', 'finder']; // the filters a later visit starts with
+  const NO_FILTER = { q: '', severity: '', platform: '', program: '', status: [], report: [], finder: '', aiLook: '', target: '', scanId: '' };
+  const KEPT = ['severity', 'platform', 'program', 'status', 'report', 'finder', 'aiLook']; // the filters a later visit starts with
 
   function num(v) { return Number(v) || 0; }
   const has = (words, key) => Object.prototype.hasOwnProperty.call(words, key);
@@ -51,7 +53,7 @@
     return {
       q: text(f.q), platform: text(f.platform), program: text(f.program), target: text(f.target), scanId: text(f.scanId),
       severity: has(SEVERITIES, f.severity) ? f.severity : '', status: only(f.status, STATUSES), report: only(f.report, REPORTS),
-      finder: has(FINDERS, f.finder) || /^(hunt:\d+|reporter:.+)$/.test(f.finder) ? f.finder : '',
+      finder: has(FINDERS, f.finder) || /^(hunt:\d+|reporter:.+)$/.test(f.finder) ? f.finder : '', aiLook: has(LOOKS, f.aiLook) ? f.aiLook : '',
     };
   }
   const look = stored('fx.look');
@@ -179,7 +181,7 @@
   function address() {
     if (state.tab) return `/findings?view=${state.tab}`;
     const q = new URLSearchParams();
-    const wanted = { q: state.q, severity: state.severity, status: state.status.join(), report: state.report.join(), program: programKey(state), finder: state.finder, target: state.target, scan: state.scanId };
+    const wanted = { q: state.q, severity: state.severity, status: state.status.join(), report: state.report.join(), program: programKey(state), finder: state.finder, look: state.aiLook, target: state.target, scan: state.scanId };
     for (const [k, v] of Object.entries(wanted)) if (v) q.set(k, v);
     const list = q.toString().replace(/%2C/g, ',').replace(/%3A/g, ':');
     return list ? `/findings?${list}` : '/findings';
@@ -188,11 +190,11 @@
     const q = new URLSearchParams(location.search);
     const get = (k) => q.get(k) || '';
     state.tab = ['submissions', 'collabs'].includes(get('view')) ? get('view') : '';
-    const keys = ['q', 'severity', 'status', 'report', 'program', 'finder', 'target', 'scan', 'stage'];
+    const keys = ['q', 'severity', 'status', 'report', 'program', 'finder', 'look', 'target', 'scan', 'stage'];
     if (!keys.some(get)) return; // the menu leads back to the list as it was
     const list = (k) => get(k).split(',');
     Object.assign(state, NO_FILTER, cleanFilter({
-      q: get('q'), severity: get('severity'), status: list('status'), report: list('report'), finder: get('finder'), target: get('target'), scanId: get('scan'),
+      q: get('q'), severity: get('severity'), status: list('status'), report: list('report'), finder: get('finder'), aiLook: get('look'), target: get('target'), scanId: get('scan'),
       ...programFrom(get('program')), ...(has(STAGES, get('stage')) ? STAGES[get('stage')] : {}),
     }), { offset: 0 });
   }
@@ -205,7 +207,7 @@
   // query is a list of the server with the page's filters.
   function query(path, more) {
     const q = new URLSearchParams({ limit: state.size, offset: state.offset, sort: state.sort });
-    const wanted = { q: state.q, severity: state.severity, platform: state.platform, program: state.program, bug_status: state.status.join(), report_state: state.report.join(), finder: state.finder, target: state.target, scan_id: state.scanId };
+    const wanted = { q: state.q, severity: state.severity, platform: state.platform, program: state.program, bug_status: state.status.join(), report_state: state.report.join(), finder: state.finder, ai_look: state.aiLook, target: state.target, scan_id: state.scanId };
     for (const [k, v] of Object.entries(wanted)) if (v) q.set(k, v);
     for (const [k, v] of Object.entries(more)) q.set(k, v);
     return window.apiFetch(`${path}?${q}`);
@@ -296,6 +298,7 @@
       ...many('status'), ...many('report'),
       state.program && [`Program: ${state.program === NO_PROGRAM ? 'None' : programLabel(state)}`, { platform: '', program: '' }],
       state.finder && [`Found by: ${hunt ? huntName(hunt, (state.facets.hunts || []).find((h) => h.id === hunt)?.name) : FINDERS[state.finder] || state.finder.replace(/^reporter:/, '')}`, { finder: '' }],
+      state.aiLook && [LOOKS[state.aiLook], { aiLook: '' }],
       // Another page can open the list for one target, and an import for one scan.
       state.target && [state.target, { target: '' }],
       state.scanId && [`Scan ${state.scanId}`, { scanId: '' }],
@@ -343,6 +346,8 @@
     const { hunts: all, ...others } = FINDERS;
     byId('fx-finder').innerHTML = `<option value="">Found by anyone</option><option value="hunts">${all}</option>${Object.keys(hunts).length ? `<optgroup label="One hunt">${options(hunts)}</optgroup>` : ''}${Object.keys(people).length ? `<optgroup label="One person">${options(people)}</optgroup>` : ''}${options(others)}`;
     byId('fx-finder').value = state.finder;
+    byId('fx-look').innerHTML = options({ '': 'AI: anything', ...LOOKS }, state.aiLook);
+    byId('fx-look').value = state.aiLook;
   }
   // Pages: first, last, and two on either side of the current one. of is the whole list, or
   // one group and its place in the list of groups.
@@ -431,8 +436,10 @@
     finder: (f) => `<td class="fx-c-finder">${finder(f)}</td>`,
     added: (f) => `<td class="fx-c-added" title="${esc(fullTime(f.first_seen))}">${esc(when(f.first_seen))}</td>`,
   };
+  // lookChip is what the AI said about a scan's hit. It is no label: Status stays a person's.
+  const lookChip = (f) => (['confirmed', 'not_this_bug'].includes(f.ai_look) ? `<span class="fx-proof${f.ai_look === 'confirmed' ? ' ok' : ''}" title="${esc(f.ai_look_why)}">${LOOKS[f.ai_look]}</span>` : '');
   function titleCell(f) {
-    const proof = f.module === 'hunt' && { verified: '<span class="fx-proof ok">Verified</span>', not_verified: '<span class="fx-proof">Not verified</span>' }[f.hunt_check];
+    const proof = lookChip(f) || f.module === 'hunt' && { verified: '<span class="fx-proof ok">Verified</span>', not_verified: '<span class="fx-proof">Not verified</span>' }[f.hunt_check];
     return `<th scope="row" class="fx-c-title"><span class="fx-line"><button type="button" class="fx-id" data-fx-copy="${num(f.id)}" title="Copy the ID">#${num(f.id)}</button><a class="fx-open eg-title" href="/findings/${num(f.id)}" data-fx-open="${num(f.id)}" title="${esc(f.title)}" dir="auto">${esc(f.title)}</a>${f.remind_at ? `<span class="fx-bell" role="img" aria-label="Reminder" title="Reminder: ${esc(reminder(f))}">${icon('bell', 13)}</span>` : ''}</span>
       ${proof || f.short ? `<span class="fx-line fx-short">${proof || ''}<span dir="auto">${esc(f.short)}</span></span>` : ''}</th>`;
   }
@@ -661,6 +668,7 @@
           <div class="fx-with" id="fx-p-mates">${matesHTML(f)}</div>
         </div>
         <div id="fx-decoy">${decoyHTML(f)}</div>
+        <div id="fx-looked">${lookHTML(f)}</div>
         <section class="tk-section" id="fx-report">${drawReport(f)}</section>
         <section class="tk-section" id="fx-files"><div class="fx-report-head"><h3>Files</h3><button type="button" class="btn btn-ghost btn-sm" data-fx="files">Add files</button></div>
           <input type="file" id="fx-file" multiple hidden>
@@ -682,12 +690,14 @@
     const { provider, reason } = f.ai || {};
     return f.report_md && !f.bug_status_set && provider === 'autoar-hunt' && /\bdecoy\b/.test(reason) ? `<p class="fx-ready">${esc(reason)}</p>` : '';
   }
+  const lookHTML = (f) => (lookChip(f) ? `<p class="fx-ready">${lookChip(f)} ${esc(f.ai_look_why)}</p>` : '');
   const pageLink = (url, name) => (webLink(url) ? `<a class="tk-icon-btn" href="${esc(webLink(url))}" target="_blank" rel="noopener noreferrer" title="${name}" aria-label="${name}">${icon('external', 14)}</a>` : '');
   const refLink = (f) => pageLink(f.report_ref, 'Open the report');
   function renderPills() {
     if (!state.open || !byId('fx-panel')) return;
     for (const kind of Object.keys(PILLS)) paint(byId(`fx-p-${kind}`), pill(kind, state.open));
     paint(byId('fx-decoy'), decoyHTML(state.open));
+    paint(byId('fx-looked'), lookHTML(state.open));
   }
   function flashSaved() {
     const el = byId('fx-saved');
@@ -766,17 +776,19 @@
     if (f.report_md) return `${head(button('copy', copyName(f), 'primary') + button('edit', 'Edit'))}${readyHTML(f)}<div class="fx-md" dir="auto">${markdown(f.report_md)}</div>`;
     const { text, request, response } = f.draft_md ? { text: f.draft_md } : found(f);
     const raw = (name, body) => (body ? `<h5>${name}</h5><pre>${esc(body)}</pre>` : '');
-    const busy = f.writeup && f.writeup.state;
+    const busy = f.writeup && f.writeup.state && !waiting(f.writeup);
     return `${head(button('edit', 'Edit') + (busy || f.module === 'platform-report' ? '' : button('write', 'Write report', 'primary')))}${readyHTML(f)}
       <div class="fx-md" dir="auto">${markdown(text)}${raw('Request', request)}${raw('Response', response)}${text || request || response ? '' : '<p class="tk-muted">Nothing is written down yet.</p>'}</div>`;
   }
   const copyName = (f) => (f.platform && f.platform !== 'other' && has(PLATFORMS, f.platform) ? `Copy for ${PLATFORMS[f.platform]}` : 'Copy report');
   const refName = (ref) => String(ref || '').replace(/^(h1|bc|ywh|it) (?=\S)/, (_, p) => `${PLATFORMS[p]} #`);
+  // waiting is a hit behind the others of its scan: a report somebody asks for comes first.
+  const waiting = (w) => w.state === 'queued' && w.ask === 'hit';
   // readyHTML is one line over the report: whether it can be sent, and opened, what is missing.
   function readyHTML(f) {
     const w = f.writeup;
     if (!w) return '';
-    if (w.state) return `<p class="fx-ready tk-muted" role="status">${w.ask === 'check' ? 'Checking the report…' : 'Writing the report…'}</p>`;
+    if (w.state) return `<p class="fx-ready tk-muted" role="status">${waiting(w) ? 'Waiting for the AI to look at it.' : w.ask === 'check' ? 'Checking the report…' : 'Writing the report…'}</p>`;
     if (!f.report_md) return w.problem ? `<p class="fx-ready tk-muted">Not written: ${esc(w.problem)}</p>` : '';
     const list = (v) => (Array.isArray(v) ? v : []);
     const same = w.duplicates && w.duplicates.same;
@@ -838,7 +850,7 @@
     drafts.delete(key);
     if (isOpen(f.id)) { renderReport(); followReport(); }
   }
-  // The server writes and checks reports one after the other: ask and look again.
+  // The server writes and checks reports in the background: ask and look again.
   async function askReport(action) {
     const { id } = state.open;
     try {
@@ -1359,7 +1371,7 @@
     const [date, time] = (kept || local(f.remind_at ? new Date(f.remind_at * 1000) : tomorrow)).split('T');
     dialog('Remind me', `${input('date', kept ? 'Starts' : 'Day', `type="date" required value="${esc(date)}"`)}${input('time', 'Time', `type="time" required value="${esc(time)}"`)}
       <label class="ff-field ff-wide"><span>Repeat</span><select name="repeat">${options(REPEATS, f.remind_repeat || '')}</select></label>
-      <p class="fx-help">It goes to the findings channel on Discord and to the bell. ${esc(zone)} time.</p>`, 'Save', async (v) => {
+      <p class="fx-help">It goes to Discord and to the bell. ${esc(zone)} time.</p>`, 'Save', async (v) => {
       await setReminder(f.id, { at: `${v('date')} ${v('time')}`, timezone: zone, repeat: v('repeat') });
       toast('success', 'Reminder set', isOpen(f.id) ? reminder(state.open) : '');
     });
@@ -1493,6 +1505,7 @@
     else if (el.id === 'fx-file') { addFiles([...el.files]); el.value = ''; } // the same file can be chosen again
     else if (el.id === 'fx-program') filter(programFrom(el.value));
     else if (el.id === 'fx-finder') filter({ finder: el.value });
+    else if (el.id === 'fx-look') filter({ aiLook: el.value });
     else if (el.id === 'fx-group') {
       Object.assign(state, { group: el.value, groups: [], opened: new Map() });
       keepLook();

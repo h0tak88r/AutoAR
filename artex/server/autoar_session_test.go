@@ -2,10 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -267,6 +270,111 @@ func TestBrowserSession(t *testing.T) {
 	}
 	if out, bad := call(`{"host":"www.acme.test"}`); bad || !strings.HasPrefix(out, "No browser is linked to this hunt now.") {
 		t.Errorf("without a browser: %s", out)
+	}
+}
+
+// The workers have the tool for a lent browser too. It opens hosts in scope alone, says what a
+// page needs a person for, and a picture lands in the directory of the work.
+func TestOperatorBrowser(t *testing.T) {
+	g := newGateServer(t)
+	hunt, task := g.linkedHunt(t, shopScope, `{"enabled":true,"action":"block","kind":"exact_domain","pattern":"careers.acme.test"}`)
+	var asked []map[string]any
+	reply := `{"host":"www.acme.test","page":{"url":"https://www.acme.test/","text":"Hello","checks":[]}}`
+	status := 200
+	autoar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != browserDrivePath {
+			_, _ = w.Write([]byte(`{"open":false}`))
+			return
+		}
+		var in map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if r.Header.Get("Authorization") != "Bearer "+engineTokenVector || in["task"] != float64(hunt) || in["created"] != float64(task.CreatedAt) {
+			t.Errorf("AutoAR cannot tell who asks: %v", in)
+		}
+		asked = append(asked, in)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer autoar.Close()
+	g.s.autoar = testAutoARMode(autoar.URL)
+	run := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: hunt, IntentID: 7})
+	tools, _, done := agent.AugmentTools(run, "worker", nil)
+	defer done()
+	i := slices.IndexFunc(tools, func(tool actool.CoreTool) bool { return tool.Name() == "operator_browser" })
+	if i < 0 {
+		t.Fatal("the worker does not have the tool")
+	}
+	call := func(args string) (string, bool) {
+		t.Helper()
+		res, err := tools[i].Call(run, json.RawMessage(args), &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Flatten(), res.IsError
+	}
+	for args, why := range map[string]string{
+		`{"do":"goto","url":"https://evil.test/"}`: "not in the scope", `{"do":"goto","url":"https://careers.acme.test/"}`: "not in the scope", `{"do":"goto","url":"https://www.acme.test@evil.test/"}`: "full address",
+		`{"do":"goto","url":"file:///etc/passwd"}`: "full address", `{"do":"goto","url":"www.acme.test"}`: "full address", `{"do":"goto","url":"http://127.0.0.1/"}`: "not in the scope",
+		`{"do":"click"}`: "`ref`", `{"do":"key"}`: "`key`", `{"do":"dance"}`: "one of goto", `{}`: "one of goto", `{"do":7}`: "not valid",
+	} {
+		if out, bad := call(args); !bad || !strings.Contains(out, why) || len(asked) != 0 {
+			t.Errorf("%s: %s, asked %v", args, out, asked)
+		}
+	}
+	for args, want := range map[string]string{
+		`{"do":"goto","url":"https://www.acme.test/a?b=1&c=2","account":"attacker"}`: `{"accept":false,"do":"goto","url":"https://www.acme.test/a?b=1\u0026c=2","work":7}`,
+		`{"do":"click","ref":0,"accept":true}`:                                       `{"accept":true,"do":"click","ref":0,"text":"","work":7}`,
+		`{"do":"fill","ref":3,"text":"a@evil.test"}`:                                 `{"accept":false,"do":"fill","ref":3,"text":"a@evil.test","work":7}`,
+		`{"do":"scroll","up":true}`:                                                  `{"accept":false,"do":"scroll","down":false,"work":7}`,
+		`{"do":"read"}`:                                                              `{"accept":false,"do":"read","work":7}`,
+	} {
+		asked = nil
+		out, bad := call(args)
+		if bad || out != `{"url":"https://www.acme.test/","text":"Hello","checks":[]}` || len(asked) != 1 {
+			t.Errorf("%s: %s, asked %v", args, out, asked)
+			continue
+		}
+		if step, _ := json.Marshal(asked[0]["step"]); string(step) != want {
+			t.Errorf("%s is sent as %s", args, step)
+		}
+	}
+	reply = `{"host":"www.acme.test","page":{"url":"https://www.acme.test/login","checks":["hCaptcha"]},"dialogs":[{"type":"alert","message":"Hi"}]}`
+	if out, bad := call(`{"do":"read"}`); bad || !strings.Contains(out, "(hCaptcha). Do not try to pass it: ask the operator with ask_operator to solve it on www.acme.test") || !strings.Contains(out, `"message":"Hi"`) {
+		t.Errorf("a check for people: %s", out)
+	}
+	picture := "\xff\xd8\xff\xe0 a picture"
+	reply = `{"host":"www.acme.test","screenshot":"` + base64.StdEncoding.EncodeToString([]byte(picture)) + `"}`
+	for _, name := range []string{"operator-browser-1.jpg", "operator-browser-2.jpg"} {
+		out, bad := call(`{"do":"screenshot"}`)
+		saved, err := os.ReadFile(filepath.Join(g.m.dir, "tasks", task.ID, "i7", name))
+		if bad || !strings.Contains(out, name) || err != nil || string(saved) != picture {
+			t.Errorf("a picture: %s, %v", out, err)
+		}
+		if att, err := stageAskOperatorImage(g.m.dir, hunt, 7, name); err != nil || len(att) != 1 {
+			t.Errorf("ask_operator does not take it: %v", err)
+		}
+	}
+	reply = `{"host":"www.acme.test","screenshot":"PHNjcmlwdD4="}`
+	if out, bad := call(`{"do":"screenshot"}`); !bad {
+		t.Errorf("not a picture: %s", out)
+	}
+	status, reply = 409, `{"error":"No browser is lent to this hunt right now."}`
+	if out, bad := call(`{"do":"read"}`); !bad || out != "operator_browser: No browser is lent to this hunt right now" {
+		t.Errorf("not lent: %s", out)
+	}
+
+	// The guard reads the address it opens, and nothing it types.
+	if targets := intercept.ExtractTargets("operator_browser", []byte(`{"do":"goto","url":"https://www.acme.test/"}`)); len(targets) != 1 {
+		t.Errorf("targets: %v", targets)
+	}
+	if targets := intercept.ExtractTargets("operator_browser", []byte(`{"do":"fill","ref":1,"text":"https://other.test/ 10.0.0.1:80"}`)); len(targets) != 0 {
+		t.Errorf("targets of typed text: %v", targets)
+	}
+
+	code, _ := fromAutoAR(g.s.autoarBrowserHint, fmt.Sprintf(`{"task":%d,"created":%d,"account":"attacker","lent":true}`, hunt, task.CreatedAt))
+	list, err := task.Store.ListByKind(db.KindHint, 10)
+	if code != 200 || err != nil || len(list) != 1 || !strings.Contains(string(list[0].Payload), "operator_browser") {
+		t.Errorf("the hint: %d %v %+v", code, err, list)
 	}
 }
 

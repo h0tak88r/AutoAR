@@ -158,6 +158,7 @@ var mcpTools = []mcpTool{
 			"ai":           strProp("stored judgement (`ai`): reportable | true_positive | likely | needs_manual_review | false_positive | unreviewed | error"),
 			"module":       strProp("source module: hunt, platform-report, nuclei, zerodays, misconfig, dns-takeover, exposure, ..."),
 			"finder":       strProp("who found it: hunts | hunt:<id> (one hunt) | scans | reports (from the platforms) | manual | reporter:<username> (who sent the report)"),
+			"ai_look":      strProp("what AutoAR's AI said when it looked at a scan's hit (`ai_look` on a finding, with ai_look_why): confirmed (the server's answer shows the bug) | not_this_bug (it shows something else) | undecided (there was no answer to go by) | not_looked (it has not looked at this hit yet). It changes no label"),
 			"scan_id":      strProp("only findings from this scan"),
 			"target":       strProp("host filter: one host or domain and everything under it — \"example.com\" also returns findings on api.example.com. A URL, *.example.com or host:port is reduced to the hostname"),
 			"host":         strProp("alias of target"),
@@ -184,10 +185,10 @@ var mcpTools = []mcpTool{
 			"bounty_only":           boolProp("only programs that pay"),
 		})},
 	{Name: "rescan_digest_status",
-		Description: "Continuous re-scan + periodic digest (an extension of the Monitor page). The re-scan re-runs a subdomain monitor target's scan on a configurable interval and/or when the monitor finds a new asset (reusing the normal scan path under a concurrency cap); the digest posts a periodic summary of new findings, monitor status changes and newly-covered hunt cells to the monitoring Discord channel. Both OFF by default. Returns the config, per-target re-scan state and when the next digest is due. Change it with settings, action=set, key=rescan_digest_config, value = the fields of the config to change, as JSON.",
+		Description: "Continuous re-scan + periodic digest (an extension of the Monitor page). The re-scan re-runs a subdomain monitor target's scan on a configurable interval and/or when the monitor finds a new asset (reusing the normal scan path under a concurrency cap); the digest posts a periodic summary of new findings, monitor status changes and newly-covered hunt cells to Discord. Both OFF by default. Returns the config, per-target re-scan state and when the next digest is due. Change it with settings, action=set, key=rescan_digest_config, value = the fields of the config to change, as JSON.",
 		InputSchema: obj(nil)},
 	{Name: "get_finding",
-		Description: "Load one finding by id, with its evidence, its report, the report's readiness check, its comments and which files it has (finding_files reads them).",
+		Description: "Load one finding by id, with its evidence, its report, the report's readiness check, its comments and which files it has (finding_files reads them). ai_look on a scan's hit is what AutoAR's AI said about it: confirmed, not_this_bug (ai_look_why says why) or undecided; without it the AI has not looked yet.",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
 	{Name: "retest_finding",
 		Description: "Re-run a finding's stored PoC: replay its captured request / curl (falling back to the matched URL as a GET), compare the new response against the stored evidence signal (the extracted match tokens, else the stored status code), and record a timestamped verdict — still_reproducible | fixed | cannot_confirm — with a reproduction count (attempts N, reproduced M). The original evidence is never overwritten; each retest is appended to the finding's retest history, and reproduction_count accrues the reproduced count. A finding that no longer reproduces from an active state is auto-moved to the fixed state. Use after a program says it patched, or before re-submitting a stale finding. Replays go through the SSRF-guarded client; attempts are capped.",
@@ -249,10 +250,10 @@ var mcpTools = []mcpTool{
 			"q":        strProp("delete every finding matching this free-text search"),
 		})},
 	{Name: "send_finding_to_discord",
-		Description: "Post a finding, with its report when it has one, to the Discord findings channel.",
+		Description: "Post a finding, with its report when it has one, to Discord.",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
 	{Name: "set_finding_reminder",
-		Description: "Remind the team of a finding at a day and time, once or again and again (the Reminder of its page): its card goes to the findings channel on Discord and a line to the dashboard's bell. Give at or days; days=0 takes the reminder away, a new one replaces it. E.g. to ask for news on a report: {id:5, at:\"2027-01-10 09:00\", timezone:\"Africa/Cairo\", repeat:\"weekly\"}. One that repeats goes on until it is taken away. A finding shows its next one as remind_at (unix); list_findings reminder=true lists all with one.",
+		Description: "Remind the team of a finding at a day and time, once or again and again (the Reminder of its page): its card goes to Discord and a line to the dashboard's bell. Give at or days; days=0 takes the reminder away, a new one replaces it. E.g. to ask for news on a report: {id:5, at:\"2027-01-10 09:00\", timezone:\"Africa/Cairo\", repeat:\"weekly\"}. One that repeats goes on until it is taken away. A finding shows its next one as remind_at (unix); list_findings reminder=true lists all with one.",
 		InputSchema: obj(map[string]any{
 			"id":       intProp("finding id"),
 			"at":       strProp("when: \"2027-01-10 09:00\", \"2027-01-10\" (09:00 that day), or \"09:00\" for the next time it is that late"),
@@ -261,7 +262,7 @@ var mcpTools = []mcpTool{
 			"repeat":   map[string]any{"type": "string", "enum": []string{"once", "daily", "weekly", "biweekly", "monthly", "quarterly", "yearly"}, "description": "default once"},
 		}, "id")},
 	{Name: "list_scans",
-		Description: "Scans, active first (queued, running, paused — a queued scan is waiting for a free scan slot and starts on its own), then finished ones, newest first. Each row: scan_id, type, target, status, name, description. The first line counts running and queued scans.",
+		Description: "Scans, active first (queued, running, paused — a queued scan is waiting for a free scan slot and starts on its own), then finished ones, newest first. Each row: scan_id, type, target, status, name, description; a nuclei sweep over all hosts also has hosts_done and hosts_total, and waits_for_turn while it waits behind other full sweeps (one runs per scan node). The first line counts running and queued scans.",
 		InputSchema: obj(map[string]any{
 			"limit":  intProp("max rows (default 20, max 200)"),
 			"status": strProp("active | finished | queued | running | paused | completed | failed | cancelled | timed_out"),
@@ -332,6 +333,7 @@ var mcpTools = []mcpTool{
 			"targeted":       map[string]any{"type": "boolean", "description": "type=nuclei: auto-target by the template's own technology tags — run only on live hosts whose fingerprint matches (minutes, outside the full-sweep queue). Use when you don't want to name the product yourself."},
 			"webhook":        strProp("type=nuclei with a template, type=swagger: this scan's own webhook (the whole https address; it gets Discord's message format). Its messages (started, hits, finished) go there instead of the usual channel; a resume and a rescan keep it"),
 			"queue":          map[string]any{"type": "boolean", "description": "type=nuclei without hosts: wait behind a running full-corpus sweep instead of failing"},
+			"run_first":      boolProp("start before every scan that waits, as scan_control run_first does. For a sweep over all hosts a running one makes room after its current batch and goes on later"),
 			"corpus":         map[string]any{"type": "boolean", "description": "type=ports, csp_gadget or pipeline with a blank target: confirm a scan of EVERY live host of EVERY program in the database (it has no scope filter). Omit it and give a root domain in target to stay in one program's scope"},
 			"urls":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("swagger: several documents or pages in one scan, at most %d (with or instead of target)", swaggerMaxURLs)},
 			"changes":        boolProp("swagger: also send the POST, PUT, PATCH and DELETE requests of the document (default false). They can change data on the target: only when the person you work for wants that"),
@@ -439,9 +441,9 @@ var mcpTools = []mcpTool{
 	mcpTasksTool,
 	scheduleTool(),
 	{Name: "scan_control",
-		Description: "Control one scan by scan_id. action=cancel | pause (a nuclei sweep over all hosts: it stops when the batch it is running is done, keeps its place, frees its scan slot and stays paused over restarts; scans with can_pause=true) | resume (a paused scan goes on where it stopped; before the pause has begun, it takes the pause back) | rescan (run a finished or failed domain_run, subdomain_run, mcp_discovery, dns_cf1016, firebase or whole-corpus nuclei scan again with the same options, as a new scan; start every other type again with run_scan) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit | delete. edit sets the dashboard title/description (name, description; omit to keep, empty string clears) and, with an admin token, private. delete takes away a scan that is over with its result files; the domains, subdomains and findings stay.",
+		Description: "Control one scan by scan_id. action=cancel | pause (a nuclei sweep over all hosts: it stops when the batch it is running is done, keeps its place, frees its scan slot and stays paused over restarts; scans with can_pause=true) | resume (a paused scan goes on where it stopped; before the pause has begun, it takes the pause back) | run_first (a queued or waiting scan starts before all others that wait; for a sweep over all hosts a running one makes room after its current batch and goes on later) | rescan (run a finished or failed domain_run, subdomain_run, mcp_discovery, dns_cf1016, firebase or whole-corpus nuclei scan again with the same options, as a new scan; start every other type again with run_scan) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit | delete. edit sets the dashboard title/description (name, description; omit to keep, empty string clears) and, with an admin token, private. delete takes away a scan that is over with its result files; the domains, subdomains and findings stay.",
 		InputSchema: obj(map[string]any{
-			"action":      strProp("cancel | pause | resume | rescan | resume_run | edit | delete"),
+			"action":      strProp("cancel | pause | resume | run_first | rescan | resume_run | edit | delete"),
 			"scan_id":     strProp("scan id"),
 			"name":        strProp("new title (action=edit)"),
 			"description": strProp("new description (action=edit)"),
@@ -449,13 +451,13 @@ var mcpTools = []mcpTool{
 			"confirm":     strProp("the same scan_id once more (action=delete)"),
 		}, "action", "scan_id")},
 	{Name: "settings",
-		Description: "Dashboard settings and stored secrets. action=list (every setting there is, with its value and whether that is saved, set on the server or the default; of a secret only whether it is set) | get (one, masked) | set (only a setting that list names, with the checks of the Settings page, and it is kept over a restart; empty clears it: a key is gone, and what list calls set on the server counts again for the CVE runs, the watchers and the limits. What decides on sign-in, approvals, or the hosts and the mail that hunts may reach is never set here. CVE_RADAR, RACE_PASS, POCDAY and NUCLEI_TEMPLATE_AUTORUN switch the CVE runs, ARTEX_TASK_BUDGET_* and ARTEX_INTENT_BUDGET_* limit a hunt and one of its checks, rescan_digest_config and scope_autopilot_config take the fields to change as JSON; AUTOAR_MAX_CONCURRENT_SCANS=1..50 changes how many scans run at once, live; DISCORD_CHANNEL_DEFAULT and DISCORD_CHANNEL_<CATEGORY> hold the channel ids of the Discord bot, e.g. FINDINGS, SCANS, MONEY; WEBHOOK_<CATEGORY>_MUTED=true silences one; HUNT_SIGNUP_ALIASES holds the researcher addresses hunts sign up with, @wearehackerone.com, @bugcrowdninja.com or @intigriti.me, with commas: a hunt uses the first at its program's platform, or the signup_address it is given; HUNT_MAIL_ALL=on, read-only here, says that hunts may read all mail of the connected Gmail accounts) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited) | discord (which Discord channel each kind of message goes to, and what is muted) | set_discord (change that for one category; change it only when the person asked for it) | channels (the Discord channels the bot sees, with their ids) | test_discord (send a test message to the channel of one category). The bot's token and the addresses of webhooks are typed in Settings, Notifications, and never shown.",
+		Description: "Dashboard settings and stored secrets. action=list (every setting there is, with its value and whether that is saved, set on the server or the default; of a secret only whether it is set) | get (one, masked) | set (only a setting that list names, with the checks of the Settings page, and it is kept over a restart; empty clears it: a key is gone, and what list calls set on the server counts again for the CVE runs, the watchers and the limits. What decides on sign-in, approvals, or the hosts and the mail that hunts may reach is never set here. CVE_RADAR, RACE_PASS, POCDAY and NUCLEI_TEMPLATE_AUTORUN switch the CVE runs, ARTEX_TASK_BUDGET_* and ARTEX_INTENT_BUDGET_* limit a hunt and one of its checks, rescan_digest_config and scope_autopilot_config take the fields to change as JSON; AUTOAR_MAX_CONCURRENT_SCANS=1..50 changes how many scans run at once, live; DISCORD_CHANNEL_DEFAULT and DISCORD_CHANNEL_<CATEGORY> hold the channel ids of the Discord bot, e.g. FINDINGS, SCANS, MONEY; WEBHOOK_<CATEGORY>_MUTED=true silences one; HUNT_SIGNUP_ALIASES holds the researcher addresses hunts sign up with, @wearehackerone.com, @bugcrowdninja.com or @intigriti.me, with commas: a hunt uses the first at its program's platform, or the signup_address it is given; HUNT_MAIL_ALL=on, read-only here, says that hunts may read all mail of the connected Gmail accounts) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited) | discord (which Discord channel each kind of message goes to, and what is muted; one without a channel, webhook or switch of its own follows its parent, and so on up to the default) | set_discord (change that for one category; change it only when the person asked for it) | channels (the Discord channels the bot sees, with their ids) | test_discord (send a test message to the channel of one category). The bot's token and the addresses of webhooks are typed in Settings, Notifications, and never shown.",
 		InputSchema: obj(map[string]any{
 			"action":   strProp("list | get | set | reveal | discord | set_discord | channels | test_discord"),
 			"key":      strProp("setting key, e.g. GITHUB_TOKEN, CVE_RADAR"),
 			"value":    strProp("new value for action=set (empty clears it)"),
-			"category": strProp("action=set_discord, test_discord: a category as action=discord lists it, e.g. findings, hunts | default (where everything without its own channel goes) | all (only muted)"),
-			"channel":  strProp("action=set_discord: channel ID or a link to the channel; empty = back to the default"),
+			"category": strProp("action=set_discord, test_discord: a category as action=discord lists it, e.g. findings, hunts, or one kind within it, e.g. scope_new, scope_updated | default (where everything without its own channel goes) | all (only muted)"),
+			"channel":  strProp("action=set_discord: channel ID or a link to the channel; empty = back to the one of its parent, or the default"),
 			"muted":    boolProp("action=set_discord: true = nothing is sent there"),
 		}, "action")},
 	{Name: "accounts",
@@ -680,7 +682,7 @@ func mcpNewNotReady(status string) error {
 // below, never a new entry in mcpTools.
 var mcpAliases = map[string]map[string]string{
 	"scan_control": {
-		"cancel": "cancel_scan", "pause": "pause_scan", "resume": "resume_scan", "edit": "edit_scan",
+		"cancel": "cancel_scan", "pause": "pause_scan", "resume": "resume_scan", "edit": "edit_scan", "run_first": "run_scan_first",
 		"rescan": "rescan_scan", "resume_run": "resume_scan_run", "delete": "delete_scan",
 	},
 	"settings": {
@@ -849,7 +851,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		hideClosed, _ := args["hide_closed"].(bool)
 		reminder, _ := args["reminder"].(bool)
-		filter := db.FindingFilter{Stage: getStr("stage"), Status: getStr("status"), AI: getStr("ai"), Module: getStr("module"), Finder: getStr("finder"),
+		filter := db.FindingFilter{Stage: getStr("stage"), Status: getStr("status"), AI: getStr("ai"), Module: getStr("module"), Finder: getStr("finder"), AILook: getStr("ai_look"),
 			BugStatus: commaList(getStr("bug_status")), ReportState: commaList(getStr("report_state")),
 			ScanID: getStr("scan_id"), Target: firstNonEmptyStr(getStr("target"), getStr("host")), Q: getStr("q"), Severity: getStr("severity"), Platform: platform,
 			Program: program, Report: report, HideClosed: hideClosed, ExcludePrivate: role != mcpRoleAdmin,
@@ -1542,6 +1544,12 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		return mcpText(msg)
+	case "run_scan_first":
+		msg, err := runScanFirst(getStr("scan_id"))
+		if err != nil {
+			return mcpErr(err)
+		}
+		return mcpText(msg)
 	case "rescan_scan":
 		return mcpScanPageAction(apiRescan, getStr("scan_id"), role)
 	case "resume_scan_run":
@@ -1947,6 +1955,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 				return mcpErr(fmt.Errorf("scan %s launched but NOT marked private: %w", scanID, err))
 			}
 			msg += " — private: admins only"
+		}
+		if first, _ := args["run_first"].(bool); first {
+			if _, err := runScanFirst(scanID); err != nil {
+				msg += " — it waits in line like the others: " + err.Error()
+			}
 		}
 		return mcpText(msg + " (scan_id: " + scanID + ")" + mcpLaunchState(scanID))
 	}

@@ -1,11 +1,16 @@
+import { EVERYWHERE } from './agents.js';
 import { press } from './press.js';
-import { here } from './tab.js';
+import { originOf } from './scope.js';
+import { here, offered } from './tab.js';
 
 const $ = (id) => document.getElementById(id);
 const STATES = { planned: 'Not started', running: 'Running', paused: 'Paused', over: 'Over' };
+const AGENTS_OFF = 'An agent that works in this browser can then connect it, record tabs, keep sites signed in and lend it to the hunt. Chrome asks you once, for all sites.';
+const AGENTS_ON = 'It does so on AutoAR’s page Browser Link, and only for hosts in the hunt’s scope.';
 let tab; // the one the popup stands on
 let state;
 let listed; // the rows as they are, so that a poll does not take the focus from them
+let filled; // the code taken from the tab, once: what the person types then stays
 
 // The page can still be loading when the popup opens, or go on while it is open.
 async function ask(type, more) {
@@ -27,7 +32,7 @@ function text(id, value, bad = false) {
 
 function show(next) {
   state = next;
-  const { link, sites, recording } = state;
+  const { link, sites, recording, driven } = state;
   // AutoAR puts its address into the zip that it hands out.
   const unknown = !state.server && 'This copy does not know your AutoAR. Download it from the hunt’s page.';
   const notice = state.error || state.notice || unknown;
@@ -43,11 +48,25 @@ function show(next) {
     $('hunt-state').hidden = !STATES[link.hunt.state];
     text('account', link.name);
     showTab(state.tab, sites, recording);
-  }
+    showDriven(driven);
+  } else fill(offered(tab, state.server));
+  $('agents').checked = state.agents;
+  $('agents').disabled = !state.server;
+  text('agents-hint', state.agents ? AGENTS_ON : AGENTS_OFF);
   $('kept').hidden = !sites.length;
   const now = JSON.stringify([sites, sites.map((s) => ago(s.sent))]);
   if (now !== listed) $('sites').replaceChildren(...sites.map(row));
   listed = now;
+}
+
+// fill takes the code from the page that an agent's link opened. Only the person connects.
+function fill(offer) {
+  if (!offer || offer.code === filled) return;
+  filled = offer.code;
+  $('code').value = offer.code;
+  $('name').value = offer.name;
+  complete();
+  $('connect-button').focus();
 }
 
 function showTab({ host, own, origin }, sites, recording) {
@@ -62,13 +81,22 @@ function showTab({ host, own, origin }, sites, recording) {
 
   const on = recording.tabId !== null;
   const here = recording.tabId === tab?.id;
-  text('record-label', on && !here ? `Recording ${recording.host}` : on ? 'Recording this tab' : 'Record this tab');
+  text('record-label', on && !here ? `Recording ${recording.host || 'another tab'}` : on ? 'Recording this tab' : 'Record this tab');
   text('record', on ? 'Stop' : 'Record');
   $('record').disabled = !on && (own || !host);
   const sent = recording.ingested;
   if (recording.error) text('record-hint', recording.error, true);
   else if (on || sent) text('record-hint', `${sent} ${sent === 1 ? 'request' : 'requests'} sent`);
   else text('record-hint', 'Only hosts in scope go to Traffic.');
+}
+
+function showDriven({ on, error, tabs, steps, waits }) {
+  $('lend').checked = on;
+  const count = `${tabs} ${tabs === 1 ? 'tab' : 'tabs'} open, ${steps} ${steps === 1 ? 'step' : 'steps'} done.`;
+  if (error) text('lend-hint', error, true);
+  else if (waits.length) text('lend-hint', `Waits for you: ${waits.map((w) => `${w.check} on ${w.host}`).join(', ')}. Solve it in that tab.`, true);
+  else if (on) text('lend-hint', steps ? count : 'Waiting for its agents. A CAPTCHA is yours to solve.');
+  else text('lend-hint', 'Its agents open tabs here, on hosts in scope, with the sign-ins of this Chrome profile. Use a profile made for testing.');
 }
 
 function row({ host, cookies, authorization, sent, gone, error, leaving }) {
@@ -114,11 +142,25 @@ $('keep').addEventListener('change', async (event) => {
   await ask('state');
 });
 
+$('agents').addEventListener('change', async (event) => {
+  if (event.target.checked) {
+    await press(chrome, { type: 'agents' }, [EVERYWHERE]);
+    return ask('state');
+  }
+  // With all sites Chrome takes back each single one too. What the link itself needs comes back
+  // in the same click.
+  const { link, sites, server } = state;
+  await chrome.permissions.remove({ origins: [EVERYWHERE] });
+  if (link) await chrome.permissions.request({ origins: [`${server}/*`, ...new Set(sites.map((s) => originOf(s.pattern)))] }).catch(() => {});
+  await ask('agents off');
+});
+
 $('record').addEventListener('click', () => ask(state.recording.tabId === null ? 'record' : 'stop', { tabId: tab.id }));
+$('lend').addEventListener('change', (event) => ask(event.target.checked ? 'lend' : 'take back'));
 $('disconnect').addEventListener('click', () => ask('disconnect'));
 
 await ask('state');
 complete();
-if (!state.link) $('code').focus();
+if (!state.link && !filled) $('code').focus();
 await ask('refresh');
 setInterval(() => ask('state'), 1500);

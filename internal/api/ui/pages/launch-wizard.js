@@ -205,7 +205,7 @@
   function readForm() {
     const values = {};
     document.querySelectorAll('#wiz-body [id^="wiz-"]').forEach((el) => {
-      if (['wiz-title', 'wiz-desc', 'wiz-private', 'wiz-webhook'].includes(el.id)) return;
+      if (['wiz-title', 'wiz-desc', 'wiz-private', 'wiz-first', 'wiz-webhook'].includes(el.id)) return;
       values[el.id] = el.type === 'checkbox' ? el.checked : el.value;
     });
     return { type: current.id, values };
@@ -267,7 +267,11 @@
     const only = !!(current && current.only);
     body.innerHTML = html + (window.ScanMeta ? window.ScanMeta.launchMetaFields('wiz') : '')
       + (window.ScanSchedules ? window.ScanSchedules.whenFields(editing, only) : '');
-    const label = (later) => { btn.textContent = editing ? 'Save' : later ? 'Schedule' : 'Launch'; };
+    const label = (later) => {
+      btn.textContent = editing ? 'Save' : later ? 'Schedule' : 'Launch';
+      const first = document.getElementById('wiz-first-row'); // it is for the scan that starts now
+      if (first) first.style.display = editing || later ? 'none' : '';
+    };
     if (window.ScanSchedules) window.ScanSchedules.wireWhen(body, label);
     label(only);
     document.getElementById('wiz-back').style.visibility = 'visible';
@@ -410,7 +414,7 @@
     if (!current && !editing) return;
     // Title + description apply to every scan type: endpoints that take a name
     // get it in the payload, and both are PATCHed onto the new scan afterwards.
-    const meta = window.ScanMeta ? window.ScanMeta.readLaunchMeta('wiz') : { name: '', description: '' };
+    const { runFirst, ...meta } = window.ScanMeta ? window.ScanMeta.readLaunchMeta('wiz') : { name: '', description: '' };
     const btn = document.getElementById('wiz-launch');
     btn.disabled = true;
     try {
@@ -424,7 +428,7 @@
         return;
       }
       const data = await window.apiPost(req.endpoint, req.payload);
-      if (data && data.scan_id && window.applyLaunchMeta) await window.applyLaunchMeta(data.scan_id, meta);
+      if (data && data.scan_id && window.applyLaunchMeta) await window.applyLaunchMeta(data.scan_id, { ...meta, runFirst });
       window.showToast('success', 'Started', meta.name || data.message || data.scan_id || 'Scan started');
       closeWizard();
       setTimeout(() => { document.getElementById('nav-scans')?.click(); }, 1200);

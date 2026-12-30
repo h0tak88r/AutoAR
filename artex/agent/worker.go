@@ -908,6 +908,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// intent block → launch instruction in the system tail; intent-anchored assets
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
 	// the launch user message inside workerEnv's data envelope (#124).
+	dynamicTail += def.startSkill(intent, tools, w.GoesOn(ts, intent.ID), emit, name) // AutoAR
 	dynamicTail += renderIntentTask(intent)
 	dynamicTail += branchAngle(intent)
 	if as != nil {

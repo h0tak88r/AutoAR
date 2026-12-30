@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const { pathToFileURL } = require('node:url');
 
 const dir = path.resolve(__dirname, '../../internal/browserlink/extension');
@@ -14,6 +15,7 @@ const SERVER = 'https://autoar.example.com';
 const SCOPE = ['*.example.com', 'app.example.org', 'api.example.org'];
 const TOKEN = 'link-token-of-the-test';
 const covered = (origins, url) => origins.some((o) => {
+  if (o === '*://*/*') return true;
   const [, scheme, host] = /^(\*|https?):\/\/([^/]+)\//.exec(o);
   const u = new URL(url);
   if (scheme !== '*' && `${scheme}:` !== u.protocol) return false;
@@ -33,27 +35,34 @@ Object.defineProperty(globalThis, 'navigator', {
 let runs = 0;
 
 // browser starts the worker. answers holds what AutoAR says instead of yes; jar is the browser's cookies.
-async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`], jar = [], answers = {}, allow = true } = {}) {
+async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`], jar = [], answers = {}, allow = true, agents = false, lent = false, tabs = [] } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2030, 0, 1) });
   const on = {};
-  const event = (name) => ({ addListener: (fn, ...how) => { on[name] = fn; h.listens[name] = how; }, removeListener: () => { delete on[name]; } });
+  const event = (name) => ({ addListener: (fn, ...how) => {
+    const before = on[name];
+    on[name] = before ? (...args) => Promise.all([before(...args), fn(...args)]) : fn;
+    h.listens[name] = how;
+  }, removeListener: () => { delete on[name]; } });
   const store = (data) => ({
     data,
     get: async (wanted) => ({ ...structuredClone(wanted), ...structuredClone(data) }),
     set: async (more) => { Object.assign(data, structuredClone(more)); },
   });
-  const h = { on, calls: [], asked: [], alarms: {}, badge: '', listens: {}, commands: [], origins: [...origins], jar, answers, allow, body: { body: 'text' }, closesPopup: false };
+  const h = { on, calls: [], asked: [], alarms: {}, badge: '', listens: {}, commands: [], origins: [...origins], jar, answers, allow, body: { body: 'text' }, closesPopup: false, scripts: [], injected: [], tabs };
   const site = (pattern) => ({ pattern, cookies: 1, strong: 1, gone: false, authorization: false, sent: 1, error: '' });
   h.local = store(linked ? {
     link: { token: TOKEN, name: 'attacker', hunt: { id: 12, name: 'Acme', state: 'running' }, scope: SCOPE },
     sites: Object.fromEntries(Object.entries(kept).map(([host, pattern]) => [host, site(pattern)])),
   } : {});
+  if (agents) h.local.data.agents = true;
+  if (lent) h.local.data.drive = { on: true, error: '' };
   h.session = store({});
   h.chrome = {
     action: { setBadgeText: ({ text }) => { h.badge = text; }, setBadgeBackgroundColor() {} },
     alarms: {
       get: async (name) => h.alarms[name],
       create: async (name, how) => { h.alarms[name] = how; },
+      clear: async (name) => { delete h.alarms[name]; },
       clearAll: async () => { h.alarms = {}; },
       onAlarm: event('alarm'),
     },
@@ -76,7 +85,7 @@ async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`],
         await on.permission(what);
         return h.closesPopup ? new Promise(() => {}) : true;
       },
-      contains: async (what) => what.origins.every((o) => h.origins.includes(o)),
+      contains: async (what) => what.origins.every((o) => h.origins.includes(o) || h.origins.includes('*://*/*')),
       getAll: async () => ({ origins: [...h.origins] }),
       remove: async (what) => { h.origins = h.origins.filter((o) => !what.origins.includes(o)); },
       onAdded: event('permission'),
@@ -85,8 +94,15 @@ async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`],
       getURL: (file) => `chrome-extension://fake/${file}`,
       onMessage: event('message'),
       onStartup: event('startup'),
-      sendMessage: (message) => new Promise((done) => { on.message(message, {}, done); }),
+      sendMessage: (message) => new Promise((done) => { on.message(message, { url: 'chrome-extension://fake/popup.html' }, done); }),
     },
+    scripting: {
+      getRegisteredContentScripts: async ({ ids }) => h.scripts.filter((s) => ids.includes(s.id)),
+      registerContentScripts: async (more) => { h.scripts.push(...more); },
+      unregisterContentScripts: async ({ ids }) => { h.scripts = h.scripts.filter((s) => !ids.includes(s.id)); },
+      executeScript: async (what) => { h.injected.push(what); },
+    },
+    tabs: { query: async () => h.tabs },
     storage: { local: h.local, session: h.session },
     webRequest: { onBeforeSendHeaders: event('request') },
   };
@@ -103,11 +119,16 @@ async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`],
     }
     if (answer) return { ok: answer.status < 300, status: answer.status, json: async () => answer.body };
     if (call.path === '/claim') return { ok: true, status: 201, json: async () => ({ token: TOKEN, hunt: { id: 12, name: 'Acme' }, sites: SCOPE }) };
+    if (call.path === '/drive' && call.method === 'POST') return new Promise(() => {}); // no step for now
     if (call.path === '/traffic') return { ok: true, status: 200, json: async () => ({ ingested: call.body.exchanges.length, failed: 0 }) };
     if (call.method === 'GET') return { ok: true, status: 200, json: async () => ({ hunt: { id: 12, name: 'Acme', state: 'paused' }, sites: SCOPE }) };
     return { ok: true, status: 204, json: async () => { throw new SyntaxError('no body'); } };
   };
   h.send = (type, more) => h.chrome.runtime.sendMessage({ type, ...more });
+  // asAgent is a message of AutoAR's page in tab 3, as Chrome shows its sender.
+  h.asAgent = (type, more, sender) => new Promise((done) => {
+    on.message({ type, ...more }, { id: 'fake', url: `${SERVER}/browser-link`, tab: { id: 3 }, frameId: 0, ...sender }, done);
+  });
   h.press = async (action, asks) => { const { press } = await load('press.js'); void press(h.chrome, action, asks); await settle(); };
   h.tick = async (ms) => { t.mock.timers.tick(ms); await settle(); };
   h.puts = () => h.calls.filter((c) => c.method === 'PUT').map((c) => c.body);
@@ -144,7 +165,8 @@ async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`],
 test('the manifest asks for no site at install and lets no page or other extension in', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
   assert.equal(manifest.name, 'AutoAR Browser Link');
-  assert.deepEqual(manifest.permissions, ['activeTab', 'alarms', 'cookies', 'debugger', 'storage', 'webRequest']);
+  assert.equal(manifest.version, '1.2.0');
+  assert.deepEqual(manifest.permissions, ['activeTab', 'alarms', 'cookies', 'debugger', 'scripting', 'storage', 'webRequest']);
   assert.deepEqual(manifest.optional_host_permissions, ['*://*/*']);
   for (const key of ['host_permissions', 'content_scripts', 'externally_connectable', 'web_accessible_resources', 'content_security_policy']) {
     assert.equal(manifest[key], undefined, key);
@@ -229,16 +251,585 @@ test('the address of the tab is found also while Chrome hides it, and read anew 
   const targets = [
     { type: 'worker', tabId: 7, url: 'https://app.example.com/worker.js' },
     { type: 'page', tabId: 8, url: 'https://shop.example.net/' },
-    { type: 'page', tabId: 7, url: shown },
+    { type: 'page', tabId: 7, url: shown, title: 'Acme' },
   ];
   assert.deepEqual(await here(open({ id: 7, url: 'chrome://newtab/' }, targets)), { id: 7, url: 'chrome://newtab/' }, 'what Chrome shows counts');
-  assert.deepEqual(await here(open({ id: 7 }, targets)), { id: 7, url: shown });
+  assert.deepEqual(await here(open({ id: 7 }, targets)), { id: 7, url: shown, title: 'Acme' });
   assert.equal((await here(open({ id: 9 }, targets))).url, undefined);
   assert.equal((await here(open({ id: 7 }))).url, undefined);
   assert.equal(await here(open()), undefined);
 
   const popup = fs.readFileSync(path.join(dir, 'popup.js'), 'utf8');
   assert.match(popup, /async function ask\(type, more\) \{\s+tab = await here\(chrome\);/, 'the page can go on while the popup is open');
+});
+
+// linkPage opens AutoAR's page /browser-link with a pretended document.
+function linkPage(hash) {
+  const page = path.join(dir, '../page');
+  const html = fs.readFileSync(path.join(page, 'index.html'), 'utf8');
+  const element = (id) => {
+    assert.ok(html.includes(`id="${id}"`), `the page has no ${id}`);
+    return (h.elements[id] ??= { ...made(), hidden: new RegExp(`id="${id}"[^>]* hidden>`).test(html) });
+  };
+  const made = () => ({ textContent: '', hidden: false, disabled: false, children: [], label: '',
+    append(...more) { this.children.push(...more); }, replaceChildren(...now) { this.children = now; },
+    setAttribute(name, value) { if (name === 'aria-label') this.label = value; }, addEventListener(_name, fn) { this.click = fn; } });
+  const inside = (e) => [e, ...e.children.flatMap(inside)];
+  const h = { elements: {}, on: {}, timers: [], location: { hash, pathname: '/browser-link', origin: SERVER }, went: [], posted: [], polls: [], now: Date.UTC(2030, 0, 1, 12) };
+  h.document = { title: /<title>(.*)<\/title>/.exec(html)[1], getElementById: element, createElement: (tag) => ({ ...made(), tag }),
+    querySelectorAll: () => Object.values(h.elements).flatMap(inside).filter((e) => e.click) };
+  for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) element(id);
+  h.said = (id) => inside(h.elements[id]).map((e) => e.textContent).filter(Boolean);
+  h.button = (id, label) => inside(h.elements[id]).find((e) => e.label === label);
+  // answer is the extension's to the last question of the page.
+  h.answer = (state, n = h.posted.at(-1).n) => h.on.message({ source: h.window.window, origin: SERVER, data: { to: 'page', n, state } });
+  class Clock extends Date {
+    constructor(...given) { super(...(given.length ? given : [h.now])); }
+    static now() { return h.now; }
+  }
+  h.window = vm.createContext({
+    document: h.document, location: h.location, URLSearchParams, Date: Clock,
+    history: { replaceState: (_state, _title, url) => { h.went.push(url); h.location.hash = ''; } },
+    addEventListener: (name, fn) => { h.on[name] = fn; },
+    setTimeout: (fn, ms) => h.timers.push({ fn, ms }), clearTimeout: (id) => { if (id) h.timers[id - 1].fn = () => {}; },
+    setInterval: (fn) => h.polls.push(fn), postMessage: (data, to) => { assert.equal(to, SERVER); h.posted.push(structuredClone(data)); },
+  });
+  h.window.window = vm.runInContext('globalThis', h.window);
+  vm.runInContext(fs.readFileSync(path.join(page, 'page.js'), 'utf8'), h.window);
+  return h;
+}
+
+test('the page of a link takes the code out of the address and offers it to the popup alone', async () => {
+  const { offered } = await load('tab.js');
+  const until = Date.UTC(2030, 0, 1, 12, 10) / 1000;
+  const h = linkPage(`#browser-link=K7QD-M2XR&name=account+3&until=${until}`);
+  assert.deepEqual(h.went, ['/browser-link']);
+  assert.equal(h.elements.code.textContent, 'K7QD-M2XR');
+  assert.deepEqual([h.elements.ready.hidden, h.elements.none.hidden], [false, true]);
+  const tab = (url, title = h.document.title) => ({ id: 7, url, title });
+  assert.deepEqual({ ...offered(tab(`${SERVER}/browser-link`), SERVER) }, { code: 'K7QD-M2XR', name: 'account 3' });
+  for (const other of ['https://app.example.com/browser-link', `${SERVER}/ui/`, `${SERVER}/browser-link/more`, `${SERVER}.example.net/browser-link`, 'chrome://newtab/', undefined]) {
+    assert.equal(offered(tab(other), SERVER), null, String(other));
+  }
+  assert.equal(offered(tab(`${SERVER}/browser-link`), ''), null, 'a copy that does not know its AutoAR');
+  assert.equal(offered(undefined, SERVER), null);
+  for (const title of ['AutoAR Browser Link', 'AutoAR Browser Link K7QD-M2XR ', 'K7QD-M2XR attacker', undefined]) {
+    assert.equal(offered({ id: 7, url: `${SERVER}/browser-link`, title }, SERVER), null, String(title));
+  }
+
+  // The next link in the same tab, and the end of a code.
+  h.location.hash = `#browser-link=abcd-efgh&until=${until}`;
+  h.on.hashchange();
+  assert.deepEqual({ ...offered(tab(`${SERVER}/browser-link`), SERVER) }, { code: 'ABCD-EFGH', name: 'attacker' });
+  assert.equal(h.timers.at(-1).ms, 600_000);
+  h.timers.at(-1).fn();
+  assert.equal(h.document.title, 'AutoAR Browser Link');
+  assert.match(h.elements.none.textContent, /has run out/);
+  assert.deepEqual([h.elements.ready.hidden, h.elements.none.hidden], [true, false]);
+});
+
+test('the page of a link without a code that works offers nothing', () => {
+  for (const [hash, says] of [['', /no code here/], ['#browser-link=', /no code here/], ['#browser-link=<b>x</b>&until=1893499200', /no code here/],
+    ['#browser-link=K7QD-M2XR&until=1', /has run out/], ['#browser-link=K7QD-M2XR', /has run out/], ['#browser-link=K7QD-M2XR&until=soon', /has run out/]]) {
+    const h = linkPage(hash);
+    assert.equal(h.document.title, 'AutoAR Browser Link', hash);
+    assert.match(h.elements.none.textContent, says, hash);
+    assert.equal(h.location.hash, '');
+  }
+  const long = linkPage(`#browser-link=K7QD-M2XR&until=1893499800&name=${'n'.repeat(90)}`);
+  assert.equal(long.document.title.length, 'AutoAR Browser Link K7QD-M2XR '.length + 40);
+  const code = ['page.js', 'index.html'].map((f) => fs.readFileSync(path.join(dir, '../page', f), 'utf8')).join('\n');
+  assert.doesNotMatch(code, /innerHTML|\beval\(|fetch\(|localStorage|https?:\/\/| — |style="/);
+  assert.ok(!code.includes('<script>'), 'scripts come from files only');
+});
+
+// The popup itself, with a pretended document: it fills the form from the page and connects nothing.
+test('the popup fills in the code of the page once, and only the person connects', async () => {
+  const html = fs.readFileSync(path.join(dir, 'popup.html'), 'utf8');
+  const elements = {};
+  const element = (id) => {
+    assert.ok(html.includes(`id="${id}"`), `the popup has no ${id}`);
+    return (elements[id] ??= { id, value: '', textContent: '', hidden: false, disabled: false, on: {}, classList: { toggle() {} }, setAttribute() {}, replaceChildren() {},
+      addEventListener(name, fn) { this.on[name] = fn; }, focus() { h.focus = id; } });
+  };
+  const h = { asked: [], link: null, focus: '', polls: [] };
+  const was = { document: globalThis.document, setInterval: globalThis.setInterval, chrome: globalThis.chrome };
+  globalThis.document = { getElementById: element, createElement: () => element('sites') };
+  globalThis.setInterval = (fn) => { h.polls.push(fn); };
+  globalThis.chrome = {
+    tabs: { query: async () => [{ id: 7, url: `${SERVER}/browser-link`, title: 'AutoAR Browser Link K7QD-M2XR victim' }] },
+    runtime: { sendMessage: async (message) => {
+      h.asked.push(message.type);
+      return { link: h.link, server: SERVER, sites: [], notice: '', error: '', recording: { tabId: null }, tab: { host: 'autoar.example.com', own: true, origin: '' } };
+    } },
+  };
+  try {
+    await load('popup.js', `?popup${++runs}`);
+    assert.deepEqual([elements.code.value, elements.name.value, elements['connect-button'].disabled, h.focus], ['K7QD-M2XR', 'victim', false, 'connect-button']);
+    assert.deepEqual(h.asked, ['state', 'refresh'], 'nothing connects by itself');
+    elements.code.value = 'typed';
+    await h.polls[0]();
+    assert.equal(elements.code.value, 'typed', 'what the person types stays');
+  } finally {
+    Object.assign(globalThis, was);
+  }
+});
+
+// tabOf pretends a tab for the driver. What its functions in the page say comes from pages: the
+// look of an address, and what aiming at an element or taking it gives.
+function tabOf(pages, at) {
+  const h = { at, sent: [], aimed: {}, taken: {}, frame: false, on: () => {} };
+  h.command = async ({ tabId }, method, params = {}) => {
+    h.sent.push([method, params]);
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: h.at } } };
+    if (method === 'Page.createIsolatedWorld') return { executionContextId: 9 };
+    if (method === 'Page.navigate') {
+      if (params.url.includes('dead')) return { errorText: 'net::ERR_NAME_NOT_RESOLVED' };
+      h.at = pages[params.url]?.goesTo ?? params.url;
+      h.on({ tabId }, 'Page.frameStartedLoading', { frameId: 'main' });
+      h.on({ tabId }, 'Page.frameStoppedLoading', { frameId: 'main' });
+    }
+    if (method === 'Page.getNavigationHistory') return { currentIndex: 1, entries: [{ id: 4, url: h.before }, { id: 5, url: h.at }] };
+    if (method === 'Page.captureScreenshot') return { data: 'x'.repeat(h.picture ?? 2_000) };
+    if (method !== 'Runtime.evaluate') return {};
+    assert.equal(params.contextId, 9, 'never in the page’s own world');
+    const args = JSON.parse(/\.\.\.(\[.*\])\)$/s.exec(params.expression)[1]);
+    let value = { url: h.at, title: 'A page', text: 'Hello', checks: [], elements: [], limits: args, ...pages[h.at] };
+    if (/^\(\(ref\)/.test(params.expression)) value = h.aimed[args[0]] ?? 'none';
+    if (/^\(\(ref, text\)/.test(params.expression)) value = h.taken[args[0]] ?? 'none';
+    if (/^\(\(\) =>/.test(params.expression)) value = h.frame;
+    return { result: { value } };
+  };
+  return h;
+}
+
+test('the driver works in its tab with real input, on hosts in scope only', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { createDriver } = await load('driver.js');
+  const scope = { covers: (host) => (host.endsWith('shop.example') ? host : ''), isOwn: (url) => new URL(url).origin === SERVER };
+  const h = tabOf({ 'https://shop.example/captcha': { checks: ['reCAPTCHA'] }, 'https://shop.example/out': { goesTo: 'https://other.example/' } }, 'about:blank');
+  const d = createDriver({ debugger: { attach: async () => {}, sendCommand: h.command } }, 5, scope);
+  h.on = d.onEvent;
+  await d.attach();
+  const run = async (step) => {
+    h.sent.length = 0;
+    const done = d.run(step);
+    for (let i = 0; i < 400; i++) {
+      await new Promise((r) => setImmediate(r));
+      t.mock.timers.tick(100);
+    }
+    return done;
+  };
+  const input = () => h.sent.filter(([m]) => m.startsWith('Input.')).map(([m, p]) => [m.slice(6), p.type ?? p.text, p.key ?? p.x].filter((v) => v !== undefined));
+
+  assert.match((await run({ do: 'read' })).error, /outside the hunt’s scope/);
+  for (const url of ['https://other.example/', `${SERVER}/ui/`, 'file:///etc/passwd', 'chrome://settings/', 'nonsense']) {
+    assert.match((await run({ do: 'goto', url })).error, /is outside the hunt’s scope/, url);
+    assert.ok(!h.sent.some(([m]) => m === 'Page.navigate'), url);
+  }
+  let r = await run({ do: 'goto', url: 'https://shop.example/' });
+  assert.deepEqual([r.host, r.page.url, r.page.limits, r.error], ['shop.example', 'https://shop.example/', [3_000, 120], undefined]);
+  assert.deepEqual((await run({ do: 'read' })).page.limits, [12_000, 300]);
+  assert.match((await run({ do: 'goto', url: 'https://dead.shop.example/' })).error, /ERR_NAME_NOT_RESOLVED/);
+
+  h.aimed = { 1: { x: 30, y: 20 }, 2: 'frame' };
+  h.taken = { 1: 'type', 2: 'set', 3: 'file', 4: 'choice' };
+  await run({ do: 'click', ref: 1, on: 'shop.example' });
+  assert.deepEqual(input(), [['dispatchMouseEvent', 'mouseMoved', 30], ['dispatchMouseEvent', 'mousePressed', 30], ['dispatchMouseEvent', 'mouseReleased', 30]]);
+  await run({ do: 'fill', ref: 1, text: 'victim' });
+  assert.deepEqual(input(), [['insertText', 'victim']]);
+  await run({ do: 'fill', ref: 1, text: '' });
+  assert.deepEqual(input(), [['dispatchKeyEvent', 'keyDown', 'Backspace'], ['dispatchKeyEvent', 'keyUp', 'Backspace']]);
+  await run({ do: 'key', key: 'Enter' });
+  assert.deepEqual(input(), [['dispatchKeyEvent', 'keyDown', 'Enter'], ['dispatchKeyEvent', 'keyUp', 'Enter']]);
+  for (const [step, why] of [[{ do: 'click', ref: 2 }, /Only the person can use it/], [{ do: 'click', ref: 7 }, /no such element/], [{ do: 'fill', ref: 3, text: 'x' }, /choose a file/],
+    [{ do: 'fill', ref: 4, text: 'x' }, /no such option/], [{ do: 'key', key: 'constructor' }, /The keys are Enter/], [{ do: 'dance' }, /does not know this step/], [{ do: 'click', ref: 1, on: 'www.shop.example' }, /is on shop\.example now/]]) {
+    const refused = await run(step);
+    assert.match(refused.error, why);
+    assert.deepEqual([refused.host, refused.page, input()], ['shop.example', undefined, []], JSON.stringify(step));
+  }
+  h.frame = true;
+  assert.match((await run({ do: 'key', key: 'Enter' })).error, /as a CAPTCHA does/);
+  assert.deepEqual(input(), [], 'no key goes into a frame');
+
+  assert.deepEqual((await run({ do: 'goto', url: 'https://shop.example/captcha' })).page.checks, ['reCAPTCHA']);
+  assert.equal((await run({ do: 'screenshot' })).screenshot.length, 2_000);
+  h.picture = 3_000_000;
+  assert.match((await run({ do: 'screenshot' })).error, /too large/);
+  h.before = 'https://other.example/';
+  assert.match((await run({ do: 'back' })).error, /no page in scope to go back to/);
+
+  // A page that leads out of the scope: nothing of it is told, and goto leads back.
+  r = await run({ do: 'goto', url: 'https://shop.example/out' });
+  assert.deepEqual([r.host, r.page], [undefined, undefined]);
+  assert.match(r.error, /outside the hunt’s scope now/);
+  assert.match((await run({ do: 'screenshot' })).error, /outside the hunt’s scope now/);
+  assert.ok(!h.sent.some(([m]) => m === 'Page.captureScreenshot'));
+  assert.equal((await run({ do: 'goto', url: 'https://shop.example/' })).host, 'shop.example');
+
+  // What the page asks: no, unless the step says yes. Between two steps it waits.
+  const ask = (type) => d.onEvent({ tabId: 5 }, 'Page.javascriptDialogOpening', { type, message: 'Delete it?' });
+  const answers = () => h.sent.filter(([m]) => m === 'Page.handleJavaScriptDialog').map(([, p]) => p.accept);
+  ask('confirm');
+  assert.deepEqual(answers(), []);
+  r = await run({ do: 'read' });
+  assert.deepEqual([r.dialogs, answers()], [[{ type: 'confirm', message: 'Delete it?' }], [false]]);
+  ask('confirm');
+  await run({ do: 'click', ref: 1, accept: true });
+  assert.deepEqual(answers(), [true]);
+  ask('alert');
+  await run({ do: 'read' });
+  assert.deepEqual(answers(), [true]);
+});
+
+// lending starts a linked browser whose hunt has steps: give() hands the worker the next one.
+async function lending(t, more = {}) {
+  const h = await browser(t, more);
+  const waiting = [];
+  h.opened = [];
+  h.closed = [];
+  h.attached = [];
+  h.pages = {};
+  const tabs = {};
+  h.chrome.tabs.create = async ({ url, active }) => {
+    if (h.noWindow) throw new Error('No current window');
+    const id = 100 + h.opened.length;
+    h.opened.push({ id, active });
+    tabs[id] = tabOf(h.pages, url);
+    return { id };
+  };
+  h.chrome.windows = { create: async ({ url, focused }) => { h.noWindow = false; return { tabs: [await h.chrome.tabs.create({ url, active: focused })] }; } };
+  h.chrome.tabs.get = async (id) => { if (!tabs[id]) throw new Error('No tab with id'); return { id }; };
+  h.chrome.tabs.remove = async (id) => { delete tabs[id]; h.closed.push(id); };
+  h.chrome.debugger.attach = async ({ tabId }) => { h.attached.push(tabId); };
+  h.chrome.debugger.detach = async ({ tabId }) => { h.attached = h.attached.filter((id) => id !== tabId); };
+  h.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === 'Network.getResponseBody') return h.body;
+    const tab = tabs[target.tabId];
+    if (!tab) throw new Error('No tab with given id');
+    tab.on = (...args) => h.on.debug(...args);
+    return tab.command(target, method, params);
+  };
+  h.tab = tabs;
+  const { fetch } = globalThis;
+  globalThis.fetch = async (url, init) => {
+    if (!url.endsWith('/api/browser-link/drive') || init.method !== 'POST' || h.answers['POST /drive']) return fetch(url, init);
+    h.polls = (h.polls ?? 0) + 1;
+    const step = await new Promise((done) => waiting.push(done));
+    return { ok: true, status: 200, json: async () => ({ step }) };
+  };
+  let n = 0;
+  h.give = async (step) => {
+    waiting.shift()(step && { id: ++n, work: 7, ...step });
+    for (let i = 0; i < 30; i++) await h.tick(100);
+  };
+  h.done = () => h.calls.filter((c) => c.path === '/drive/done').map((c) => c.body);
+  return h;
+}
+
+test('a lent browser: each work has its own tab in the back, its requests are recorded, and the switch ends it', async (t) => {
+  const h = await lending(t);
+  assert.deepEqual([(await h.send('state')).driven.on, h.badge], [false, '']);
+  await h.send('lend');
+  await settle();
+  assert.deepEqual([(await h.send('state')).driven.on, h.badge, h.polls, h.alarms.drive], [true, 'AI', 1, { periodInMinutes: 0.5 }]);
+
+  await h.give({ do: 'read' });
+  assert.match(h.done().at(-1).error, /no tab open/);
+  await h.give({ do: 'goto', url: 'https://app.example.com/orders' });
+  assert.deepEqual(h.opened, [{ id: 100, active: false }]);
+  assert.deepEqual([h.done().at(-1).id, h.done().at(-1).host, h.done().at(-1).page.url], [2, 'app.example.com', 'https://app.example.com/orders']);
+  await h.give({ do: 'goto', url: 'https://app.example.org/', work: 8 });
+  assert.equal(h.done().at(-1).host, 'app.example.org');
+  assert.deepEqual([h.opened.length, h.tab[100].at, h.attached], [2, 'https://app.example.com/orders', [100, 101]]);
+  assert.match((await h.send('record', { tabId: 100, url: 'https://app.example.com/' })).error, /a tab of the hunt/);
+
+  const sees = (tabId, id, url) => {
+    for (const [method, params] of [['requestWillBeSent', { request: { method: 'GET', url, headers: {} } }], ['responseReceived', { response: { status: 200, headers: {} } }], ['loadingFinished', {}]]) {
+      h.on.debug({ tabId }, `Network.${method}`, { requestId: id, ...params });
+    }
+  };
+  sees(100, 'a', 'https://app.example.com/api/orders');
+  sees(100, 'b', 'https://cdn.example.net/x.js');
+  sees(55, 'c', 'https://app.example.com/of-the-person');
+  await settle();
+  await h.tick(3_000);
+  assert.deepEqual(h.sent().map((x) => x.url), ['https://app.example.com/api/orders']);
+  await h.tick(20_000);
+  assert.deepEqual(h.attached, [], 'a tab at rest has no debugger');
+  await h.give({ do: 'read' });
+  assert.deepEqual([h.done().at(-1).host, h.attached], ['app.example.com', [100]]);
+
+  // A check for people: the badge calls the person, whose tab it stays.
+  h.pages['https://app.example.com/login'] = { checks: ['hCaptcha'] };
+  await h.give({ do: 'goto', url: 'https://app.example.com/login' });
+  let { driven } = await h.send('state');
+  assert.deepEqual([driven.waits, driven.tabs, h.badge], [[{ host: 'app.example.com', check: 'hCaptcha' }], 2, '!']);
+  for (let work = 20; work < 27; work++) await h.give({ do: 'goto', url: 'https://app.example.com/', work });
+  assert.deepEqual(h.closed, [101], 'the oldest one makes room, not the one that waits');
+  h.tab[102].command = () => new Promise(() => {});
+  await h.give({ do: 'read', work: 20 });
+  await h.give({ do: 'goto', url: 'https://app.example.com/', work: 30 });
+  assert.deepEqual(h.closed, [101, 103], 'nor one that is at work');
+  await h.give({ do: 'close', work: 22 });
+  assert.deepEqual([h.closed, h.done().at(-1).error], [[101, 103, 104], undefined]);
+  await h.tick(30_000);
+  assert.match(h.done().at(-1).error, /did not answer within 30 seconds/);
+  assert.ok(!h.attached.includes(102));
+  await h.give({ do: 'read', work: 20 });
+  assert.ok(h.attached.includes(102), 'it is tried again');
+  h.chrome.tabs.remove(100);
+  await h.give({ do: 'read' });
+  assert.match(h.done().at(-1).error, /no tab open/);
+
+  h.calls.length = 0;
+  const { polls } = h;
+  await h.send('take back');
+  ({ driven } = await h.send('state'));
+  assert.deepEqual([driven.on, driven.tabs, h.attached, h.badge, h.alarms.drive], [false, 0, [], '', undefined]);
+  assert.deepEqual(h.calls.map((c) => c.method + c.path), ['DELETE/drive']);
+  await h.give({ do: 'goto', url: 'https://app.example.com/' });
+  assert.deepEqual([h.done(), h.polls], [[], polls], 'a step that came too late is not done');
+});
+
+test('a lent browser: closing Chrome’s bar takes it back, trouble is tried again, and it goes on after a restart', async (t) => {
+  let h = await lending(t);
+  h.noWindow = true;
+  await h.send('lend');
+  await settle();
+  await h.give({ do: 'goto', url: 'https://app.example.com/' });
+  assert.equal(h.done().at(-1).host, 'app.example.com', 'without an open window it makes one');
+  await h.on.detach({ tabId: 100 }, 'target_closed');
+  assert.equal((await h.send('state')).driven.on, true);
+  await h.give({ do: 'read' });
+  await h.on.detach({ tabId: 55 }, 'canceled_by_user');
+  assert.equal((await h.send('state')).driven.on, true, 'the bar of another tab');
+  await h.on.detach({ tabId: 100 }, 'canceled_by_user');
+  await settle();
+  assert.equal((await h.send('state')).driven.on, false);
+
+  t.mock.timers.reset();
+  h = await lending(t);
+  h.answers['POST /drive'] = 'offline';
+  await h.send('lend');
+  await settle();
+  assert.deepEqual([(await h.send('state')).driven.error, h.badge], ['AutoAR cannot be reached.', '!']);
+  delete h.answers['POST /drive'];
+  await h.tick(5_000);
+  await h.give(null);
+  assert.deepEqual([(await h.send('state')).driven.error, h.badge, h.polls], ['', 'AI', 2]);
+  h.answers['POST /drive'] = { status: 401, body: {} };
+  await h.give(null);
+  const { driven, link } = await h.send('state');
+  assert.deepEqual([driven.on, link], [false, null], 'the end of the link is the end of it');
+  assert.equal((await h.send('lend')).error, 'This browser is not linked to a hunt.');
+
+  t.mock.timers.reset();
+  h = await browser(t, { lent: true });
+  assert.ok(h.calls.some((c) => c.method + c.path === 'POST/drive'), 'Chrome was closed');
+  assert.equal((await h.send('state')).driven.on, true);
+});
+
+test('an agent has a way in only while the person’s switch is on, and only on AutoAR’s own page', async (t) => {
+  const page = `${SERVER}/browser-link`;
+  const tabs = [{ id: 3, url: page, title: 'AutoAR Browser Link' }, { id: 7, url: 'https://app.example.com/orders?x=1', title: 'Orders' },
+    { id: 8, url: 'https://bank.example.net/', title: 'My bank' }, { id: 9, url: 'https://api.example.org/v1', title: '' }, { id: 10 }];
+  const h = await browser(t, { tabs });
+  assert.deepEqual(h.scripts, []);
+  assert.equal(await h.asAgent('state'), null, 'the switch is off');
+  assert.equal((await h.send('state')).agents, false);
+
+  await h.press({ type: 'agents' }, ['*://*/*']);
+  assert.deepEqual(h.asked.at(-1), { origins: ['*://*/*'] });
+  assert.deepEqual(h.scripts, [{ id: 'bridge', js: ['bridge.js'], runAt: 'document_start', matches: [page] }]);
+  assert.deepEqual(h.injected, [{ target: { tabId: 3 }, files: ['bridge.js'] }], 'the page that is open already');
+  assert.equal((await h.send('state')).agents, true);
+
+  const state = await h.asAgent('state');
+  assert.deepEqual(state.tabs, [{ id: 7, host: 'app.example.com', title: 'Orders' }, { id: 9, host: 'api.example.org', title: '/v1' }], 'no tab outside the scope');
+  assert.equal(state.here, 3);
+  assert.doesNotMatch(JSON.stringify(state), new RegExp(`${TOKEN}|bank`));
+  for (const [why, sender] of Object.entries({
+    'another page of AutoAR': { url: `${SERVER}/ui/` }, 'another site': { url: 'https://app.example.com/browser-link' }, 'a frame': { frameId: 4 },
+    'no tab': { tab: undefined }, 'no address': { url: undefined }, 'another port': { url: 'https://autoar.example.com:8443/browser-link' },
+  })) assert.equal(await h.asAgent('state', {}, sender), null, why);
+  for (const type of ['go', 'plan', 'refuse', 'agents off', 'toString', '__proto__', undefined]) assert.equal(await h.asAgent(type), null, String(type));
+
+  await h.send('agents off');
+  assert.deepEqual(h.scripts, []);
+  assert.equal(await h.asAgent('state'), null);
+  assert.equal(h.local.data.agents, false);
+});
+
+test('the switch counts only with Chrome’s permission, and is there again after an update', async (t) => {
+  const refused = await browser(t, { allow: false });
+  await refused.press({ type: 'agents' }, ['*://*/*']);
+  assert.match((await refused.send('state')).error, /only with the permission/);
+  assert.equal((await refused.send('state')).agents, false);
+  t.mock.timers.reset();
+  const updated = await browser(t, { agents: true, origins: ['*://*/*'] });
+  await updated.send('state');
+  assert.equal(updated.scripts.length, 1);
+  t.mock.timers.reset();
+  const taken = await browser(t, { agents: true }); // on Chrome's page of the extension
+  assert.equal((await taken.send('state')).agents, false);
+  assert.equal(await taken.asAgent('state'), null);
+  assert.deepEqual(taken.scripts, []);
+});
+
+test('an agent connects, records, keeps a sign-in and disconnects by itself', async (t) => {
+  const tabs = [{ id: 7, url: 'https://app.example.com/orders', title: 'Orders' }, { id: 8, url: 'https://bank.example.net/', title: 'My bank' }];
+  const h = await browser(t, { linked: false, agents: true, origins: ['*://*/*'], tabs, jar: [cookie('sid', 'a1', 'app.example.com')] });
+  assert.equal((await h.asAgent('state')).link, null);
+  assert.deepEqual((await h.asAgent('state')).tabs, []);
+  let state = await h.asAgent('connect', { code: 'K7QD-M2XR', name: 'victim' });
+  assert.deepEqual([state.link.name, state.link.hunt.name, state.error], ['victim', 'Acme', '']);
+  assert.deepEqual(h.calls[0].body, { code: 'K7QD-M2XR', name: 'victim', browser: 'Brave 142 on macOS' });
+
+  assert.match((await h.asAgent('record', { tabId: 8 })).error, /left the hunt’s scope/);
+  assert.deepEqual(h.commands, []);
+  state = await h.asAgent('record', { tabId: 7 });
+  assert.deepEqual([state.recording.tabId, state.recording.host, state.error], [7, 'app.example.com', '']);
+  assert.equal(h.badge, 'REC');
+  h.visit('1', 'https://app.example.com/orders');
+  h.visit('2', 'https://bank.example.net/');
+  await settle();
+  await h.asAgent('stop');
+  assert.deepEqual(h.sent().map((x) => x.url), ['https://app.example.com/orders']);
+  state = await h.asAgent('record', { tabId: 3 });
+  assert.deepEqual([state.recording.tabId, state.recording.host], [3, ''], 'its own tab, before it opens the target there');
+  await h.asAgent('stop');
+
+  assert.match((await h.asAgent('keep', { host: 'bank.example.net' })).error, /outside the hunt’s scope/);
+  state = await h.asAgent('keep', { host: 'app.example.com' });
+  assert.deepEqual(state.sites.map((s) => [s.host, s.cookies]), [['app.example.com', 1]]);
+  assert.deepEqual((await h.asAgent('remove', { host: 'app.example.com' })).sites, []);
+
+  // The next code: the old link ends first, and a code that does not work leaves none.
+  h.answers['POST /claim'] = { status: 400, body: { error: 'This code does not work any more.' } };
+  h.calls.length = 0;
+  state = await h.asAgent('connect', { code: 'ABCD-EFGH', name: 'attacker' });
+  assert.deepEqual(h.calls.map((c) => c.method + c.path), ['DELETE', 'POST/claim']);
+  assert.deepEqual([state.link, state.error], [null, 'This code does not work any more.']);
+  assert.deepEqual(h.origins, ['*://*/*'], 'the switch stays on');
+});
+
+test('the page shows an agent what the extension says, and one press is one question', async () => {
+  const h = linkPage(`#browser-link=K7QD-M2XR&name=victim&until=${Date.UTC(2030, 0, 1, 12, 10) / 1000}`);
+  const { elements } = h;
+  assert.deepEqual(h.posted, [{ to: 'extension', n: 1, ask: { type: 'refresh' } }]);
+  assert.deepEqual([elements.connect.hidden, elements['by-hand'].hidden, elements.linked.hidden], [true, false, true], 'without an answer the person connects');
+  const idle = { tabId: null, host: '', ingested: 0, error: '' };
+  const back = { on: false, error: '', steps: 0, tabs: 0, waits: [] };
+  const empty = { link: null, sites: [], tabs: [], recording: idle, driven: back, error: '', notice: '', here: 3 };
+  h.answer(empty);
+  assert.deepEqual([elements.connect.hidden, elements['by-hand'].hidden, elements.linked.hidden], [false, true, true]);
+  assert.match(elements.status.textContent, /not linked to a hunt yet\. Press Connect/);
+
+  elements.connect.click();
+  elements.connect.click();
+  assert.deepEqual(h.posted.slice(1), [{ to: 'extension', n: 2, ask: { type: 'connect', code: 'K7QD-M2XR', name: 'victim' } }]);
+  assert.equal(elements.connect.disabled, true);
+  h.answer({ ...empty, error: 'This code does not work any more.' });
+  assert.deepEqual([elements.problem.textContent, elements.connect.disabled, elements.ready.hidden], ['This code does not work any more.', false, false]);
+
+  const linked = { ...empty, link: { name: 'victim', hunt: { name: 'Acme', state: 'running' } }, tabs: [{ id: 7, host: 'app.example.com', title: 'Orders' }],
+    sites: [{ host: 'api.example.org', cookies: 2, authorization: true, sent: 5, gone: false, error: '' }] };
+  elements.connect.click();
+  h.answer(linked);
+  assert.equal(elements.status.textContent, 'This browser is linked to Acme as victim. It is running.');
+  assert.deepEqual([elements.ready.hidden, elements.linked.hidden, elements.problem.hidden, h.document.title], [true, false, true, 'AutoAR Browser Link'], 'the code is spent');
+  assert.deepEqual(h.said('tabs'), ['app.example.com', 'Orders', 'Record']);
+  assert.deepEqual(h.said('sites'), ['api.example.org', 'Kept signed in: 2 cookies, Authorization', 'Remove', 'app.example.com', 'Not kept signed in', 'Keep signed in']);
+  const keep = h.button('sites', 'Keep app.example.com signed in');
+  h.polls[0]();
+  h.answer({ ...linked, sites: [{ ...linked.sites[0], sent: 9 }] });
+  assert.equal(h.button('sites', 'Keep app.example.com signed in'), keep, 'a poll leaves the buttons where they are');
+
+  for (const [button, ask] of [[keep, { type: 'keep', host: 'app.example.com' }], [h.button('sites', 'Remove the sign-in of api.example.org'), { type: 'remove', host: 'api.example.org' }],
+    [h.button('tabs', 'Record the tab app.example.com: Orders'), { type: 'record', tabId: 7 }], [elements.record, { type: 'record', tabId: 3 }], [elements.disconnect, { type: 'disconnect' }]]) {
+    button.click();
+    assert.deepEqual(h.posted.at(-1).ask, ask);
+    h.answer(linked);
+  }
+  h.answer({ ...linked, recording: { tabId: 7, host: '', ingested: 1, error: '' } });
+  assert.deepEqual([elements.recording.textContent, elements.stop.hidden, elements.record.hidden, h.said('tabs')], ['Recording app.example.com: 1 request sent.', false, true, []]);
+  h.answer({ ...linked, recording: { tabId: 3, host: '', ingested: 0, error: 'AutoAR cannot be reached.' } });
+  assert.deepEqual([elements.recording.textContent, elements.recording.className], ['AutoAR cannot be reached.', 'bad']);
+  h.answer({ ...linked, recording: { ...idle, ingested: 4 } });
+  assert.equal(elements.recording.textContent, 'The recording has ended: 4 requests sent.');
+
+  assert.match(elements.driven.textContent, /^Off\. .* Use a profile made for testing\.$/);
+  assert.deepEqual([elements.lend.hidden, elements['take-back'].hidden], [false, true]);
+  elements.lend.click();
+  assert.deepEqual(h.posted.at(-1).ask, { type: 'lend' });
+  h.answer({ ...linked, driven: { ...back, on: true, steps: 1, tabs: 2 } });
+  assert.deepEqual([elements.driven.textContent, elements.lend.hidden, elements['take-back'].hidden], ['On: 2 tabs open, 1 step done.', true, false]);
+  elements['take-back'].click();
+  assert.deepEqual(h.posted.at(-1).ask, { type: 'take back' });
+  h.answer({ ...linked, driven: { ...back, on: true, steps: 1, tabs: 2, waits: [{ host: 'app.example.com', check: 'hCaptcha' }] } });
+  assert.match(elements.driven.textContent, /^Waits for a person: hCaptcha on app\.example\.com\. The hunt’s agents do not solve it\.$/);
+
+  // Another window's words, and the end of the switch.
+  h.on.message({ source: {}, origin: SERVER, data: { to: 'page', n: 1, state: empty } });
+  assert.equal(elements.linked.hidden, false);
+  h.answer(null);
+  assert.deepEqual([elements.linked.hidden, elements.connect.hidden, elements.status.hidden, elements.none.hidden], [true, true, true, false]);
+});
+
+test('the bridge carries only what the page itself says, and an extension that is gone is no answer', async () => {
+  const h = { posted: [], asked: [], reply: async () => ({ link: null }) };
+  const window = vm.createContext({ location: { origin: SERVER }, postMessage: (data) => h.posted.push(structuredClone(data)), addEventListener: (_name, fn) => { h.on = fn; },
+    chrome: { runtime: { sendMessage: (ask) => { h.asked.push(ask); return h.reply(); } } } });
+  window.window = vm.runInContext('globalThis', window);
+  const code = fs.readFileSync(path.join(dir, 'bridge.js'), 'utf8');
+  vm.runInContext(code, window);
+  vm.runInContext(code, window);
+  assert.deepEqual(h.posted, [{ to: 'page', hello: true }], 'once for a page');
+  const data = { to: 'extension', n: 4, ask: { type: 'state' } };
+  await h.on({ source: window.window, origin: SERVER, data });
+  assert.deepEqual(h.posted.at(-1), { to: 'page', n: 4, state: { link: null } });
+  for (const wrong of [{ source: {}, origin: SERVER, data }, { source: window.window, origin: 'https://app.example.com', data }, { source: window.window, origin: SERVER, data: { to: 'page', n: 4 } }, { source: window.window, origin: SERVER, data: null }]) await h.on(wrong);
+  assert.equal(h.asked.length, 1);
+  h.reply = () => { throw new Error('Extension context invalidated.'); };
+  await h.on({ source: window.window, origin: SERVER, data });
+  assert.deepEqual(h.posted.at(-1), { to: 'page', n: 4, state: null });
+});
+
+test('the switch in the popup asks Chrome for all sites, and gives them back without cutting the link', async () => {
+  const elements = {};
+  const h = { did: [], agents: false, link: { name: 'victim', hunt: { name: 'Acme', state: 'running' } } };
+  const element = (id) => (elements[id] ??= { value: '', textContent: '', classList: { toggle() {} }, setAttribute() {}, append() {}, replaceChildren() {}, focus() {}, on: {}, addEventListener(name, fn) { this.on[name] = fn; } });
+  const was = { document: globalThis.document, setInterval: globalThis.setInterval, chrome: globalThis.chrome };
+  globalThis.document = { getElementById: element, createElement: () => element(`new ${Object.keys(elements).length}`) };
+  globalThis.setInterval = () => {};
+  const sites = [{ host: 'a.example.com', pattern: '*.example.com' }, { host: 'b.example.com', pattern: '*.example.com' }, { host: 'app.example.org', pattern: 'app.example.org' }];
+  globalThis.chrome = {
+    tabs: { query: async () => [{ id: 7, url: 'https://a.example.com/' }] },
+    permissions: { request: async ({ origins }) => { h.did.push(['request', ...origins]); return true; }, remove: async ({ origins }) => { h.did.push(['remove', ...origins]); } },
+    runtime: { sendMessage: async ({ type, action }) => {
+      if (!['state', 'refresh', 'plan'].includes(type)) h.did.push([type, action?.type].filter(Boolean));
+      h.agents = type === 'go' || (type !== 'agents off' && h.agents);
+      return { link: h.link, server: SERVER, sites: h.link ? sites : [], notice: '', error: '', recording: { tabId: null }, driven: { on: false, error: '', steps: 0, tabs: 0, waits: [] }, agents: h.agents, tab: { host: 'a.example.com' } };
+    } },
+  };
+  try {
+    await load('popup.js', `?popup${++runs}`);
+    const flip = (checked) => elements.agents.on.change({ target: { checked } });
+    assert.deepEqual([elements.agents.checked, elements.agents.disabled], [false, false]);
+    assert.match(elements['agents-hint'].textContent, /Chrome asks you once, for all sites/);
+    await flip(true);
+    assert.deepEqual([h.did.splice(0), elements.agents.checked], [[['request', '*://*/*'], ['go', 'agents']], true]);
+    await flip(false);
+    assert.deepEqual([h.did.splice(0), elements.agents.checked], [[['remove', '*://*/*'], ['request', `${SERVER}/*`, '*://*.example.com/*', '*://app.example.org/*'], ['agents off']], false]);
+    h.link = null;
+    await flip(true);
+    h.did.length = 0;
+    await flip(false);
+    assert.deepEqual(h.did, [['remove', '*://*/*'], ['agents off']], 'nothing to keep without a link');
+  } finally {
+    Object.assign(globalThis, was);
+  }
 });
 
 test('keep signed in: all that the browser sends to the site goes to the hunt at once', async (t) => {

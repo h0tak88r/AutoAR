@@ -117,6 +117,12 @@ test('reopening the page picks up a delete that is still running', async () => {
   assert.equal(calls.fetch.length, 1, 'one status request per page load');
 });
 
+test('Run first says what happens now, or why not', async () => {
+  const { page, calls } = load({ post: { '/api/scans/s%201/run-first': { message: 'It goes before every other scan that waits' } } });
+  await page.runScanFirst('s 1');
+  assert.deepEqual([calls.post[0][0], calls.toasts.pop()], ['/api/scans/s%201/run-first', ['success', 'Put first', 'It goes before every other scan that waits']]);
+});
+
 test('Pause says whether the scan stopped at once or after its batch', async () => {
   for (const [message, toast] of [['paused', ['success', 'Scan paused', '']], ['pausing: it stops when the batch is done', ['success', 'Pausing', 'It stops after the batch it is running now. Resume goes on from there.']]]) {
     const { page, calls } = load({ post: { '/api/scans/s%201/pause': { message } } });

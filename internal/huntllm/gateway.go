@@ -46,6 +46,10 @@ type Gateway struct {
 	// Recovered is called when that provider answers again.
 	Tell      func(key, title, body string) bool
 	Recovered func(id string)
+	// Only binds all model calls of a hunt to one provider and one model, whatever model the
+	// engine asks for. It gets the hunt's id; provider "" is a hunt that is not bound. Set it
+	// before the first call.
+	Only func(task string) (provider, model string)
 
 	provider    func(id string) (brain.Provider, bool)
 	callLimit   time.Duration // one call, retries included
@@ -55,6 +59,8 @@ type Gateway struct {
 	idle        time.Duration // between two lines of a stream
 	keepAlive   time.Duration // between comments while the CLI thinks
 	waitOut     time.Duration // longest cooldown a call waits for instead of failing
+	slotWait    time.Duration // how long a call waits for a free slot of an OpenScale plan
+	askAgain    time.Duration // between two tries of a call that waits, about
 	now         func() time.Time
 
 	mu         sync.Mutex
@@ -80,6 +86,8 @@ func New() *Gateway {
 		idle:        2 * time.Minute,
 		keepAlive:   10 * time.Second,
 		waitOut:     2 * time.Minute, // covers a per-minute rate limit
+		slotWait:    2 * time.Minute,
+		askAgain:    3 * time.Second,
 		now:         time.Now,
 		paused:      map[string]pause{},
 		dropped:     map[string]stringSet{},
@@ -128,6 +136,8 @@ type request struct {
 	session string // the same for every call of one conversation
 	picked  bool   // a person chose the model for this agent
 	first   *step  // that model, unless it is one on the Claude plan
+	only    *step  // the one that may answer, see Gateway.Only
+	slots   *brain.PlanWait
 
 	// What is known of Claude, which was asked first: it declined this request, and it
 	// can take the next one.
@@ -230,6 +240,11 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 			req.first = &s
 		}
 	}
+	if g.Only != nil {
+		if provider, model := g.Only(r.Header.Get(HeaderTask)); provider != "" {
+			req.only = &step{provider, model}
+		}
+	}
 	req.feature = feature(r.Header.Get(HeaderAgent))
 	out.stream = req.stream
 	ctx, cancel := context.WithTimeout(r.Context(), g.callLimit)
@@ -237,6 +252,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	// A client that stops reading must not hold the call past its limit.
 	_ = out.rc.SetWriteDeadline(time.Now().Add(g.callLimit + time.Minute))
 	defer func() { _ = out.rc.SetWriteDeadline(time.Time{}) }()
+	defer out.endKeepAlive()
 
 	why := "" // why Claude did not answer
 	models, limit := planModels(r.Header, req)
@@ -244,8 +260,8 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		why = fmt.Sprintf("this hunt has used its %d planning calls on the Claude plan", limit)
 		w.Header().Set(HeaderPlanLimit, strconv.Itoa(limit))
 	}
-	if len(models) > 0 && req.stream {
-		defer out.keepAlive(g.keepAlive)()
+	if len(models) > 0 {
+		out.keepAlive(g.keepAlive)
 	}
 	for _, model := range models {
 		reason, cerr := g.claude(ctx, model, req, out)
@@ -291,7 +307,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 // that is used up.
 func planModels(h http.Header, req *request) (models []string, limit int) {
 	model := req.model
-	if req.first != nil || !isClaude(model) || h.Get(HeaderRole) != "admin" || OnPlan() && !req.picked {
+	if req.only != nil || req.first != nil || !isClaude(model) || h.Get(HeaderRole) != "admin" || OnPlan() && !req.picked {
 		return nil, 0
 	}
 	_, _, worker := Models()

@@ -15,13 +15,43 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/triage"
 	"github.com/h0tak88r/AutoAR/internal/writeup"
 )
 
-// hitReportsPerScan caps the reports that an AI writes unasked for one scan, the worst hits first.
-const hitReportsPerScan = 30
+// How many hits of one scan an AI looks at and writes up unasked, the worst first: with an
+// AI that is paid by the call, and with an unlimited plan.
+const (
+	hitReportsPerScan   = 30
+	hitReportsUnlimited = 500
+)
+
+// unlimitedAI tells whether AutoAR's AI is a plan where a call costs nothing.
+func unlimitedAI() bool { return onlyPlanKeys(brain.Active()) }
+
+// onlyPlanKeys tells whether every saved key of p is one of an OpenScale Unlimited plan. A key
+// of the balance among them can be the next one in use, and costs.
+func onlyPlanKeys(p brain.Provider) bool {
+	keys := p.Keys()
+	return len(keys) > 0 && !slices.ContainsFunc(keys, func(k string) bool { return !p.WithKey(k).UnlimitedPlan() })
+}
+
+// severe tells whether a finding has this severity or a worse one.
+func severe(f *db.Finding, least string) bool {
+	return triage.SeverityRank(f.Severity) >= triage.SeverityRank(least)
+}
+
+// hitWanted tells whether an AI looks at a new hit unasked: at what a template found, of
+// medium severity and up, and on an unlimited plan at every hit that is more than information.
+func hitWanted(f *db.Finding, unlimited bool) bool {
+	if !unlimited {
+		return f.Module == "nuclei" && severe(f, "medium")
+	}
+	hit, _ := scanHitOf(f)
+	return hit != nil && severe(f, "low")
+}
 
 // scanHitOf is what a scan stored about a finding, nil when no scan found it. curl is the
 // request it sent, "" when it kept the whole one or none.
@@ -87,8 +117,7 @@ func hitClient() *http.Client {
 }
 
 // withAnswer sends a hit's request once more when the scan did not keep the answer: a report
-// needs both. Only a GET without a body, only for a report that somebody asked for, and not
-// on a host that a program leaves out.
+// needs both. Only a GET without a body, and not on a host that a program leaves out.
 func withAnswer(ctx context.Context, f *db.Finding, list []writeup.Exchange) []writeup.Exchange {
 	at := slices.IndexFunc(list, func(e writeup.Exchange) bool { return e.Kind == writeup.KindExploit })
 	if at < 0 || list[at].Method != http.MethodGet || list[at].ReqBody != "" || list[at].RespHead+list[at].RespBody != "" || writeup.HasSecrets(list[at].ReqHead) {
@@ -141,18 +170,20 @@ func getAgain(ctx context.Context, e writeup.Exchange) (head, body string, code 
 	return headText(b.String()), strings.ReplaceAll(strings.ToValidUTF8(string(raw), "."), "\x00", ""), resp.StatusCode, nil
 }
 
-// queueHitReports has the reports of a scan's new hits written: what a template found, of
-// medium severity and up. The rest keep the plain one until somebody asks.
+// queueHitReports has an AI look at a scan's new hits and write their reports (hitWanted).
+// The rest keep the plain one until somebody asks.
 func queueHitReports(scanID string, created []*db.Finding) {
-	list := slices.DeleteFunc(slices.Clone(created), func(f *db.Finding) bool {
-		return f.Module != "nuclei" || triage.SeverityRank(f.Severity) < triage.SeverityRank("medium")
-	})
+	unlimited, most := unlimitedAI(), hitReportsPerScan
+	if unlimited {
+		most = hitReportsUnlimited
+	}
+	list := slices.DeleteFunc(slices.Clone(created), func(f *db.Finding) bool { return !hitWanted(f, unlimited) })
 	slices.SortStableFunc(list, func(a, b *db.Finding) int {
 		return triage.SeverityRank(b.Severity) - triage.SeverityRank(a.Severity)
 	})
-	if len(list) > hitReportsPerScan {
-		log.Printf("[reports] %s: %d of %d hits get a written report, the worst ones", scanID, hitReportsPerScan, len(list))
-		list = list[:hitReportsPerScan]
+	if len(list) > most {
+		log.Printf("[reports] %s: %d of %d hits get a written report, the worst ones", scanID, most, len(list))
+		list = list[:most]
 	}
 	for _, f := range list {
 		if err := askWriteup(f.ID, db.WriteupHit, false); err != nil {

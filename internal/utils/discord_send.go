@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,31 +24,33 @@ import (
 
 // DiscordCategory is one kind of notification. Each can have a channel of its
 // own (written to by the bot) or a webhook of its own; one without either uses
-// its parent's, and in the end the default ones.
+// its parent's, then that one's parent's, and in the end the default ones.
 type DiscordCategory struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	About string `json:"about"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	About  string `json:"about"`
+	Parent string `json:"parent,omitempty"` // the category it was part of: its channel and its mute hold until this one has its own
+	Sub    bool   `json:"sub,omitempty"`    // one of the kinds of its parent (discord_kinds.go), not a row of its own in Settings
 
-	env    string // DISCORD_CHANNEL_<env>, WEBHOOK_<env>, WEBHOOK_<env>_MUTED
-	parent string // the category it was part of: its channel and its mute hold until this one has its own
-	color  int
-	page   string // the page of AutoAR a card leads to when it names no better one
+	env   string // DISCORD_CHANNEL_<env>, WEBHOOK_<env>, WEBHOOK_<env>_MUTED
+	area  string // the name on its cards, when it is not its own
+	color int
+	page  string // the page of AutoAR a card leads to when it names no better one
 }
 
 // DiscordCategories are all of them, in the order Settings shows them.
-var DiscordCategories = []DiscordCategory{
+var DiscordCategories = withKinds([]DiscordCategory{
 	{ID: "findings", Name: "Findings", About: "New findings from medium up, once per scan; reminders and what you send yourself.", env: "FINDINGS", color: 0xEF4444, page: "/findings"},
 	{ID: "scans", Name: "Scans and hits", About: "Start and end of scans, nuclei hits, Blind XSS and API audits.", env: "SCANS", color: 0x06B6D4, page: "/scans"},
-	{ID: "cves", Name: "CVE Radar", About: "CVEs with a PoC, new nuclei templates, and templates that wait for your approval.", env: "CVES", parent: "monitoring", color: 0xA855F7, page: "/cve-radar"},
+	{ID: "cves", Name: "CVE Radar", About: "CVEs with a PoC, new nuclei templates, and templates that wait for your approval.", env: "CVES", Parent: "monitoring", color: 0xA855F7, page: "/cve-radar"},
 	{ID: "monitoring", Name: "Monitors", About: "Changes of subdomains, URLs, JavaScript, ports and watched hunters.", env: "MONITORING", color: 0x3B82F6, page: "/monitor"},
 	{ID: "new_scopes", Name: "Programs and scope", About: "New programs, changes of their scope, announcements.", env: "NEW_SCOPES", color: 0x22C55E, page: "/assets?tab=programs"},
-	{ID: "reports", Name: "Reports", About: "News of your reports on the platforms, and the digests.", env: "REPORTS", parent: "monitoring", color: 0x6366F1, page: "/findings?view=submissions"},
-	{ID: "hunts", Name: "AutoAi and agent", About: "Hunts that start, end or pause themselves, what waits for your approval or answer, their findings and leaked secrets; callbacks that were hit, and what the AI agent posts.", env: "HUNTS", parent: "monitoring", color: 0xEC4899, page: "/hunts"},
+	{ID: "reports", Name: "Reports", About: "News of your reports on the platforms, and the digests.", env: "REPORTS", Parent: "monitoring", color: 0x6366F1, page: "/findings?view=submissions"},
+	{ID: "hunts", Name: "AutoAi and agent", About: "Hunts that start, end or pause themselves, what waits for your approval or answer, their findings and leaked secrets; callbacks that were hit, and what the AI agent posts.", env: "HUNTS", Parent: "monitoring", color: 0xEC4899, page: "/hunts"},
 	{ID: "credentials", Name: "Test credentials", About: "Program credentials claimed or revoked, HackerOne sessions that ended.", env: "CREDENTIALS", color: 0xEAB308, page: "/credentials"},
-	{ID: "money", Name: "Money", About: "Budget, statements that are due, and an exchange that stopped syncing.", env: "MONEY", parent: "monitoring", color: 0x10B981, page: "/money"},
-	{ID: "system", Name: "System", About: "Health of the server, dead proxies, scans that go on after a restart.", env: "SYSTEM", parent: "monitoring", color: 0x64748B, page: "/settings"},
-}
+	{ID: "money", Name: "Money", About: "Budget, statements that are due, and an exchange that stopped syncing.", env: "MONEY", Parent: "monitoring", color: 0x10B981, page: "/money"},
+	{ID: "system", Name: "System", About: "Health of the server, dead proxies, scans that go on after a restart.", env: "SYSTEM", Parent: "monitoring", color: 0x64748B, page: "/settings"},
+})
 
 // Settings of the bot and of the default destination.
 const (
@@ -94,6 +97,20 @@ func discordCategoryOf(id string) DiscordCategory {
 	return c
 }
 
+// discordChain is a category and those it goes by as long as it has nothing of its
+// own, the nearest first.
+func discordChain(id string) []DiscordCategory {
+	var chain []DiscordCategory
+	for c := discordCategoryOf(id); ; c = discordCategoryOf(c.Parent) {
+		if slices.ContainsFunc(chain, func(had DiscordCategory) bool { return had.ID == c.ID }) {
+			return chain
+		}
+		if chain = append(chain, c); c.Parent == "" {
+			return chain
+		}
+	}
+}
+
 func envText(key string) string { return strings.TrimSpace(os.Getenv(key)) }
 
 func envOn(key string) bool {
@@ -105,11 +122,12 @@ func envOn(key string) bool {
 // to no other channel either. One that was split off follows its parent until
 // it has been switched itself.
 func DiscordMuted(id string) bool {
-	c := discordCategoryOf(id)
-	if c.parent != "" && envText(c.MuteEnv()) == "" {
-		c = discordCategoryOf(c.parent)
+	for _, c := range discordChain(id) {
+		if envText(c.MuteEnv()) != "" {
+			return envOn(c.MuteEnv())
+		}
 	}
-	return envOn(c.MuteEnv())
+	return false
 }
 
 // DiscordAllMuted reports whether the switch for all of them is off. Their own
@@ -144,11 +162,8 @@ func discordTargets(id string) []discordTarget {
 			out = append(out, discordTarget{webhook: u, of: of})
 		}
 	}
-	c := discordCategoryOf(id)
-	add(c.ID, c.ChannelEnv(), c.WebhookEnv())
-	if c.parent != "" {
-		p := discordCategoryOf(c.parent)
-		add(p.ID, p.ChannelEnv(), p.WebhookEnv())
+	for _, c := range discordChain(id) {
+		add(c.ID, c.ChannelEnv(), c.WebhookEnv())
 	}
 	add("default", DiscordDefaultChannelEnv, DiscordDefaultWebhookEnv)
 	return out
@@ -176,6 +191,10 @@ func DiscordConfigured(id string) bool {
 	return !DiscordAllMuted() && !DiscordMuted(id) && len(discordTargets(id)) > 0
 }
 
+// DiscordAnyConfigured is DiscordConfigured for what sends several kinds: it has
+// something to do as long as one of them would arrive.
+func DiscordAnyConfigured(ids ...string) bool { return slices.ContainsFunc(ids, DiscordConfigured) }
+
 // SendDiscord sends a card to the channel of a category and answers why it did
 // not arrive. A card that is too long for one message goes as several.
 func SendDiscord(ctx context.Context, category string, card DiscordCard) error {
@@ -183,7 +202,7 @@ func SendDiscord(ctx context.Context, category string, card DiscordCard) error {
 		return r.Discord(false, category, card)
 	}
 	if !DiscordConfigured(category) {
-		return fmt.Errorf("no Discord channel or webhook for %q (Settings ▸ Notifications), or it is muted", category)
+		return fmt.Errorf("no Discord channel or webhook for %q (Settings ▸ Notifications), or it is muted", discordCategoryOf(category).Name)
 	}
 	_, err := sendDiscordTo(ctx, discordTargets(category), category, card)
 	return err

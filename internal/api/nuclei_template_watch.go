@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -401,8 +402,8 @@ func nucleiTemplateWatchCycle() {
 		nucleiWatchSaveMerged(templateAddition{At: time.Now()})
 		nucleiWatchSaveState(templates[0].CreatedAt, templates)
 		logger.GetLogger().Infof("[NUCLEI-WATCH] baseline set to %s", templates[0].CreatedAt)
-		if utils.DiscordConfigured("cves") {
-			utils.SendDiscordText("cves", fmt.Sprintf(
+		if utils.DiscordConfigured("cves_templates") {
+			utils.SendDiscordText("cves_templates", fmt.Sprintf(
 				"[WATCH] **Nuclei template watch active** — baseline `%s`. New templates will be announced here%s.",
 				templates[0].CreatedAt, ternaryStr(autorun, " and merged ones auto-run against all live hosts", "")))
 		}
@@ -620,7 +621,7 @@ func nucleiWatchCatchup(key string, only func(pdcpTemplate) bool, banner string)
 	// would have done with them had the gate worked.
 	_ = db.SetSetting(key, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	logger.GetLogger().Infof("[NUCLEI-WATCH] catch-up (%s): sweeping %d template(s) auto-run missed", key, len(missed))
-	utils.SendDiscordText("cves", fmt.Sprintf(banner, len(missed)))
+	utils.SendDiscordText("cves_runs", fmt.Sprintf(banner, len(missed)))
 	nucleiWatchLaunch(missed)
 }
 
@@ -700,7 +701,7 @@ func startWatchSweep(batch []pdcpTemplate, s watchSweep) bool {
 	if err != nil || len(downloaded) == 0 {
 		cleanup()
 		logger.GetLogger().Infof("[NUCLEI-WATCH] staging templates failed: %v", err)
-		utils.SendDiscordText("cves", "[WARNING] **Nuclei template watch** — failed to stage the new templates, skipping auto-run.")
+		utils.SendDiscordText("cves_runs", "[WARNING] **Nuclei template watch** — failed to stage the new templates, skipping auto-run.")
 		return false
 	}
 	// Revision keys of what was staged: mass-FP verdicts stick to these exact
@@ -721,7 +722,7 @@ func startWatchSweep(batch []pdcpTemplate, s watchSweep) bool {
 			_ = db.MarkCVEScanState(id, "merged", scanID)
 		}
 	}
-	utils.SendDiscordText("cves", s.Banner(scanID, len(downloaded)))
+	utils.SendDiscordText("cves_runs", s.Banner(scanID, len(downloaded)))
 	utils.SafeGo("nuclei-watch:sweep", func() {
 		defer s.OnEnd()
 		var fnRan atomic.Bool
@@ -759,77 +760,110 @@ type globalScanOpts struct {
 	// the whole live corpus, skips the fleet-wide sweep lock (it runs alongside
 	// a full sweep), and is not checkpoint-resumed.
 	Hosts []string
-	// Priority is a template a person approved: a sweep without it hands over
-	// the slot after its current host batch and goes on when this one ended.
-	Priority bool
 }
 
 var (
-	// globalSweepPriority counts Priority sweeps waiting for the slot.
-	globalSweepPriority atomic.Int64
-	// globalSweepSem admits one fleet-wide nuclei sweep at a time, whoever
-	// launched it: manual "Run Nuclei Template", watcher auto-run, or a rescan
-	// of either (all go through runGlobalNucleiScanOpts). Overlapping full
-	// sweeps were the OOM history; a second one now queues instead of stacking.
-	globalSweepSem = make(chan struct{}, 1)
-	// globalSweepActive counts sweeps running or queued on globalSweepSem.
+	// sweepSlots admits the fleet-wide nuclei sweeps, whoever launched them:
+	// manual "Run Nuclei Template", watcher auto-run, or a rescan of either (all
+	// go through runGlobalNucleiScanOpts). One runs per scan node that is switched
+	// on, the others wait in line. Without nodes it is one: overlapping full
+	// sweeps on this server were the OOM history. See sizeSweepSlots.
+	sweepSlots = newScanSlotPool(1)
+	// globalSweepActive counts sweeps running or queued on sweepSlots.
 	globalSweepActive atomic.Int64
 )
 
-// acquireGlobalSweep takes the fleet-wide sweep slot, waiting (cancellably,
-// on the scan's own context) while another sweep holds it.
+// sizeSweepSlots makes room for the full sweeps that the scan nodes that are switched on
+// may run at once.
+// If the nodes cannot be read, the room stays as it is.
+func sizeSweepSlots() {
+	if nodes, err := enabledScanNodes(); err == nil {
+		places := 0
+		for _, n := range nodes {
+			places += n.FullScans
+		}
+		sweepSlots.SetLimit(places) // never below 1
+	}
+}
+
+// acquireGlobalSweep takes a place for a fleet-wide sweep, waiting in line
+// (cancellably, on the scan's own context) while others hold all of them.
 func acquireGlobalSweep(scanID string) (release func(), err error) {
 	globalSweepActive.Add(1)
-	select {
-	case globalSweepSem <- struct{}{}:
-	default:
-		stdLog(scanID, "[INFO] Another global nuclei sweep is running — this scan is queued until it finishes (cancel it to drop it)")
-		ctx := scanContext(scanID)
-		look := time.NewTicker(pausePoll)
-		defer look.Stop()
-		for waiting := true; waiting; {
-			select {
-			case globalSweepSem <- struct{}{}:
-				waiting = false
-			case <-ctx.Done():
-				globalSweepActive.Add(-1)
-				return nil, fmt.Errorf("cancelled while queued behind another global sweep: %w", ctx.Err())
-			case <-look.C:
-				if takeScanPause(scanID) {
-					globalSweepActive.Add(-1)
-					stdLog(scanID, "[INFO] Paused while it waited for its turn")
-					return nil, ErrScanPaused
+	free := func() {
+		sweepSlots.Release()
+		globalSweepActive.Add(-1)
+	}
+	sizeSweepSlots()
+	if sweepSlots.TryAcquire() {
+		return free, nil
+	}
+	stdLog(scanID, "[INFO] Other full scans are running: this one waits for its turn and starts by itself (Stop takes it out of the line)")
+	turn := sweepSlots.Join(scanID)
+	if scanRunsFirst(scanID) { // asked after it joined: see runScanFirst
+		sweepSlots.MoveFirst(scanID)
+	}
+	return awaitSweepTurn(scanID, turn, free)
+}
+
+// awaitSweepTurn waits for the place of a sweep that is in line.
+func awaitSweepTurn(scanID string, turn *scanSlotWaiter, free func()) (release func(), err error) {
+	noteSweepWaits(scanID, true)
+	defer noteSweepWaits(scanID, false)
+	ctx, leave := context.WithCancel(scanContext(scanID))
+	defer leave()
+	got := make(chan bool, 1)
+	go func() { got <- sweepSlots.Wait(ctx, turn) }()
+	look, nodes := time.NewTicker(pausePoll), time.NewTicker(nodePoll)
+	defer look.Stop()
+	defer nodes.Stop()
+	for {
+		select {
+		case ok := <-got:
+			if ok {
+				return free, nil
+			}
+			globalSweepActive.Add(-1)
+			return nil, fmt.Errorf("cancelled while queued behind another global sweep: %w", ctx.Err())
+		case <-nodes.C:
+			sizeSweepSlots() // one may have been switched on meanwhile
+		case <-look.C:
+			if takeScanPause(scanID) {
+				leave()
+				if <-got {
+					sweepSlots.Release() // its turn came at the same moment
 				}
+				globalSweepActive.Add(-1)
+				stdLog(scanID, "[INFO] Paused while it waited for its turn")
+				return nil, ErrScanPaused
 			}
 		}
 	}
-	return func() {
-		<-globalSweepSem
-		globalSweepActive.Add(-1)
-	}, nil
 }
 
-// acquireGlobalSweepFor is acquireGlobalSweep for a sweep that may have
-// priority: while it waits, the running sweep hands the slot over.
-func acquireGlobalSweepFor(scanID string, priority bool) (release func(), err error) {
-	if priority {
-		globalSweepPriority.Add(1)
-		defer globalSweepPriority.Add(-1)
+// noteSweepWaits is what the Scans page shows: the scan runs, but waits for its turn.
+func noteSweepWaits(scanID string, waits bool) {
+	ScansMutex.Lock()
+	defer ScansMutex.Unlock()
+	if si := ActiveScans[scanID]; si != nil {
+		si.WaitsForTurn = waits
 	}
-	return acquireGlobalSweep(scanID)
 }
 
 // yieldGlobalSweep is called by a sweep between two host batches, when it has
-// no engine loaded. If a priority sweep waits, it gives the slot away and
-// comes back when it has the slot again. It returns the release to use from
-// then on; after an error there is nothing left to release.
+// no engine loaded. If a sweep that goes first waits, it gives its place away and
+// comes back when it has one again, before those that wait since longer. It returns
+// the release to use from then on; after an error there is nothing left to release.
 func yieldGlobalSweep(scanID string, release func()) (func(), error) {
-	if globalSweepPriority.Load() == 0 {
+	if scanRunsFirst(scanID) {
 		return release, nil
 	}
-	stdLog(scanID, "[INFO] Pausing: a CVE template you approved runs first, then this scan goes on")
-	release()
-	again, err := acquireGlobalSweep(scanID)
+	turn := sweepSlots.HandOver(scanID)
+	if turn == nil {
+		return release, nil
+	}
+	stdLog(scanID, "[INFO] Pausing: a scan that goes first takes this place, then this one goes on")
+	again, err := awaitSweepTurn(scanID, turn, release)
 	if err != nil {
 		return func() {}, err
 	}
@@ -854,14 +888,16 @@ func rootPipelinesBusy() string {
 }
 
 // globalNucleiSweepBusy describes the fleet-wide nuclei sweeps in flight (""
-// = none): every runGlobalNucleiScanOpts call (running or queued), the
+// = there is a place for one more, see sweepSlots): every runGlobalNucleiScanOpts call (running or queued), the
 // watcher's own sweep, root pipelines (nuclei over every platform root), and
 // DB rows of the sweep targets — not only target='global-subdomains', which
 // missed watcher scans and pipelines and let full sweeps overlap. Targeted
 // passes (target race-pass, a list of hosts) deliberately don't count.
 func globalNucleiSweepBusy() string {
+	sizeSweepSlots()
+	places := sweepSlots.Limit()
 	var parts []string
-	if n := globalSweepActive.Load(); n > 0 {
+	if n := int(globalSweepActive.Load()); n >= places {
 		parts = append(parts, fmt.Sprintf("%d global sweep(s) running/queued", n))
 	}
 	if nucleiWatchSweepBusy.Load() {
@@ -870,10 +906,16 @@ func globalNucleiSweepBusy() string {
 	if busy := rootPipelinesBusy(); busy != "" {
 		parts = append(parts, busy)
 	}
+	var rows []string
+	running := 0
 	for _, target := range []string{"global-subdomains", "nuclei-templates-watch"} {
 		if n, err := db.CountRunningScansForTarget(target); err == nil && n > 0 {
-			parts = append(parts, fmt.Sprintf("%d running %s scan(s)", n, target))
+			running += n
+			rows = append(rows, fmt.Sprintf("%d running %s scan(s)", n, target))
 		}
+	}
+	if running >= places {
+		parts = append(parts, rows...)
 	}
 	return strings.Join(parts, ", ")
 }
@@ -1136,7 +1178,7 @@ func nucleiWatchQuietAlert(indexed string, merged templateAddition, ghErr error)
 			at(indexEnd), discordCode(merged.Path, 200), at(newest), days)
 	}
 	_ = db.SetSetting(nucleiWatchQuietAlertKey, strconv.FormatInt(newest.Unix(), 10))
-	_ = utils.DiscordText("cves", msg)
+	_ = utils.DiscordText("cves_templates", msg)
 }
 
 // nucleiWatchLoadSeen reads the templates that were handled ("id@date"), each with
@@ -1223,7 +1265,7 @@ func nucleiWatchNotifyOnce(fresh []pdcpTemplate, seen map[string]int64) {
 
 // nucleiWatchNotify posts the Discord alert listing the new templates.
 func nucleiWatchNotify(fresh []pdcpTemplate) {
-	if !utils.DiscordConfigured("cves") {
+	if !utils.DiscordConfigured("cves_templates") {
 		return
 	}
 	var b strings.Builder
@@ -1285,7 +1327,7 @@ func nucleiWatchNotify(fresh []pdcpTemplate) {
 	if len(fresh) > len(listed) {
 		fmt.Fprintf(&b, "• …and %d more\n", len(fresh)-len(listed))
 	}
-	utils.SendDiscordText("cves", b.String())
+	utils.SendDiscordText("cves_templates", b.String())
 }
 
 // nucleiUnsafeNameRE matches every character not allowed in a staged template
@@ -1584,5 +1626,5 @@ func suspectFPQuantify(scanID string, totalHosts int, revs map[string]string) {
 		fmt.Fprintf(&b, "• `%s` matched **%d** distinct host(s) — this revision is SKIPPED on future auto-runs until validated\n", nucleiSafeToken(f.key), f.hosts)
 	}
 	b.WriteString("Validate before trusting these hits (fingerprint discriminators). To permanently block: add to NUCLEI_TEMPLATE_IGNORE. To re-enable auto-run: clear NUCLEI_SUSPECT_FP_IDS in Settings.")
-	utils.SendDiscordText("cves", b.String())
+	utils.SendDiscordText("cves_runs", b.String())
 }

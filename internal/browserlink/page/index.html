@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>AutoAR Browser Link</title>
+  <link rel="stylesheet" href="/browser-link/page.css">
+</head>
+<body>
+  <main>
+    <h1>Link this browser to a hunt</h1>
+    <p id="status" role="status" hidden></p>
+    <p id="problem" class="bad" role="alert" hidden></p>
+    <div id="ready" hidden>
+      <p class="code"><strong id="code"></strong> for <span id="name"></span></p>
+      <button id="connect" class="primary" hidden>Connect</button>
+      <div id="by-hand">
+        <ol>
+          <li>Press the icon of the extension AutoAR Browser Link in this browser’s toolbar.</li>
+          <li>The code and the name are filled in. Press <b>Connect</b>.</li>
+        </ol>
+        <p class="hint">An agent that works in this browser can do this itself: switch on <b>My agent may use this</b> in the extension once.</p>
+        <p class="hint">No such icon, or a version before 1.2.0? In AutoAR, open New hunt or Credentials of a hunt, press Connect browser, and download the extension.</p>
+        <p class="hint">If the popup shows another hunt, press Disconnect there first.</p>
+        <p class="hint">If the popup does not fill the code in, type it there.</p>
+      </div>
+      <p class="hint">The code works once, until <span id="until"></span>.</p>
+      <p class="hint">Do this only if you asked for the link: the hunt’s agents then use the sign-ins that you keep signed in with the extension.</p>
+    </div>
+    <p id="none" role="status">There is no code here.</p>
+    <div id="linked" hidden>
+      <section>
+        <h2>Record</h2>
+        <p id="recording"></p>
+        <button id="stop">Stop recording</button>
+        <button id="record">Record this tab</button>
+        <p id="record-hint" class="hint">Then open the target in this tab. Its requests to hosts in scope go to the hunt’s Traffic. Come back here to stop.</p>
+        <ul id="tabs"></ul>
+      </section>
+      <section>
+        <h2>Sign-ins</h2>
+        <p class="hint">Sign in on the site first, then keep it signed in: the hunt’s agents use that sign-in.</p>
+        <ul id="sites"></ul>
+      </section>
+      <section>
+        <h2>Let the hunt use this browser</h2>
+        <p id="driven"></p>
+        <button id="lend">Let the hunt use it</button>
+        <button id="take-back">Take it back</button>
+      </section>
+      <button id="disconnect">Disconnect</button>
+    </div>
+  </main>
+  <script src="/browser-link/page.js"></script>
+</body>
+</html>

@@ -367,13 +367,16 @@ func planTemplateScan(target, template, webhook string, args map[string]any) (sc
 		}, nil
 	}
 	queue, _ := args["queue"].(bool)
+	if first, _ := args["run_first"].(bool); first {
+		queue = true
+	}
 	return func(actor, name string) (string, string, error) {
 		// Auto-target by the template's own tech tags runs alongside a full
 		// sweep, not behind it, so only the full one looks for another.
 		if !targeted && !queue {
 			if busy := globalNucleiSweepBusy(); busy != "" {
 				return "", "", fmt.Errorf("a full-corpus sweep is already running or queued (%s), so this one would wait hours — "+
-					"pass hosts=<product,…> for a targeted pass on fingerprinted hosts (minutes), or targeted=true to auto-target by the template's tags, or queue=true to wait in line", busy)
+					"pass hosts=<product,…> for a targeted pass on fingerprinted hosts (minutes), or targeted=true to auto-target by the template's tags, or queue=true to wait in line, or run_first=true to go before the others that wait", busy)
 			}
 		}
 		return launchGlobalNuclei(template, name, actor, targeted, webhook)

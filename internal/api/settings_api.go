@@ -14,7 +14,6 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntllm"
 	"github.com/h0tak88r/AutoAR/internal/r2storage"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // Saving settings and showing those that stand over the server's own (known_settings.go).
@@ -61,7 +60,7 @@ func settingsChanged(names []string, usedMOAT bool) {
 		case "USE_R2_STORAGE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_KEY", "R2_BUCKET_NAME":
 			storage = true
 		case "OPENROUTER_API_KEY", "COMMANDCODE_API_KEY", "OPENCODE_API_KEY", "OPENCODE_GO_API_KEY", "DEEPSEEK_API_KEY",
-			"AI_GATEWAY_API_KEY", "MILLIONSEEK_API_KEY", "ZHIPU_API_KEY":
+			"OPENSCALE_API_KEY", "AI_GATEWAY_API_KEY", "MILLIONSEEK_API_KEY", "ZHIPU_API_KEY":
 			hunts = true
 		case huntllm.OpenCodeGoEnv, huntllm.CommandCodeEnv, huntllm.VercelEnv, huntllm.MillionSeekEnv:
 			hunts = hunts || os.Getenv(name) == "on"
@@ -135,7 +134,7 @@ func apiSettingValues(c *gin.Context) {
 		}
 	}
 	lacks := map[string]string{}
-	if !utils.DiscordConfigured("new_scopes") {
+	if !programWatchHeard() {
 		lacks["PROGRAM_MONITOR"] = "a Discord channel for programs and scope"
 	}
 	if nucleiTemplateAPIKey() == "" {

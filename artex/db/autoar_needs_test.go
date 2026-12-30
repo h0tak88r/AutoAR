@@ -98,6 +98,52 @@ func TestSaidAgain(t *testing.T) {
 	}
 }
 
+// A hunt that tried another way and is blocked still asks a person once.
+func TestStillBlocked(t *testing.T) {
+	fact := func(id int64, text, needs string) Blocker {
+		return Blocker{ID: id, IntentID: id, Kind: BlockerFact, Text: text, Needs: needs}
+	}
+	first := fact(11, "The stored key of the mailer could not be read: a made-up key was refused", "a valid key of an owned mail provider")
+	for _, c := range []struct {
+		text string
+		want int
+	}{
+		{"The question of blocked fact #11 is STILL BLOCKED: two more providers refused a made-up key", 1},
+		{"A third provider refused it too. The question of #7/#11 remains blocked (only a valid key settles it)", 1},
+		{"The export is still blocked. Fact #11 is about another page", 2},
+		{"The question of #111 remains blocked", 2},
+		{"The key question (#11) is open", 2},
+	} {
+		got := needsPerson([]Blocker{fact(12, c.text, "an API key for Postmark or SES, owned by the tester"), first}, nil)
+		if len(got) != c.want {
+			t.Errorf("%q: %+v", c.text, got)
+		} else if c.want == 1 && (got[0].ID != 12 || !slices.Equal(got[0].Same, []int64{11})) {
+			t.Errorf("%q: %d stands for %v", c.text, got[0].ID, got[0].Same)
+		}
+	}
+	first.Kind = BlockerQuestion
+	if got := needsPerson([]Blocker{fact(12, "#11 is still blocked", "an API key"), first}, nil); len(got) != 2 {
+		t.Errorf("a question is a card of its own: %+v", got)
+	}
+}
+
+func TestSupersededBy(t *testing.T) {
+	for _, c := range []struct {
+		summary string
+		want    []int64
+	}{
+		{"Settled without a difference, superseding fact 36", []int64{36}},
+		{"This supersedes the blocked facts #36, #37 and 38.", []int64{36, 37, 38}},
+		{"This supersedes the part of fact 36 about the token", nil},
+		{"Superseding fact 99, which comes later", nil},
+		{"Fact 36 was superseded", nil},
+	} {
+		if got := supersededBy(50, c.summary); !slices.Equal(got, c.want) {
+			t.Errorf("%q: %v, want %v", c.summary, got, c.want)
+		}
+	}
+}
+
 // A question stands for a fact with the same need, and the newest comes first.
 func TestNeedsPerson(t *testing.T) {
 	at := func(m int) time.Time { return time.Date(2026, 1, 1, 0, m, 0, 0, time.UTC) }
@@ -244,7 +290,13 @@ func TestOwnWay(t *testing.T) {
 		{"no client could be made", "A session for c_owner is obtainable again (POST /magic-link unblocked by AWS WAF, or a saved session exists)", true},
 		{expired, "A valid project Manager/Owner app.example.com session (c_owner or c_manager)", true},
 		{"no token was made", "app.example.com mutation lease free (or operator grants) and a fresh app.example.com session for c_owner/c_admin (magic-link re-auth), then POST /tokens", true},
+		{"the requests are checked, but bind_finding_traffic and update_finding_report are not available to this worker", "", true},
+		{"the requests are checked", "the report agent links them with bind_finding_traffic", true},
+		{"no narrow token yet", "app.example.com mutation lease free (intent 94 done) and a read-only PAT can be minted for c_owner via POST /tokens; then run the same calls with it", true},
 
+		{"the requests are checked", "the operator links them, as bind_finding_traffic is missing", false},
+		{"no narrow token yet", "a second test account whose token can be minted", false},
+		{"no token yet", "a paid plan, so that a token can be created", false},
 		{"cancel was refused", "the hunt engine delete guard accepts the invitation, or the operator cancels it by hand", false},
 		{"the login is blocked", "the WAF gate lifts and a second test account", false},
 		{"the login is blocked", "the operator lifts the login throttle", false},

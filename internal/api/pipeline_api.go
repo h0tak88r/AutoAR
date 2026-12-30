@@ -154,7 +154,7 @@ func pipelineStored(root string) (urls []string, names int) {
 
 func runRootPipeline(scanID, template string, newOnly bool, threads, maxRoots int, collectOnly bool) error {
 	stdLog(scanID, "[INFO] Gathering root domains from all bug-bounty platforms…")
-	utils.SendDiscordText("scans", " **Root Pipeline started** — gathering root domains from all platforms…")
+	utils.SendDiscordText("scan_runs", " **Root Pipeline started** — gathering root domains from all platforms…")
 
 	roots := gatherAllPlatformRoots()
 	if len(roots) == 0 {
@@ -172,7 +172,7 @@ func runRootPipeline(scanID, template string, newOnly bool, threads, maxRoots in
 		targetRoots = targetRoots[:maxRoots]
 	}
 	stdLog(scanID, "[INFO] processing %d root(s)", len(targetRoots))
-	utils.SendDiscordText("scans", fmt.Sprintf(" Root Pipeline: processing **%d** root(s) — reusing stored live URLs where available…", len(targetRoots)))
+	utils.SendDiscordText("scan_runs", fmt.Sprintf(" Root Pipeline: processing **%d** root(s) — reusing stored live URLs where available…", len(targetRoots)))
 
 	// Enumerate/reuse roots concurrently (bounded), storing each root's subs as we go.
 	// The walk checks the scan's context between roots and steps: it used to
@@ -284,17 +284,17 @@ launch:
 		// repeated runs converge instead of restarting.
 		stdLog(scanID, "[OK] Root collection complete — %d root(s) processed, %d skipped, %d live host(s) now available",
 			len(targetRoots), skipped, len(allSubs))
-		utils.SendDiscordText("scans", fmt.Sprintf(
+		utils.SendDiscordText("scan_runs", fmt.Sprintf(
 			" **Root collection complete**\nRoots processed: %d\nSkipped: %d\nLive hosts available: %d\n\nRun a template against them with **Run Nuclei** — no re-collection needed.",
 			len(targetRoots), skipped, len(allSubs)))
 		return nil
 	}
 
 	if len(allSubs) == 0 {
-		utils.SendDiscordText("scans", fmt.Sprintf(" Root Pipeline: no live hosts to scan (%d root(s) skipped).", skipped))
+		utils.SendDiscordText("scan_runs", fmt.Sprintf(" Root Pipeline: no live hosts to scan (%d root(s) skipped).", skipped))
 		return nil
 	}
-	utils.SendDiscordText("scans", fmt.Sprintf(" Root Pipeline: %d live host(s) — running nuclei…", len(allSubs)))
+	utils.SendDiscordText("scan_runs", fmt.Sprintf(" Root Pipeline: %d live host(s) — running nuclei…", len(allSubs)))
 
 	// Write the discovered subs to a temp target file for nuclei.
 	tmpFile, err := os.CreateTemp("", "root-pipeline-targets-*.txt")
@@ -378,7 +378,7 @@ launch:
 		// retries per hit) stalled the nuclei executor on every match.
 		sev := strings.ToLower(event.Info.SeverityHolder.Severity.String())
 		if sev != "info" && sev != "unknown" && webhookBudget.Add(1) <= pipelineHitWebhookBudget {
-			utils.SafeGo("root-pipeline:hit-webhook", func() { utils.SendDiscordText("scans", msg) })
+			utils.SafeGo("root-pipeline:hit-webhook", func() { utils.SendDiscordText(utils.DiscordHitKind(sev), msg) })
 		}
 		stdLog(scanID, "[VULN] %s [%s] on %s", event.Info.Name, event.Info.SeverityHolder.Severity.String(), matched)
 	})
@@ -390,7 +390,7 @@ launch:
 	}
 
 	stdLog(scanID, "[OK] Root Pipeline complete — %d roots, %d subs, %d matches", len(targetRoots), len(allSubs), matches.Load())
-	utils.SendDiscordText("scans", fmt.Sprintf(" **Root Pipeline complete**\nTemplate: `%s`\nNew roots: %d\nSubdomains: %d\nMatches: %d",
+	utils.SendDiscordText("scan_runs", fmt.Sprintf(" **Root Pipeline complete**\nTemplate: `%s`\nNew roots: %d\nSubdomains: %d\nMatches: %d",
 		tplName, len(targetRoots), len(allSubs), matches.Load()))
 	return nil
 }

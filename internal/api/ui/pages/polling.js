@@ -21,6 +21,7 @@
  await window.loadStats();
  await window.loadScans();
  if (state.view === 'monitor') await window.loadMonitor();
+ if (state.view === 'quick-hunts') await window.QuickHuntsPage.refresh();
 
  if (state.view === 'scan-detail' && state.scanDetailId && isDetailScanActive()) {
  window.refreshScanDetailIfRunning(state.scanDetailId);
@@ -61,6 +62,7 @@
  case 'test-accounts': window.loadTestAccountsPage(); break;
  case 'blind-xss': window.loadBlindXSSPage(); break;
  case 'hunt-engine': window.HuntEnginePage.show(); break;
+ case 'quick-hunts': window.QuickHuntsPage.load(); break;
  case 'settings': window.loadConfig(); break;
  case 'scan-detail':
  if (state.scanDetailId) {

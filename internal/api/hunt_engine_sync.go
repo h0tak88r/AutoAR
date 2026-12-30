@@ -519,8 +519,12 @@ func askHuntReport(f huntFinding, id int64, own string, full bool) {
 	}
 }
 
-// huntStartedByAdmin tells whether an admin's own models may work for this hunt.
+// huntStartedByAdmin tells whether an admin's own models may work for this hunt. Nobody
+// started a quick hunt.
 func huntStartedByAdmin(task string) bool {
+	if quickTasks.has(task) {
+		return false
+	}
 	id, _ := strconv.ParseInt(task, 10, 64)
 	t, ok, err := db.GetHuntEngineTask(id)
 	if err != nil || !ok {
@@ -694,11 +698,11 @@ func notifyHuntFinding(f *db.Finding, write bool) {
 		Body: clipRunes(f.Title, 200) + " on " + firstNonEmptyStr(f.Host, "an unknown host"), Link: link}); err != nil {
 		log.Printf("[hunt-engine] finding %d: notification failed: %v", f.ID, err)
 	}
-	huntNotifyChannel(utils.DiscordCard{Title: utils.DiscordEscapeTrunc(f.Title, 200), URL: link, Level: level, Text: says,
+	huntNotifyChannel("hunts_findings", utils.DiscordCard{Title: utils.DiscordEscapeTrunc(f.Title, 200), URL: link, Level: level, Text: says,
 		Fields: []utils.DiscordField{{Name: "Severity", Value: sev}, {Name: "Host", Value: utils.DiscordEscapeTrunc(firstNonEmptyStr(f.Host, "unknown"), 200)}}})
 }
 
-var huntNotifyChannel = func(c utils.DiscordCard) { utils.TellDiscord("hunts", c) }
+var huntNotifyChannel = utils.TellDiscord // (kind, card)
 
 // huntEvidence is the captured request and response behind a finding.
 type huntEvidence struct {

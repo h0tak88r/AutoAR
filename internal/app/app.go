@@ -167,6 +167,7 @@ func StartAPI() error {
 	// findings into AutoAR. Does nothing while no engine is configured.
 	if dbConfigured {
 		api.StartHuntEngineBridge()
+		api.StartQuickHunts() // hunts on addresses that are new
 
 		// The Assets page: routes and scripts from what the scans, the hunts and
 		// the proxy found, and the programs of the root domains.
@@ -176,7 +177,7 @@ func StartAPI() error {
 		// The addresses of the live hosts, from DNS (disable: ASSET_ADDRESSES=off).
 		api.StartAssetAddresses()
 
-		api.StartFindingWriteups() // the reports of findings, one at a time
+		api.StartFindingWriteups() // the reports of findings
 	}
 	if os.Getenv("DB_HOST") != "" {
 		// Scheduled database backups to the private R2 bucket (no-op until

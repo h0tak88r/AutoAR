@@ -258,8 +258,8 @@ func TestHuntStateFromEveryPlace(t *testing.T) {
 	}
 }
 
-// What the hunt itself closed, reopened or proved is in AutoAR because it was copied, and
-// nobody in AutoAR has said it.
+// What the hunt itself closed or reopened is in AutoAR because it was copied, and nobody in
+// AutoAR has said it. Only a proven finding is Confirmed on both sides.
 func TestHuntStateIsNeverTheHuntsOwnWord(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
@@ -271,9 +271,10 @@ func TestHuntStateIsNeverTheHuntsOwnWord(t *testing.T) {
 	huntReject(e.findings[6], "the page shows public data only")
 	huntVerify(e.findings[7])
 	ids := huntCopied(t)
+	huntWantPage(t, e, 8, "confirmed/none")
 	e.findings[8]["status"], e.findings[7]["status"], e.findings[0]["status"] = "ignored", "risk_accepted", "in_progress"
 	huntSync(t)
-	if n := huntTold(e); n != 0 {
+	if n := huntTold(e); n != 1 {
 		t.Fatalf("%d states were sent: %v", n, e.posts)
 	}
 	// The same when a person changed the text: only what they closed themselves is their word.
@@ -300,6 +301,47 @@ func TestHuntStateIsNeverTheHuntsOwnWord(t *testing.T) {
 		huntSync(t)
 		huntWantPage(t, e, c.n, c.want)
 	}
+}
+
+// The hunt's page keeps a finding on Pending after its own check proved it.
+func TestHuntStateOfAProvenFinding(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	news := huntCatchNotifications(t)
+	e.findings = []map[string]any{huntTestFinding(1, "assets", huntAt("a")), huntTestFinding(2, "assets", huntAt("b"), "status", "in_progress")}
+	id := huntCopied(t)[1]
+	both := func(what, page, here string) {
+		t.Helper()
+		for range 2 {
+			huntSync(t)
+			if f, err := db.GetFinding(id); err != nil || f.BugStatus != here {
+				t.Fatalf("%s: finding = %+v, %v, want %s", what, f, err, here)
+			}
+			huntWantPage(t, e, 1, page)
+		}
+	}
+	both("nothing proven yet", "pending/none", "pending")
+	huntVerify(e.findings[0])
+	huntVerify(e.findings[1])
+	both("proven", "confirmed/none", "confirmed")
+	huntWantPage(t, e, 2, "in_progress/none") // a person clicked that
+	if n := huntTold(e); n != 1 || len(*news) != 2 {
+		t.Fatalf("%d states sent, notifications = %v", n, *news)
+	}
+	huntReject(e.findings[0], "the page shows public data only")
+	both("taken back", "pending/none", "false_positive")
+	huntVerify(e.findings[0])
+	both("proven again", "confirmed/none", "confirmed")
+	e.findings[0]["verification_note"] = huntDecoyNote + "a page the application does not link to."
+	both("doubted, and confirmed all the same", "confirmed/none", "confirmed")
+	e.findings[0]["verification_status"] = "unverified"
+	both("only the doubt is left", "pending/none", "pending")
+	huntVerify(e.findings[0])
+	both("no doubt any more", "confirmed/none", "confirmed")
+	e.findings[0]["status"] = "pending"
+	both("a person set it back there", "pending/none", "pending")
+	huntSetStage(t, id, "reportable")
+	both("a person confirmed it here", "confirmed/none", "confirmed")
 }
 
 // What AutoAR sent comes back with the next copy. It is no news, and the person's

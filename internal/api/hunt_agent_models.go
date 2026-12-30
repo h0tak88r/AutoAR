@@ -38,6 +38,7 @@ var huntClaudeModels = []brain.ToolModel{{ID: "claude-opus-5-6"}, {ID: "claude-m
 var huntProviderNotes = map[string]string{
 	brain.ClaudeCodeID: "Your Claude plan works only in hunts that an admin started. In other hunts, and while the plan is at its limit, the automatic model takes over.",
 	"100millionseek":   "100millionseek keeps every request for up to 90 days and may share it as training data, with the passwords, cookies and bugs in it.",
+	"openscale":        "OpenScale's Unlimited plan is for your own agents, not for a key that several people use. How many calls it answers at once depends on the plan.",
 	"opencode-go":      "OpenCode made this plan for coding agents, so using it for hunts is your decision.",
 	"zai":              "Z.ai has no list of models, so type the name of one, for example glm-5.3.",
 }

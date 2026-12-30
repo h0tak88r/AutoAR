@@ -28,6 +28,8 @@ const proofNumbers = `#?\d+(?:\s*(?:,|/|and|&)\s*#?\d+)*`
 var (
 	proofNames = regexp.MustCompile(`(?i)\bfindings?\s+(?:nodes?\s+)?(` + proofNumbers + `)`)
 	proofAdds  = regexp.MustCompile(`(?i)\bvariants?\b|\badditions?\b|\badd(?:ed|s)?\s+(?:to\s+(?:it|that|this|the\s+report)|impact)|\b(?:more|higher|added|further|wider|larger)\s+(?:impact|reach)|\breach\b|` +
+		// what a hunt answers when AutoAR asks for a proof that a report misses
+		`\banswers?\s+(?:to\s+)?(?:(?:the|(?:operator|autoar)(?:['’]s)?)\s+){0,2}(?:hints?|questions?)\b|` +
 		`\balso\s+(?:reproduces|works|affects|applies|lets|allows|returns|changes|overwrites|writes|deletes|reads)\b`)
 	// A fact about the hunt's own records, or the summary of a check, adds nothing.
 	proofTalk    = regexp.MustCompile(`(?i)^\W*(?:(?:[\w-]+\s+){0,2}(?:re-?)?(?:review|reconciliation|attribution|correction)\b|intents?\s+\d)`)

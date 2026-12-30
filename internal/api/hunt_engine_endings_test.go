@@ -34,7 +34,7 @@ func cardText(c utils.DiscordCard) string {
 func huntCatchNotifications(t *testing.T) *[]string {
 	t.Helper()
 	sent, old := &[]string{}, huntNotifyChannel
-	huntNotifyChannel = func(c utils.DiscordCard) { *sent = append(*sent, cardText(c)) }
+	huntNotifyChannel = func(_ string, c utils.DiscordCard) { *sent = append(*sent, cardText(c)) }
 	t.Cleanup(func() { huntNotifyChannel = old })
 	return sent
 }

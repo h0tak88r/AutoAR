@@ -13,7 +13,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
-// The news of the hunts, in the bell of the app and on their Discord channel: one that
+// The news of the hunts, in the bell of the app and on their Discord channels: one that
 // started, ended or paused itself, and what waits for a person. Members read both, so
 // passwords and tokens are hidden. Everything is told once, and what happens in one round
 // is one card for each sort of news.
@@ -180,21 +180,21 @@ func tellHuntNews(news huntNews, told huntNewsTold, hide *strings.Replacer) erro
 		}
 	}
 
-	tellHuntLines(huntNewsCard{kind: "hunt_operator", one: "AutoAi waits for an approval", many: "AutoAi waits for %d approvals", tab: "&tab=intercept", all: "/system/intercept/", level: "warn"}, approvals)
-	tellHuntLines(huntNewsCard{kind: "hunt_operator", one: "AutoAi needs you", many: "AutoAi needs you for %d things", tab: "&tab=broadcast", level: "warn"}, needs)
-	tellHuntLines(huntNewsCard{kind: "hunt_operator", one: "A hunt paused itself", many: "%d hunts paused themselves", level: "warn"}, paused)
+	tellHuntLines(huntNewsCard{to: "hunts_waiting", kind: "hunt_operator", one: "AutoAi waits for an approval", many: "AutoAi waits for %d approvals", tab: "&tab=intercept", all: "/system/intercept/", level: "warn"}, approvals)
+	tellHuntLines(huntNewsCard{to: "hunts_waiting", kind: "hunt_operator", one: "AutoAi needs you", many: "AutoAi needs you for %d things", tab: "&tab=broadcast", level: "warn"}, needs)
+	tellHuntLines(huntNewsCard{to: "hunts_runs", kind: "hunt_operator", one: "A hunt paused itself", many: "%d hunts paused themselves", level: "warn"}, paused)
 	var began, over []huntNewsLine
 	for _, h := range started {
 		began = append(began, m.line(h.ID, h.Name, "", ""))
 	}
-	card := huntNewsCard{kind: "hunt_news", one: "A hunt ended", many: "%d hunts ended", level: "ok"}
+	card := huntNewsCard{to: "hunts_runs", kind: "hunt_news", one: "A hunt ended", many: "%d hunts ended", level: "ok"}
 	for _, h := range ended {
 		if h.stopped() {
 			card.one, card.level = "A hunt stopped by itself", "warn"
 		}
 		over = append(over, m.line(h.ID, h.Name, h.result(), ""))
 	}
-	tellHuntLines(huntNewsCard{kind: "hunt_news", one: "A hunt started", many: "%d hunts started"}, began)
+	tellHuntLines(huntNewsCard{to: "hunts_runs", kind: "hunt_news", one: "A hunt started", many: "%d hunts started"}, began)
 	tellHuntLines(card, over)
 	return nil
 }
@@ -332,7 +332,8 @@ func (m huntNewsMask) line(hunt int64, name, text, tab string) huntNewsLine {
 }
 
 type huntNewsCard struct {
-	kind      string
+	to        string // the kind on Discord
+	kind      string // in the bell
 	one, many string // the title, many with the number
 	tab       string // of a hunt with several lines that lead to different places
 	all       string // the page with those of several hunts; "" is the list of hunts
@@ -369,7 +370,7 @@ func tellHuntLines(c huntNewsCard, lines []huntNewsLine) {
 		body = append(body, l.name)
 	}
 	n.Body = strings.Join(body, "\n")
-	huntTellAs(n, c.level)
+	huntTellAs(c.to, n, c.level)
 }
 
 // clipRows cuts s to about most characters. The longest rows are cut first, so that much text
@@ -392,16 +393,16 @@ func clipRows(s string, most int) string {
 	return clipRunes(strings.Join(rows, "\n"), most+len(rows))
 }
 
-// huntTell puts a notice into the app and onto the channel of the hunts.
-func huntTell(n db.Notification) { huntTellAs(n, "") }
+// huntTell puts a notice into the app and onto the channel for that kind of news.
+func huntTell(to string, n db.Notification) { huntTellAs(to, n, "") }
 
 // huntTellAs is huntTell with the level that colours the card.
-func huntTellAs(n db.Notification, level string) {
+func huntTellAs(to string, n db.Notification, level string) {
 	if err := db.CreateNotification(n); err != nil {
 		log.Printf("[hunt-engine] notification failed: %v", err)
 	}
 	if n.Kind == huntModelNotifKind { // members can read the channel
 		n.Body = "An admin sees more in Settings, AI Providers."
 	}
-	huntNotifyChannel(utils.DiscordCard{Title: n.Title, URL: n.Link, Text: utils.DiscordEscape(n.Body), Level: level})
+	huntNotifyChannel(to, utils.DiscordCard{Title: n.Title, URL: n.Link, Text: utils.DiscordEscape(n.Body), Level: level})
 }

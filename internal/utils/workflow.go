@@ -203,7 +203,7 @@ func RunWorkflowPhase(phaseKey string, step, total int, description, target stri
 		if scanID != "" {
 			_ = db.AppendScanPhase(scanID, description, true)
 		}
-		QueueDiscordText("scans", fmt.Sprintf("[ERROR] %s failed: %v", description, err))
+		QueueDiscordText("scan_runs", fmt.Sprintf("[ERROR] %s failed: %v", description, err))
 		return err
 	}
 

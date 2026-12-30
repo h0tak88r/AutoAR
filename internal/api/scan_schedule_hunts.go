@@ -119,12 +119,16 @@ func launchHuntSchedule(s *db.ScanSchedule) (id, note string, err error) {
 
 // huntScheduleRole is the role a scheduled hunt starts with: that of who saved it, and
 // never more than they have by now.
-func huntScheduleRole(s *db.ScanSchedule) string {
-	if s.RunRole != huntengine.RoleAdmin {
+func huntScheduleRole(s *db.ScanSchedule) string { return huntRoleNow(s.RunAs, s.RunRole) }
+
+// huntRoleNow is the role of a hunt that AutoAR starts for somebody who had this role when
+// they set it up.
+func huntRoleNow(user, role string) string {
+	if role != huntengine.RoleAdmin {
 		return huntengine.RoleMember
 	}
 	// The admin's agent and the one login of a server without users have no account.
-	u, err := db.GetUserByUsername(s.RunAs)
+	u, err := db.GetUserByUsername(user)
 	if db.IsNoRows(err) || err == nil && u.Role == roleAdmin {
 		return huntengine.RoleAdmin
 	}

@@ -28,6 +28,7 @@ type scanNodeRow struct {
 	Port           int    `json:"port"`
 	User           string `json:"user"`
 	Enabled        bool   `json:"enabled"`
+	FullScans      int    `json:"full_scans"` // at once
 	Healthy        bool   `json:"healthy"`
 	Version        string `json:"version,omitempty"` // of AutoAR, at the last check
 	Outdated       bool   `json:"outdated,omitempty"`
@@ -45,7 +46,7 @@ func scanNodeRows() ([]scanNodeRow, error) {
 	}
 	out := make([]scanNodeRow, 0, len(nodes))
 	for _, n := range nodes {
-		r := scanNodeRow{ID: n.ID, Label: n.Label, Host: n.Host, Port: n.Port, User: n.User, Enabled: n.Enabled,
+		r := scanNodeRow{ID: n.ID, Label: n.Label, Host: n.Host, Port: n.Port, User: n.User, Enabled: n.Enabled, FullScans: n.FullScans,
 			Healthy: n.Healthy, Version: n.Version, Outdated: n.Healthy && n.Version != version.Version,
 			Now: nodeActivity(n.ID), LastCheckError: n.LastCheckError, CreatedAt: n.CreatedAt.UTC().Format(time.RFC3339)}
 		nodeLoadMu.Lock()
@@ -64,9 +65,47 @@ var (
 	nodeUserRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9._-]{0,31}$`)
 )
 
+// savedNodeKey is the SSH key of the node added last, and that node's user.
+func savedNodeKey() (key, user string, err error) {
+	nodes, err := db.ListScanNodes()
+	if err != nil {
+		return "", "", err
+	}
+	if len(nodes) == 0 {
+		return "", "", errors.New("ssh_key is required for the first node")
+	}
+	last := nodes[0]
+	for _, n := range nodes {
+		if n.ID > last.ID {
+			last = n
+		}
+	}
+	keys, err := huntengine.Keys()
+	if err != nil {
+		return "", "", fmt.Errorf("the key of %q cannot be opened: %w", last.Label, err)
+	}
+	if key, err = keys.Open(scannode.SealLabel(last.Label), last.SSHKey); err != nil {
+		return "", "", fmt.Errorf("the key of %q cannot be opened: %w", last.Label, err)
+	}
+	return strings.TrimSpace(key), last.User, nil
+}
+
 // addScanNode stores a node and starts its first check, which also downloads the image.
+// Without a key it gets the one of the node added last.
 func addScanNode(actor, label, host string, port int, user, key string) (int64, error) {
 	label, host, user, key = strings.TrimSpace(label), strings.TrimSpace(host), strings.TrimSpace(user), strings.TrimSpace(key)
+	if label == "" || host == "" {
+		return 0, errors.New("label and host are required")
+	}
+	if key == "" {
+		saved, savedUser, err := savedNodeKey()
+		if err != nil {
+			return 0, err
+		}
+		if key = saved; user == "" {
+			user = savedUser
+		}
+	}
 	if port == 0 {
 		port = 22
 	}
@@ -74,8 +113,6 @@ func addScanNode(actor, label, host string, port int, user, key string) (int64, 
 		user = "root"
 	}
 	switch {
-	case label == "" || host == "" || key == "":
-		return 0, errors.New("label, host and ssh_key are required")
 	case len(label) > 60:
 		return 0, errors.New("the label is too long")
 	case !nodeHostRe.MatchString(host):
@@ -88,7 +125,7 @@ func addScanNode(actor, label, host string, port int, user, key string) (int64, 
 	if _, err := ssh.ParsePrivateKey([]byte(key + "\n")); err != nil {
 		var locked *ssh.PassphraseMissingError
 		if errors.As(err, &locked) {
-			return 0, errors.New("the SSH key has a passphrase: use a key without one, made for this node only")
+			return 0, errors.New("the SSH key has a passphrase: use a key without one, made for scan nodes only")
 		}
 		return 0, errors.New("that is no SSH private key")
 	}
@@ -180,6 +217,37 @@ func setScanNodeEnabled(actor string, node *db.ScanNode, on bool) error {
 		auditActor(actor, "scan_node.disable", node.Label, "")
 	}
 	return nil
+}
+
+// setScanNodeFullScans says how many full scans a node runs at once.
+func setScanNodeFullScans(actor string, node *db.ScanNode, n int) error {
+	if n < 1 || n > maxFullScans {
+		return fmt.Errorf("full_scans must be between 1 and %d", maxFullScans)
+	}
+	if err := db.SetScanNodeFullScans(node.ID, n); err != nil {
+		return err
+	}
+	auditActor(actor, "scan_node.full_scans", node.Label, strconv.Itoa(n))
+	return nil
+}
+
+func apiSetScanNodeFullScans(c *gin.Context) {
+	node := scanNodeOf(c)
+	if node == nil {
+		return
+	}
+	var body struct {
+		FullScans int `json:"full_scans"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
+		return
+	}
+	if err := setScanNodeFullScans(currentUsername(c), node, body.FullScans); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"full_scans": body.FullScans})
 }
 
 func removeScanNode(actor string, node *db.ScanNode) error {

@@ -193,6 +193,17 @@
  }
  }
 
+ // Puts a scan before all others that wait.
+ async function runScanFirst(scanID) {
+ try {
+ const res = await window.apiPost(`/api/scans/${encodeURIComponent(scanID)}/run-first`, {});
+ window.showToast('success', 'Put first', (res && res.message) || '');
+ window.loadScans();
+ } catch (e) {
+ window.showToast('error', 'Not put first', e.message);
+ }
+ }
+
  // Lets a PAUSED scan go on, or takes back a pause that has not begun yet.
  // Distinct from the workflow resumeScan above (a failed or stopped run).
  async function resumePausedScan(scanID) {
@@ -220,6 +231,7 @@
  isDeleteRunning,
  deleteProgressText: () => deleteProgressText(deleteJob),
  pauseScan,
+ runScanFirst,
  resumePausedScan,
  };
 })();

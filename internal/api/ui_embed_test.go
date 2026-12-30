@@ -31,7 +31,7 @@ func TestOldPageLinksServeTheDashboard(t *testing.T) {
 	r := SetupAPI()
 	for _, p := range []string{"/hunt-runs", "/ui/hunt", "/ui/hunt/?run=run_1", "/ui/graph/", "/leaked-keys", "/leaked-keys?id=2",
 		"/assets?tab=services", "/domains", "/ui/domains?domain=example.com", "/subdomains", "/ports", "/programs?program=acme",
-		"/targets", "/announcements", "/credentials", "/program-lookup", "/keyhacks", "/report-templates", "/r2", "/securitylab", "/securitylab/jwt", "/mobile", "/mobile/ipa"} {
+		"/targets", "/announcements", "/credentials", "/program-lookup", "/keyhacks", "/report-templates", "/r2", "/securitylab", "/securitylab/jwt", "/mobile", "/mobile/ipa", "/quick-hunts"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="view-hunt-engine"`) {

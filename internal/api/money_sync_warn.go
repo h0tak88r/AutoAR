@@ -37,7 +37,7 @@ type moneySyncFailure struct {
 
 // moneySyncTell posts a card to the channel for money. Tests replace it.
 var moneySyncTell = func(card utils.DiscordCard) error {
-	return utils.SendDiscord(context.Background(), "money", card)
+	return utils.SendDiscord(context.Background(), "money_sync", card)
 }
 
 func moneyLoadSyncFailures() map[string]moneySyncFailure {

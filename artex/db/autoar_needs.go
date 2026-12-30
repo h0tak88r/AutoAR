@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -132,7 +133,9 @@ func needsPerson(all []Blocker, hosts []HostAsk) []Blocker {
 				continue
 			}
 		}
-		if i := slices.IndexFunc(out, func(o Blocker) bool { return sameNeed(o, b) || saidAgain(o, b) || o.opensAny() && b.opensAny() }); i >= 0 {
+		if i := slices.IndexFunc(out, func(o Blocker) bool {
+			return sameNeed(o, b) || saidAgain(o, b) || stillBlocked(o, b) || o.opensAny() && b.opensAny()
+		}); i >= 0 {
 			out[i].join(b)
 			continue
 		}
@@ -264,6 +267,41 @@ func saidAgain(a, b Blocker) bool {
 	}
 	v, w := words(x), words(y)
 	return len(v) > 0 && len(w) > 0 && (within(v, w) && within(names(x), names(y)) || within(w, v) && within(names(y), names(x)))
+}
+
+var (
+	staysBlocked = regexp.MustCompile(`(?i)\b(?:still|remains?|stays?)\s+blocked\b`)
+	nodeNumber   = regexp.MustCompile(`#(\d+)\b`)
+	supersedes   = regexp.MustCompile(`(?i)\bsupersed(?:es|ing)\s+(?:the\s+)?(?:(?:blocked|open|earlier|older)\s+)*(?:facts?|blockers?)\s+(` + proofNumbers + `)`)
+)
+
+// stillBlocked reports whether the later of two blocked facts says that the other one is
+// blocked still: the hunt tried another way and needs the same as before.
+func stillBlocked(a, b Blocker) bool {
+	if a.Kind != BlockerFact || b.Kind != BlockerFact {
+		return false
+	}
+	if a.ID < b.ID {
+		a, b = b, a
+	}
+	return slices.ContainsFunc(proofParts.Split(a.Text, -1), func(part string) bool {
+		return staysBlocked.MatchString(part) && slices.ContainsFunc(nodeNumber.FindAllStringSubmatch(part, -1), func(m []string) bool {
+			return m[1] == strconv.FormatInt(b.ID, 10)
+		})
+	})
+}
+
+// supersededBy returns the numbers of the facts before the fact id that its summary replaces.
+// One that replaces only a part of another leaves it open.
+func supersededBy(id int64, summary string) (out []int64) {
+	for _, m := range supersedes.FindAllStringSubmatch(summary, -1) {
+		for _, d := range proofDigits.FindAllString(m[1], -1) {
+			if n, err := strconv.ParseInt(d, 10, 64); err == nil && n < id {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }
 
 // WantsAccount reports whether a test account that AutoAR has may be all that is needed.
@@ -519,6 +557,9 @@ var (
 	engineNeed = regexp.MustCompile(`(?i)\b(?:delet(?:e|ion)|overwrite)[- ]guard\b|\b(?:hunt|engine)(?:[- ]engine)? (?:must|has to|needs to|should|would have to) (?:recogni[sz]e|accept|allow|permit|know)\b`)
 	blockEnds  = regexp.MustCompile(`(?i)\bwaf\b[^.;]{0,100}\b(?:lift(?:s|ed)|clear(?:s|ed)?|ends|ended|gone|expire[ds]?)\b|\bunblocked by (?:the )?(?:[\w-]+ )?waf\b|\b(?:log[- ]?in|sign[- ]?in|per-ip)\s(?:rate )?(?:throttl\w*|limits?)\b`)
 	signsAgain = regexp.MustCompile(`(?i)\bsessions?\b.*\bre-?(?:auth\w*|log[- ]?in)\b`)
+	// A token of an account it has, and what only the report writer among the agents can do.
+	mintsToken = regexp.MustCompile(`(?i)\b(?:tokens?|pats?)\s+can\s+be\s+(?:minted|created|made|issued)\b`)
+	writerOnly = regexp.MustCompile(`\b(?:bind_finding_traffic|update_finding_report)\b`)
 	sessionFor = regexp.MustCompile(`(?i)^(?:an? )?(?:(?:valid|fresh|live|new|working) )?(?:[\w./-]+ ){0,4}sessions?\b`)
 	// What only a person has, or a further account. "(or operator grants)" is about a reservation,
 	// which no person can give.
@@ -530,10 +571,13 @@ var (
 // ownWay reports whether the hunt gets what a blocked fact needs by itself, or nobody can give it.
 func ownWay(text, needs string) bool {
 	needs = strings.TrimSpace(leaseGrant.ReplaceAllString(needs, "lease free"))
-	if needs == "" || personOnly.MatchString(needs) {
+	if needs == "" {
+		return writerOnly.MatchString(text)
+	}
+	if personOnly.MatchString(needs) {
 		return false
 	}
-	return engineNeed.MatchString(needs) || blockEnds.MatchString(needs) || signsAgain.MatchString(needs) || sessionFor.MatchString(needs) && blockEnds.MatchString(text)
+	return writerOnly.MatchString(needs) || mintsToken.MatchString(needs) || engineNeed.MatchString(needs) || blockEnds.MatchString(needs) || signsAgain.MatchString(needs) || sessionFor.MatchString(needs) && blockEnds.MatchString(text)
 }
 
 // goesOnWith reports whether name is one more of the hosts or checks that a part ends with,

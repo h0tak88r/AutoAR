@@ -23,6 +23,7 @@ var noTargetTools = strSet(
 	"dnslog",
 	"signup_mail",     // AutoAR checks the host
 	"browser_session", // so does the engine, and nothing connects to it
+	"captcha_solve",   // so does the engine; the solver service, not the target, is asked
 	"autoar_records",  // a host is only looked up in AutoAR
 	"autoar_scan",     // AutoAR asks public sources about a domain, nothing connects to it
 	"web_search",
@@ -110,7 +111,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 	}
 	var out targetList
 	switch toolName {
-	case "WebFetch":
+	case "WebFetch", "operator_browser": // the second one is AutoAR's: only goto names a target
 		u := declaredFields(input).URL
 		if t, ok := NormalizeTarget(u); ok {
 			out.add(t)

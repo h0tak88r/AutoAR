@@ -230,6 +230,6 @@ func checkAllProxies() {
 		}
 	}
 	if deadCount > 0 && deadCount == enabledCount {
-		utils.DiscordText("system", fmt.Sprintf("Proxy pool exhausted: all %d enabled proxies are dead", deadCount))
+		utils.DiscordText("system_proxies", fmt.Sprintf("Proxy pool exhausted: all %d enabled proxies are dead", deadCount))
 	}
 }

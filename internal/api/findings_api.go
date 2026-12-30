@@ -24,7 +24,8 @@ import (
 // min_age_hours; facets=1 adds the counts per label and per program.
 // The Findings page's own filters: bug_status and report_state (its columns
 // Status and Report, several with commas), finder (hunts, hunt:<id>, scans,
-// reports, manual, reporter:<username>) and group_by with group (one group of /findings/groups).
+// reports, manual, reporter:<username>), ai_look (what the AI said about a scan's
+// hit: confirmed, not_this_bug, undecided, not_looked) and group_by with group (one group of /findings/groups).
 // counts=1 adds what each option of the two columns would show, brief=1 leaves
 // out the long texts.
 func apiListFindings(c *gin.Context) {
@@ -96,7 +97,7 @@ func findingFilterOf(c *gin.Context) db.FindingFilter {
 	q := func(k string) string { return strings.TrimSpace(c.Query(k)) }
 	f := db.FindingFilter{Status: q("status"), Platform: q("platform"), AI: q("ai"), Stage: q("stage"), Severity: q("severity"),
 		Module: q("module"), ScanID: q("scan_id"), Target: q("target"), Q: q("q"), FKey: q("fkey"), Program: q("program"), Report: q("report"),
-		BugStatus: commaList(q("bug_status")), ReportState: commaList(q("report_state")), Finder: q("finder"),
+		BugStatus: commaList(q("bug_status")), ReportState: commaList(q("report_state")), Finder: q("finder"), AILook: q("ai_look"),
 		GroupBy: q("group_by"), GroupKey: c.Query("group"),
 		Sort: q("sort"), HideClosed: q("closed") == "0", ExcludePrivate: !requestIsAdmin(c)}
 	if q("remind") == "due" {
@@ -282,7 +283,7 @@ func apiDigestPreview(c *gin.Context) {
 // apiDigestSend forces the weekly digest out now.
 func apiDigestSend(c *gin.Context) {
 	msg := buildBountyDigest(false)
-	utils.SendDiscordText("reports", msg)
+	utils.SendDiscordText("reports_digests", msg)
 	_ = db.SetSetting(digestLastSentKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	c.JSON(http.StatusOK, gin.H{"status": "sent"})
 }
@@ -300,7 +301,7 @@ func StartBountyDigest() {
 				continue
 			}
 			_ = db.SetSetting(digestLastSentKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
-			utils.SendDiscordText("reports", buildBountyDigest(false))
+			utils.SendDiscordText("reports_digests", buildBountyDigest(false))
 		}
 	})
 }

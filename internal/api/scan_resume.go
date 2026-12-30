@@ -197,7 +197,7 @@ func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, restarted, faile
 	if len(failed) > 0 {
 		msg += fmt.Sprintf("\nCan't resume %d (marked failed, start them again by hand):%s", len(failed), bulletList(failed, 8))
 	}
-	utils.SendDiscordText("system", msg)
+	utils.SendDiscordText("system_restarts", msg)
 	// Last, when every scan goes on and the message is out: storing a big output
 	// may be what killed AutoAR.
 	for _, id := range pausedIDs {

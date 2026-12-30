@@ -80,7 +80,7 @@ An agent without one is on **Automatic**, and its tile says what that is right n
 | Report writer | writes the report of each new finding | same |
 | Vulnerability Retest | the button Retest on a finding | same |
 
-- **Providers to choose from**: Command Code, Vercel, 100millionseek, OpenRouter, OpenCode Zen, OpenCode Go, DeepSeek and Z.ai with a
+- **Providers to choose from**: Command Code, OpenScale, Vercel, 100millionseek, OpenRouter, OpenCode Zen, OpenCode Go, DeepSeek and Z.ai with a
   key in Settings ▸ AI Providers, your Claude plan, and the models you added yourself on the page LLM. Gemini and the Claude API
   speak another language than the hunt engine, so they are not on the list.
 - **The model** comes from the provider's list, without those that cannot use tools. You can type another name.
@@ -108,6 +108,11 @@ request for up to 90 days and share it as training data, and a hunt's requests h
 cookies and the bugs it found. It takes 10 calls a minute on Starter, 20 on Builder and 40 on Scale, and an agent at work makes
 about five. That is enough for 1, 2 and 5 workers. Calls above the limit go to the next provider, and so do requests above its
 198,000 tokens of context.
+
+[OpenScale](https://openscale.so) says that it stores no request and trains on none. An Unlimited plan has its own key, which works
+only for DeepSeek V4.1 Flash; its calls count as $0 in the cost of a hunt. The plan is for your own agents, not for a key that several
+people use, and it answers 8 calls at once and 100 a minute. A call of a hunt that finds no room asks again every few seconds for up
+to 2 minutes, then it goes to the next provider. AutoAR's own calls, such as reports and the AI Agent, use at most 4 of the 8.
 
 Vercel's [Token Pass](https://vercel.com/docs/ai-gateway/token-pass) comes as a key of its AI Gateway. Make it with **Restrict to
 Token Pass only**: with any other key your Vercel credits pay once the plan is used up.
@@ -287,7 +292,8 @@ From the hunt:
 What comes back, within a minute:
 
 - **Findings.** Each finding is copied with its hunt, its report, request and response, and stays **Pending** until ARTEX has
-  checked its proof or a person confirmed it there. Then it is **Confirmed** and you get one notification. What the hunt rejects
+  checked its proof or a person confirmed it there. Then it is **Confirmed**, on the hunt's pages too, and you get one notification.
+  A bug that an agent reports a second time joins its first finding, with the assets and the requests it adds. What the hunt rejects
   becomes **False positive**, what it closes as a duplicate or an accepted risk **Ignored**, with the reason, and what it finds
   fixed **Fixed**. What you set in AutoAR stays. A bug AutoAR already has from a scan, a person or another hunt gets a comment
   instead of a second entry, if its class and address leave no doubt, and **Found by** on Findings names this hunt too. For what an
@@ -305,7 +311,8 @@ What comes back, within a minute:
 - **Reports.** AutoAR writes its own [report to submit](REPORTS.md) from the hunt's report and the requests linked to the finding: a draft at once, the full
   one when the bug is proven. The hunt's own report stays in the hunt as its agent wrote it. What the hunt proves later about the
   finding is added, at most three times; to a report you edited or submitted it comes as a comment instead. When the check of a report
-  misses a proof, AutoAR first looks for it in the hunt's traffic, and asks the hunt for the rest, once, while it runs.
+  misses a proof, AutoAR first looks for it in the hunt's traffic, and asks the hunt for the rest, once, while it runs. The answer is
+  added to the report the same way.
 - **Coverage.** What the workers recorded as tested, with their evidence. **Clean** stands only on what was tested: one narrow check
   is **partial** and says what it covered, and a host that answers everything with its block page is **blocked**.
 - **Found Secrets.** Credentials the agents wrote on an asset of the target, one row per value and host. One message says
@@ -326,7 +333,7 @@ What comes back, within a minute:
 - **JavaScript files.** Every script that a hunt loaded from one of AutoAR's domains stands in **Assets** beside those of the
   scans, found by "hunt". They come every five minutes; the first time, those of all the traffic that the hunts still have.
 - **News.** In the bell of the app and, as a card, on the Discord channel of **AutoAi and agent** (Settings → Notifications), whose
-  switch silences the cards. Many people read both, so what AutoAR recognises as a password or a token is hidden; it cannot know every way
+  switch silences the cards; its kinds, such as what waits for you, can have channels of their own. Many people read both, so what AutoAR recognises as a password or a token is hidden; it cannot know every way
   to write one into a command. Everything is told once, also after a restart, and what happens within the same minute is one card for each of these:
   - **An approval waits**: the hunt, and the host with the reason and whether the program lists it, or the command in one line, or both
     when a command waits for its host. The link
@@ -449,12 +456,16 @@ stays closed alone, and the page says so. The entry says which hosts the program
 program excludes, a host you refused and a private address are not offered, and the click stands under **Approval Records**. Over MCP it is
 `hunt_approvals action=open_host`.
 
+**Your own agent can stay with a hunt:** `hunt_approvals action=watch id=<hunt>` over MCP answers as soon as the hunt needs something new,
+and says which call settles it. The agent gives `seen` back with its next call and stops at `over=true`. What the hunt's browser cannot do,
+such as a page with a CAPTCHA, the agent can do in your real browser: you solve the CAPTCHA, it does the step and answers with what it saw.
+
 A **file** the hunt asked for, such as an app, goes with the answer: the paper clip uploads it as in the hunt's chat, up to 512 MB, and
 the answer tells the agents where it lies.
 
 The same need stands there once, and one answer settles all checks that have it. A second answer is refused and says when the first one came
 and from whom. What the target simply does not offer (its sign-up is closed, a name has no DNS entry, a host is not listed) stays a note in
-the broadcast below and does not ask for you, and so does a check that only waits until another one has left its host. When it is not clear
+the broadcast below and does not ask for you, and so does a check that only waits until another one has left its host, or that the hunt has settled since. When it is not clear
 which of the two something is, it is listed. The filter **Blocker** still shows everything that stopped a check, with the answers.
 
 **In Turbo mode** nobody is asked for decisions. One kind of question reaches you all the same: what only a person can settle, that is a
@@ -575,6 +586,23 @@ offered them, so no run ends in one, and they come back by themselves with what 
 
 The page **Skill** says it below the name, as "Not offered: needs adb". An agent that names such a skill gets the same short answer.
 Which agents see a skill stays as you set it there.
+
+**A check can start with a skill.** Agents decide themselves when to load a skill, and workers rarely do. A skill you added can say
+which checks it is made for. Add the line `fits` to the header of its `SKILL.md`, on the page **Skill** or over MCP with
+`skill_file_save`:
+
+```yaml
+---
+name: sql-injection
+description: Find and prove SQL injection
+fits: [sql injection, sqli, sql error*, time-based, injectable parameter*]
+---
+```
+
+A check starts with the skill when its text has two of these words, or one of them four times, and no other skill comes near. A `*`
+stands for the rest of a word. The skill stands beside the text of the check, which wins where the two differ. The check's activity then says "Started
+with the skill sql-injection, which fits this check." This holds for the agent Worker and the skills you show it. Skills over 40 KB and
+skills that name an MCP server are left to the agent. Remove the line to stop it. The skills that come with ARTEX have no such line.
 
 **bbot.** The skill `bbot-recon` and its program are in the image. Worker and Penetration Testing have it, as in the original;
 you can take it away on the page Skill. The sources it asks, such as `crt.sh` or `archive.org`, are outside of every scope: they
@@ -724,6 +752,18 @@ the page's own request in the owner's name: what is for admins is refused to a m
 | `hunt_traffic` | search, read and replay traffic, the requests that prove a finding, rewrite rules and hooks |
 | `hunt_setup` | the other pages under AutoAi: agents, prompts, triggers, tools, skills, MCP servers, interception rules, exemptions, models, proxies, settings, chats, assets, files, usage |
 
+Your agent can run a hunt from its start to its end with them:
+
+1. `hunt_runs action=create` with the whole New hunt form in `hunt`: name, goal, instructions, limits, targets, typed and saved test
+   accounts, sign-ups, host rules, time limit (0 = none). `status`, `credentials` and `signups_left` read it back; passwords never come out.
+2. `browser_code` for [your own browser](#your-own-browser): it answers with a link. You open it and press **Connect** in the extension,
+   or [your agent does](#your-own-browser).
+3. `message` talks to the main agent of the hunt, `ask` asks a side question, and `hunt_setup action=chat_send` talks to an agent in
+   **Chats**. With `wait=60` the same call brings the answer, for up to 120 seconds; without it the text says where the answer will be.
+4. `blockers` lists what the hunt waits for. `hunt_approvals` answers one (`answer`), opens a host (`open_host`), approves or refuses a
+   host or a command (`approve`, `deny`).
+5. `pause`, `resume`, and `stop`, which is the same as pause.
+
 An agent schedules a hunt with `hunt_runs action=schedule`, and only when you ask for a time or a repeat. The tool `schedules` lists the
 hunts among the scans, and can pause or delete them.
 
@@ -739,7 +779,9 @@ wiping all traffic. Deleting a hunt for good needs its number a second time; arc
 A Chrome, Brave or Edge of yours can work for a hunt: under **Sign-in** in **New hunt**, once the program is chosen, or later under
 **Linked browsers** in the hunt's **Credentials** tab. **Connect browser** has the extension, AutoAR Browser Link, and a code that works
 once and for ten minutes. A browser linked in **New hunt** waits for your next hunt on that program, for a day at most, and the hunt has
-its sign-ins from the first second; recording a tab starts with the hunt. The extension asks
+its sign-ins from the first second; recording a tab starts with the hunt. An agent of yours can prepare the code over MCP and gives you a
+link: open it in the browser that you want to link and click the extension's icon. The code and the name of the account are filled in, and you
+press **Connect** (extension 1.2.0 or newer, downloaded at the address the link has). The extension asks
 Chrome for one entry of the hunt's scope at a time, when you press a button on a page of it, and for nothing outside the scope:
 
 - **Keep signed in** sends the site's sign-in to the hunt: its cookies, also those that scripts cannot read, and the latest
@@ -752,12 +794,30 @@ Chrome for one entry of the hunt's scope at a time, when you press a button on a
   never recorded. The content of images and fonts, of answers that the page itself does not read,
   and frames of another site are left out, and bodies are cut at 256 KB.
 
+- **Let the hunt use this browser** lends the whole browser, until you switch it off. The agents of the hunt open tabs of their own in it,
+  one each and at most 8, and read, click and type there with the tool `operator_browser`. They use it where their own browser is turned
+  away, or where a sign-in exists only in yours. Lend a Chrome profile that you made for testing: the tabs have all its sign-ins.
+  - They open hosts in scope only. When a click leads elsewhere, they learn nothing of that page. Tabs that you opened are never touched.
+  - A CAPTCHA is yours to solve. They do not touch it and ask you; the extension's icon shows a **!**, and the popup names the host.
+  - What the tabs send lands in Traffic like a recorded tab.
+  - These requests come from your computer, not through AutoAR. So the delete check, host rules for single addresses, the rate and the header
+    that a program demands do not work on them. The agents are told to sign nobody out and to delete only what the hunt made.
+  - Chrome shows a bar while an agent works. Closing it takes the browser back, as the switch does. After Chrome was closed, the hunt goes on
+    with it at the next start, until you switch it off.
+
+**Your agent can do all of this itself** when it works in that browser: switch on **My agent may use this** in the extension once. Chrome
+then asks you once, for all sites, because only a person can answer that question; the extension still sends nothing of hosts outside
+the scope. From then on the link's page has the buttons **Connect**, **Record this tab**, **Stop recording**, **Keep signed in**,
+**Let the hunt use it**, **Take it back** and **Disconnect** for the agent. To record a flow from its first request, it presses **Record this tab**, opens the target in the same tab, and
+comes back to the page to stop. The page shows it the open tabs in scope and no others. With the switch off, no page can use the
+extension, and a browser that is linked stays linked.
+
 A second account is a second browser profile, linked with its own name, such as attacker and victim. A hunt has at most 5 linked
 browsers with 25 sites each. Who may add a test account to a hunt may link a browser to it. When pages of `app.example.org` call an API on
 `api.example.org` and the scope has no wildcard for both, open the API in a tab once and keep it signed in too: until then Chrome does
 not show the extension its `Authorization` header.
 
-A **!** on the extension's icon means that AutoAR cannot be reached, or that the cookies of the sign-in are gone. **Remove** deletes
+A **!** on the extension's icon means that AutoAR cannot be reached, that the cookies of the sign-in are gone, or that a CAPTCHA waits for you. **Remove** deletes
 what was sent for a site, **Disconnect**, in the extension or on the hunt's page, all of it.
 
 The sign-ins are stored encrypted, with a key made from `AUTOAR_HUNT_SECRET`, and no page shows them. AutoAR deletes them when you

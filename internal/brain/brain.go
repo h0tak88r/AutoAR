@@ -2,7 +2,7 @@
 //
 // One provider is active at a time, picked by AI_PROVIDER (Settings ▸ AI
 // Providers). The official DeepSeek API is the default; OpenCode Zen, OpenCode
-// Go, Command Code, Vercel, 100millionseek, OpenRouter, Z.ai and Gemini are
+// Go, Command Code, OpenScale, Vercel, 100millionseek, OpenRouter, Z.ai and Gemini are
 // opt-in alternatives. There is no silent fallback: a request goes to the provider the operator chose,
 // and only when the operator lists fallback providers in AI_FALLBACK (empty by
 // default) is a failed request retried on those, in that order. Every failure
@@ -48,7 +48,8 @@ type Options struct {
 	// MaxTokens caps the reply length. 0 leaves the provider default; values
 	// above the provider's own ceiling are clamped to it.
 	MaxTokens int
-	// Timeout bounds the whole call (retry included). 0 = DefaultTimeout.
+	// Timeout bounds the answer (retry included). 0 = the provider's own, which is
+	// DefaultTimeout for most. A wait for a free slot of an OpenScale plan comes on top.
 	Timeout time.Duration
 	// JSON asks for a single JSON object reply (DeepSeek/OpenAI-style
 	// response_format, Gemini responseMimeType). The prompt must still describe
@@ -99,7 +100,8 @@ const (
 	FallbackEnv = "AI_FALLBACK"
 	// DefaultProviderID is used when AI_PROVIDER is unset or unknown.
 	DefaultProviderID = "deepseek"
-	// DefaultTimeout bounds one completion when Options.Timeout is 0.
+	// DefaultTimeout bounds one completion when Options.Timeout is 0 and the provider
+	// has no time of its own.
 	DefaultTimeout = 120 * time.Second
 
 	maxResponseBytes = 8 << 20 // upstream bodies are capped before decoding
@@ -122,6 +124,7 @@ type Provider struct {
 	headers   map[string]string // extra request headers
 	model     string            // asked for instead of the setting (WithModel)
 	key       string            // used instead of the saved ones (WithKey)
+	timeout   time.Duration     // in place of DefaultTimeout (0 = that one)
 	maxOutput int               // ceiling for max_tokens (0 = never send max_tokens)
 	jsonMode  bool              // accepts response_format {"type":"json_object"}
 	tools     bool              // native function calling (OpenAI "tools")
@@ -205,6 +208,20 @@ var providers = []Provider{
 		modelsURL:    "https://api.commandcode.ai/provider/v1/models",
 		quotaURL:     "https://api.commandcode.ai/alpha/billing/credits",
 		headers:      map[string]string{commandCodeSessionHeader: processSession},
+	},
+	{
+		// The key of an Unlimited plan ("sk-openscale-plan-…") answers only for DeepSeek V4.1
+		// Flash and never uses the balance (see openscale.go). No API tells the balance or the
+		// plan. It writes about 60 tokens a second, so a long report takes 2.5 minutes.
+		ID:           "openscale",
+		Name:         "OpenScale",
+		KeyEnv:       "OPENSCALE_API_KEY",
+		ModelEnv:     "OPENSCALE_MODEL",
+		DefaultModel: "deepseek/deepseek-v4.1-flash",
+		KeyURL:       "https://app.openscale.so/app/keys",
+		endpoint:     "https://api.openscale.so/v1/chat/completions",
+		modelsURL:    "https://api.openscale.so/v1/models",
+		timeout:      5 * time.Minute,
 	},
 	{
 		// Vercel's AI Gateway. Its Token Pass is a monthly allowance that no API tells the
@@ -540,13 +557,6 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	timeout := opt.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	model := p.Model()
 	if len(opt.Tools) > 0 && toolsRejected(p, model) {
 		opt.Tools = nil
@@ -574,12 +584,45 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 	// DeepSeek in particular returns under load.
 	var raw []byte
 	others := len(p.Keys()) - 1
+	deadline := start.Add(p.answerTime(opt))
+	slot := PlanWait{Again: planAgain, Until: planWaitEnd(ctx)}
+	hasSlot := false
+	// waited takes the time since from out of the answer's.
+	waited := func(from time.Time) {
+		start = time.Now()
+		deadline = deadline.Add(start.Sub(from))
+	}
 	for attempt := 0; ; attempt++ {
 		var status int
-		raw, status, err = p.post(ctx, endpoint, key, body)
+		asked := time.Now()
+		if !hasSlot && p.WithKey(key).UnlimitedPlan() {
+			if err = takePlanSlot(ctx, slot.Until); err == nil {
+				hasSlot = true
+				defer func() { <-planSlots }()
+			} else if key = p.keyWithoutPlan(); key == "" || ctx.Err() != nil {
+				return Reply{}, fmt.Errorf("%s (%s): %w", p.Name, model, err)
+			}
+			waited(asked)
+			asked = start
+		}
+		raw, status, err = p.postUntil(ctx, deadline, endpoint, key, body)
 		if err == nil {
 			p.worked(key)
 			break
+		}
+		if after, busy := p.planBusy(key, status, err); busy {
+			next, gone := slot.Next(ctx, p, key, after)
+			if gone != nil {
+				err = gone
+			}
+			if gone != nil || next == "" {
+				meter(nil, err)
+				return Reply{}, fmt.Errorf("%s (%s): %w", p.Name, model, err)
+			}
+			key = next
+			waited(asked)
+			attempt--
+			continue
 		}
 		if rest, ok := refusal(status, err); ok {
 			if next := p.Refused(key, rest); next != "" && others > 0 {
@@ -746,6 +789,13 @@ func (p Provider) buildRequest(model, system string, messages []Message, opt Opt
 	return p.chatURL(), b, err
 }
 
+// postUntil is post with a time by which the answer must be there.
+func (p Provider) postUntil(ctx context.Context, deadline time.Time, endpoint, key string, body []byte) ([]byte, int, error) {
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	return p.post(ctx, endpoint, key, body)
+}
+
 // post sends the request and returns the (capped) body. On a non-2xx response
 // it returns the status and a readable error that never echoes the API key.
 func (p Provider) post(ctx context.Context, endpoint, key string, body []byte) ([]byte, int, error) {
@@ -776,7 +826,9 @@ func (p Provider) post(ctx context.Context, endpoint, key string, body []byte) (
 		return nil, resp.StatusCode, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, resp.StatusCode, statusError(resp.StatusCode, raw)
+		e := statusError(resp.StatusCode, raw)
+		e.retryAfter = RetryAfter(resp.Header)
+		return nil, resp.StatusCode, e
 	}
 	return raw, resp.StatusCode, nil
 }
@@ -909,6 +961,11 @@ func (p Provider) Test(ctx context.Context) (TestResult, error) {
 	if p.free {
 		WakeFree()
 	}
+	if p.UnlimitedPlan() { // a person waits for this, so a busy plan is told soon
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+	}
 	reply, err := p.ChatReply(ctx, "You are a connectivity check. Answer with one word.",
 		[]Message{{Role: "user", Content: "Reply with the single word: pong"}},
 		Options{Timeout: 60 * time.Second, Feature: "test"})
@@ -949,9 +1006,10 @@ type listedModel struct {
 	Pricing json.RawMessage `json:"pricing"` // OpenRouter
 
 	// How much it reads, whether it takes tools, and what it is, in each list's own words.
-	Length       json.RawMessage `json:"context_length"` // OpenRouter, Command Code
-	Window       json.RawMessage `json:"context_window"` // Vercel
-	Limit        json.RawMessage `json:"limit"`          // OpenCode
+	Length       json.RawMessage `json:"context_length"`   // OpenRouter, Command Code
+	Window       json.RawMessage `json:"context_window"`   // Vercel
+	Limit        json.RawMessage `json:"limit"`            // OpenCode
+	Inputs       json.RawMessage `json:"input_modalities"` // OpenScale
 	Parameters   json.RawMessage `json:"supported_parameters"`
 	Type         json.RawMessage `json:"type"`
 	Capabilities json.RawMessage `json:"capabilities"` // OpenCode
@@ -1041,7 +1099,7 @@ func ErrorText(raw []byte) string {
 }
 
 // statusError turns an upstream error response into a short, actionable error.
-func statusError(status int, raw []byte) error {
+func statusError(status int, raw []byte) statusErr {
 	detail := ErrorText(raw)
 	if detail == "" {
 		detail = strings.TrimSpace(string(raw))
@@ -1049,7 +1107,7 @@ func statusError(status int, raw []byte) error {
 	detail = truncate(detail, maxErrorDetail)
 
 	hint := ""
-	billing := status == http.StatusPaymentRequired || isBillingRefusal(detail)
+	billing := status == http.StatusPaymentRequired || isBillingRefusal(detail) && !bytes.Contains(raw, []byte(planBusyCode))
 	switch {
 	case billing:
 		// Some providers answer an unpaid call with 429 (Z.ai: code 1113) or 401
@@ -1069,7 +1127,7 @@ func statusError(status int, raw []byte) error {
 	if detail != "" {
 		msg += ": " + detail
 	}
-	return statusErr{msg, status, billing}
+	return statusErr{msg: msg, status: status, billing: billing}
 }
 
 // errNotBilled marks a call the provider refused to charge (no credit, or a
@@ -1081,6 +1139,8 @@ type statusErr struct {
 	msg     string
 	status  int
 	billing bool
+
+	retryAfter time.Duration // what the provider said, for post
 }
 
 func (e statusErr) Error() string        { return e.msg }

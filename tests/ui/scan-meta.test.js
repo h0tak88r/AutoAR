@@ -103,12 +103,53 @@ test('applyLaunchMeta sends private and says so loudly when it fails', async () 
 
 test('Pause is offered only where the scan can go on from a point, and can be taken back', () => {
   const w = load();
-  const actions = (s) => [...w.ScansPage.scanItemHtml({ scan_id: 's1', scan_type: 'nuclei', target: 'global-subdomains', ...s }).matchAll(/data-scan-action="(pause|resume-paused|cancel)"[^>]*>\s*([^<]*)</g)].map((m) => `${m[1]}: ${m[2]}`);
+  const actions = (s) => [...w.ScansPage.scanItemHtml({ scan_id: 's1', scan_type: 'nuclei', target: 'global-subdomains', ...s }).matchAll(/data-scan-action="(run-first|pause|resume-paused|cancel)"[^>]*>\s*([^<]*)</g)].map((m) => `${m[1]}: ${m[2]}`);
   assert.deepEqual(actions({ status: 'running' }), ['cancel: Stop'], 'no point to go on from');
   assert.deepEqual(actions({ status: 'running', can_pause: true }), ['pause: Pause', 'cancel: Stop']);
   assert.deepEqual(actions({ status: 'running', pause_requested: true }), ['resume-paused: Keep running', 'cancel: Stop']);
   assert.deepEqual(actions({ status: 'paused' }), ['resume-paused: Resume', 'cancel: Stop']);
-  assert.deepEqual(actions({ status: 'queued' }), ['cancel: Stop']);
+  assert.deepEqual(actions({ status: 'queued' }), ['run-first: Run first', 'cancel: Stop']);
   const badge = (s) => w.ScansPage.scanItemHtml({ scan_id: 's1', scan_type: 'nuclei', target: 'x', ...s }).match(/class="badge[^>]*>\s*([^<]*)</)[1];
   assert.deepEqual([badge({ status: 'running', can_pause: true }), badge({ status: 'running', pause_requested: true }), badge({ status: 'paused' })], ['* live', 'pausing…', 'paused']);
+});
+
+test('a full scan shows its hosts, or that it waits for its turn, instead of "Starting up"', () => {
+  const card = (s) => load().ScansPage.scanItemHtml({ scan_id: 's', scan_type: 'nuclei', target: 'global-subdomains', status: 'running', ...s });
+  const runs = card({ hosts_done: 575000, hosts_total: 638742 });
+  assert.match(runs, /575,000 of 638,742 hosts done \(90%\)/);
+  assert.match(runs, /\* live/);
+  assert.doesNotMatch(runs, /Starting up|Waiting/);
+  const waits = card({ hosts_done: 300000, hosts_total: 638742, waits_for_turn: true });
+  assert.match(waits, /Waiting for its turn · 300,000 of 638,742 hosts done \(46%\)/);
+  assert.match(waits, />waiting</);
+  assert.doesNotMatch(waits, /\* live/);
+  assert.match(card({ waits_for_turn: true }), />Waiting for its turn</);
+  assert.match(card({}), /Starting up/);
+  // Odd numbers never show more than all, or code.
+  assert.match(card({ hosts_done: 12, hosts_total: 10 }), /10 of 10 hosts done \(100%\)/);
+  assert.doesNotMatch(card({ hosts_done: EVIL, hosts_total: EVIL }), /<img|NaN/);
+});
+
+test('a scan that waits can be put first, and then says that it runs next', () => {
+  const card = (s) => load().ScansPage.scanItemHtml({ scan_id: 's1', scan_type: 'nuclei', target: 'global-subdomains', ...s });
+  const button = /data-scan-action="run-first" data-scan-id="s1"/;
+  for (const s of [{ status: 'queued' }, { status: 'running', waits_for_turn: true }]) {
+    assert.match(card(s), button);
+    const first = card({ ...s, run_first: true });
+    assert.doesNotMatch(first, button);
+    assert.match(first, />runs next</);
+  }
+  assert.match(card({ status: 'running', waits_for_turn: true, run_first: true, hosts_done: 5, hosts_total: 10 }), /Runs next, when a running full scan is done with its batch · 5 of 10 hosts done/);
+  for (const s of [{ status: 'running' }, { status: 'running', run_first: true }, { status: 'paused' }]) assert.doesNotMatch(card(s), /run-first|runs next/i);
+});
+
+test('the launch form puts a scan first right after it started, before its title', async () => {
+  const sent = [];
+  const w = load();
+  w.apiPost = async (u) => { sent.push(['POST', u]); return {}; };
+  w.apiPatch = async (u, b) => { sent.push(['PATCH', u, JSON.stringify(b)]); return {}; };
+  assert.match(w.ScanMeta.launchMetaFields('wiz'), /id="wiz-first"/);
+  await w.ScanMeta.applyLaunchMeta('s 1', { name: 'Acme', runFirst: true });
+  await w.ScanMeta.applyLaunchMeta('s2', { name: '', runFirst: false });
+  assert.deepEqual(sent, [['POST', '/api/scans/s%201/run-first'], ['PATCH', '/api/scans/s%201', '{"name":"Acme"}']]);
 });

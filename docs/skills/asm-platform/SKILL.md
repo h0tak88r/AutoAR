@@ -157,13 +157,38 @@ the agents, which are the admin's. Passwords stay hidden.
 - `hunt_runs`: one hunt and everything in it. Read with `action=list | status |
   observations | coverage | activity | blockers | scope | findings | usage |
   report`; steer with `create` (the New hunt form goes in `hunt`), `pause`,
-  `resume`, `extend`, `message`, `goal_add`, `rule_add`, `scope_add`,
+  `resume`, `extend`, `message`, `ask`, `goal_add`, `rule_add`, `scope_add`,
   `check_pause`, `finding_retest` and others. The schema lists every
   action with its arguments. `archive` puts a hunt away; `delete` is final
   and wants the hunt's number again in `confirm`. `schedule` starts a hunt later
   (`at`, `timezone`, `repeat`), only when the person asks for a time or a repeat;
   `schedules`, `schedule_edit`, `schedule_run` and `schedule_delete` go with it.
-- `hunt_approvals`: what waits for a person. `list`, `decide`, `blockers`,
+  `status` and `credentials` read back what a hunt was created with. `message`
+  and `ask` take `wait=60` (up to 120 seconds) and then bring the answer in the
+  same call. `browser_code` prepares the link of the person's own browser, for a
+  hunt that is there (`id`) or before you create one (`platform`, `handle`):
+  the `link` from the answer opens AutoAR's page Browser Link. When you work in that
+  browser yourself, open it there and press **Connect**, **Record this tab**, **Stop
+  recording**, **Keep signed in** or **Disconnect** on it. These buttons are there
+  once the person has switched on "My agent may use this" in the extension (1.2.0
+  or newer). Without them, give the person the link: they press the extension's icon
+  and Connect. To record a flow from its first request: press Record this tab, open
+  the target in the same tab, do the flow, and come back to `/browser-link` to stop.
+  **Let the hunt use it** lends the whole browser: the hunt's agents then open tabs of
+  their own there, on hosts in scope, with the sign-ins of that Chrome profile. Press it
+  only when the person asked for it, and only in a profile made for testing. The page
+  names a CAPTCHA that waits in such a tab: tell the person, who solves it there.
+  **Take it back** ends it, and `browsers` shows `lent`.
+- **Watching one hunt:** `hunt_approvals action=watch id=<hunt>` waits up to 50
+  seconds (`wait`, at most 120) and answers as soon as the hunt needs something
+  new: a question, a blocker, a host or a command. `settle_with` is the call that
+  settles it. Give `seen` back in the next call, and call it again until
+  `over=true`. When the hunt is stuck at a CAPTCHA, a sign-in or a page that turns
+  its browser away, open that page in the person's own browser if you have a tool
+  for it. The person solves the CAPTCHA; you do the step there and answer with
+  what you saw. Stay on hosts that the program lists or the person allowed.
+- `hunt_approvals`: what waits for a person. `list`, `decide` (or `approve` and
+  `deny`), `blockers`,
   `answer`, `history`. `blockers` is all that one hunt waits for: a host
   (`kind=host`) is settled with `decide` and its id, everything else with
   `answer` or `not_needed`. One of these with a `host` asks for that closed
@@ -275,7 +300,8 @@ Control the whole ASM instance:
   runs, the watchers and the limits the server's file or the default counts again. Read-only here: the hosts every hunt may reach, AutoAR's public address, all mail
   for hunts, and the approvals of CVE scans and reviews. The auth/signing secrets and the MCP token
   are neither read nor written. `channels` lists what the Discord bot sees, `test_discord`
-  sends a test message to one category's channel.
+  sends a test message to one category's channel. `discord` names the categories: one with a `parent`, such as
+  `scope_updated` with `new_scopes`, uses the parent's channel, webhook and mute until `set_discord` gives it its own.
 - Re-scan and digest: `rescan_digest_status` shows them; change them with `settings
   action=set key=rescan_digest_config` and only the fields to change, such as
   `value={"rescan_enabled":true}`.

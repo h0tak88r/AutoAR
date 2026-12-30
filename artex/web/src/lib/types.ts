@@ -2350,6 +2350,7 @@ export interface BrowserLink {
   linked_at: string;
   last_seen: string;
   connected: boolean;
+  lent: boolean; // its person lets the hunt work in it
   sites: { host: string; cookies: number; authorization: boolean; updated_at: string }[];
 }
 

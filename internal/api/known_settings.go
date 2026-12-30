@@ -56,6 +56,7 @@ var knownSettings = slices.Concat([]setting{
 	// order tried when the active provider fails.
 	{name: "OPENCODE_GO_API_KEY", check: aiKeyList}, {name: "OPENCODE_GO_MODEL", check: aiModel},
 	{name: "COMMANDCODE_API_KEY", check: aiKeyList}, {name: "COMMANDCODE_MODEL", check: aiModel}, {name: brain.MOATEnv, check: onOff("on", "")},
+	{name: "OPENSCALE_API_KEY", check: aiKeyList}, {name: "OPENSCALE_MODEL", check: aiModel},
 	{name: "AI_GATEWAY_API_KEY", check: aiKeyList}, {name: "VERCEL_MODEL", check: aiModel}, // Vercel's own name for its key
 	{name: "MILLIONSEEK_API_KEY", check: aiKeyList}, {name: "MILLIONSEEK_MODEL", check: aiModel},
 	{name: brain.FallbackEnv, check: brain.NormalizeFallback},

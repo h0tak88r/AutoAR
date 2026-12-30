@@ -159,10 +159,13 @@ func pocScanLaunchSweep(cve string, cvss float64, t pdcpTemplate, approved bool)
 		tplStatus = "pr"
 	}
 	_ = db.MarkCVEScanState(cve, tplStatus, scanID)
-	if approved {
+	if approved { // by a person, who waits for it
 		stage = "approved template"
+		if err := db.SetScanRunFirst(scanID); err != nil {
+			logger.GetLogger().Infof("[POC-SCAN] %s: scan %s waits in line like the others: %v", cve, scanID, err)
+		}
 	}
-	utils.SendDiscordText("cves", fmt.Sprintf(
+	utils.SendDiscordText("cves_runs", fmt.Sprintf(
 		"[BRIDGE] **PoC→Scan bridge** — radar-confirmed **%s** (CVSS %.1f): running on all live targets with %s `%s` (scan `%s`)…",
 		cve, cvss, stage, t.ID, scanID))
 	revs := map[string]string{t.ID: nucleiTemplateRevKey(t.ID, t.Raw)}
@@ -174,7 +177,6 @@ func pocScanLaunchSweep(cve string, cvss float64, t pdcpTemplate, approved bool)
 		RunScanInProcessWithCommand(scanID, "nuclei", "poc-scan-bridge", command, func() error {
 			fnRan.Store(true)
 			return runGlobalNucleiScanOpts(scanID, dir, globalScanOpts{
-				Priority: approved,
 				OnFinish: func(totalHosts int) {
 					utils.GuardedRun("poc-scan-bridge:quantify", func() { suspectFPQuantify(scanID, totalHosts, revs) })
 				},

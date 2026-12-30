@@ -35,6 +35,9 @@ type Job struct {
 	DB     *DBLogin           `json:",omitempty"`
 	Roots  []string           `json:",omitempty"` // of a root pipeline
 
+	// Share is how many scans of this size the node has to have memory for.
+	Share int `json:",omitempty"`
+
 	// KindNuclei: one template over the hosts in the file TargetsName.
 	Threads int `json:",omitempty"`
 
@@ -168,6 +171,9 @@ func (p pieceWriter) Write(b []byte) (int, error) {
 
 // ErrNoEnd: the worker went away without saying how the scan ended.
 var ErrNoEnd = errors.New("the connection to the node ended before the scan was over")
+
+// ErrKilled: something killed the worker. That is nearly always the node, out of memory.
+var ErrKilled = errors.New("it was killed, most likely because the node ran out of memory")
 
 // ReadFrames hands every frame to fn until the FrameEnd, which it returns. Whatever else
 // is printed is skipped.
