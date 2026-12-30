@@ -406,7 +406,7 @@ function tabOf(pages, at) {
 test('the driver works in its tab with real input, on hosts in scope only', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { createDriver } = await load('driver.js');
-  const scope = { covers: (host) => (host.endsWith('shop.example') ? host : ''), isOwn: (url) => url.startsWith(SERVER) };
+  const scope = { covers: (host) => (host.endsWith('shop.example') ? host : ''), isOwn: (url) => new URL(url).origin === SERVER };
   const h = tabOf({ 'https://shop.example/captcha': { checks: ['reCAPTCHA'] }, 'https://shop.example/out': { goesTo: 'https://other.example/' } }, 'about:blank');
   const d = createDriver({ debugger: { attach: async () => {}, sendCommand: h.command } }, 5, scope);
   h.on = d.onEvent;
