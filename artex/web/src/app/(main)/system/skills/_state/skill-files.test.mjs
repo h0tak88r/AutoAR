@@ -26,7 +26,7 @@ test("skill file requests carry the whole file name", async (t) => {
         await send(file);
         assert.equal(sent.method, method);
         assert.equal(sent.url.search + sent.url.hash, "");
-        const prefix = "/api/skills/demo/files/";
+        const prefix = "/hunt/api/skills/demo/files/";
         assert.ok(sent.url.pathname.startsWith(prefix));
         const segments = sent.url.pathname.slice(prefix.length).split("/");
         assert.deepEqual(segments.map(decodeURIComponent), file.split("/"));

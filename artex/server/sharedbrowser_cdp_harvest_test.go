@@ -368,7 +368,7 @@ func TestCDPHarvestIgnoresRunsWithoutATask(t *testing.T) {
 // this run.
 func TestCDPHarvestEndsWithTheControlOfTheRun(t *testing.T) {
 	for name, take := range map[string]func(b *sharedBrowser){
-		"operator": func(b *sharedBrowser) { b.SetOperator(true) },
+		"operator": func(b *sharedBrowser) { _ = b.SetOperator("mona", true) },
 		"another run": func(b *sharedBrowser) {
 			b.AgentDone("t7/i3")
 			if refused := b.AgentGate(context.Background(), "t8/i1", "x", "browser_snapshot"); refused != "" {

@@ -102,7 +102,7 @@ func TestReadersNeverSeeTestAccountPasswords(t *testing.T) {
 	t.Cleanup(func() { _ = tr.Close() })
 	m.traffic = tr
 	s := &Server{m: m, engine: NewEngine(m), autoar: testAutoARMode(""), ctx: t.Context(),
-		side: &sideQuestionState{pending: map[string]sidequestion.Snapshot{}, latest: map[string]sidequestion.Snapshot{}, seen: map[string][2]int64{}, runs: map[string]sideRun{}, done: make(chan struct{})}}
+		side: newSideQuestionState()}
 	task, id := resumeTestTask(t, m)
 	secret := fmt.Sprintf("Hunter2-&%d", time.Now().UnixNano())
 	encoded := strings.ReplaceAll(secret, "&", "%26")
