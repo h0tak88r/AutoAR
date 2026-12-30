@@ -1,9 +1,9 @@
 :root {
   color-scheme: light dark;
-  --page: #f8fafc; --card: #fff; --line: #e2e8f0; --text: #0f172a; --soft: #5b6a7f;
+  --page: #f8fafc; --card: #fff; --line: #e2e8f0; --text: #0f172a; --soft: #5b6a7f; --bad: #b91c1c;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --page: #0b0b0c; --card: #18181b; --line: #2c2c31; --text: #fafafa; --soft: #a1a1aa; }
+  :root { --page: #0b0b0c; --card: #18181b; --line: #2c2c31; --text: #fafafa; --soft: #a1a1aa; --bad: #fca5a5; }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -17,3 +17,15 @@ li + li { margin-top: 6px; }
 .code strong { font: 600 22px ui-monospace, Menlo, Consolas, monospace; letter-spacing: 1px; }
 .hint { color: var(--soft); font-size: 13px; }
 main > :last-child, #ready > :last-child { margin-bottom: 0; }
+.bad { color: var(--bad); }
+section { margin: 18px 0; padding-top: 14px; border-top: 1px solid var(--line); }
+h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+ul { margin: 0; padding: 0; list-style: none; }
+ul li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; }
+ul li + li { margin: 0; border-top: 1px solid var(--line); }
+ul li > div { min-width: 0; overflow-wrap: anywhere; }
+ul p { margin: 0; }
+button { flex: none; margin: 0 0 10px; padding: 7px 13px; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 7px; cursor: pointer; }
+li button { margin: 0; }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { color: var(--card); background: var(--text); border-color: transparent; font-weight: 600; }

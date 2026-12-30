@@ -67,8 +67,12 @@ func registerBrowserLinkRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	l.PUT("/session", browserLinkSession)
 	l.DELETE("/session", browserLinkForget)
 	l.POST("/traffic", browserLinkTraffic)
+	l.POST("/drive", browserLinkDrive)
+	l.POST("/drive/done", browserLinkDriveDone)
+	l.DELETE("/drive", browserLinkDriveOver)
 
 	r.POST(huntengine.BrowserSessionsPath, huntEngineTokenOnly, huntBrowserSessions)
+	r.POST(huntengine.BrowserDrivePath, huntEngineTokenOnly, huntBrowserDrive)
 	r.POST(huntengine.SignInsPath+"/:do", huntEngineTokenOnly, huntSignIns)
 }
 
@@ -242,7 +246,8 @@ func freeBrowserName(links []db.BrowserLink) string {
 }
 
 // browserLinkPage is the page behind the link with a code. Its script hands the code to the
-// extension's popup, so that a person only has to press Connect. The code stands after the #,
+// extension's popup, so that a person only has to press Connect, and an agent that the person
+// lets in does it on the page itself. The code stands after the #,
 // which no browser sends: the page is the same for everybody, and nobody has to sign in for it.
 func browserLinkPage(c *gin.Context) {
 	name := cmp.Or(c.Param("file"), "index.html")
@@ -312,7 +317,7 @@ func apiBrowserLinks(c *gin.Context) {
 			}
 			out = append(out, gin.H{"id": l.ID, "name": l.Name, "browser": l.Browser, "sites": sites,
 				"linked_at": l.LinkedAt.UTC().Format(time.RFC3339), "last_seen": l.LastSeen.UTC().Format(time.RFC3339),
-				"connected": time.Since(l.LastSeen) < browserLinkConnected})
+				"connected": time.Since(l.LastSeen) < browserLinkConnected, "lent": browserIsLent(l.ID)})
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"links": out})
@@ -351,7 +356,7 @@ func apiBrowserLinkRemove(c *gin.Context) {
 		browserLinkDBError(c, err)
 		return
 	}
-	browserLinkPaces.Delete(l.ID)
+	forgetBrowserLink(l.ID)
 	auditBrowserLink(firstNonEmptyStr(currentUsername(c), "admin"), l.Hunt.Task, "removed", l.Name)
 	c.Status(http.StatusNoContent)
 }
@@ -490,7 +495,7 @@ func browserLinkOf(c *gin.Context) db.BrowserLink {
 
 // endBrowserLink wipes a link whose hunt is over or gone.
 func endBrowserLink(l db.BrowserLink, why string) {
-	browserLinkPaces.Delete(l.ID)
+	forgetBrowserLink(l.ID)
 	if err := db.EndBrowserLink(l); err != nil {
 		log.Printf("[browser-link] end: %v", err)
 		return
@@ -549,9 +554,15 @@ func browserLinkDisconnect(c *gin.Context) {
 		browserLinkDBError(c, err)
 		return
 	}
-	browserLinkPaces.Delete(l.ID)
+	forgetBrowserLink(l.ID)
 	auditBrowserLink(l.LinkedBy, l.Hunt.Task, "disconnected", l.Name)
 	c.Status(http.StatusNoContent)
+}
+
+// forgetBrowserLink drops what is in memory of a link that has ended.
+func forgetBrowserLink(id string) {
+	browserLinkPaces.Delete(id)
+	dropBrowserDrive(id)
 }
 
 // browserLinkPaces are the request rates of the links: 25 sites can be sent at once, and

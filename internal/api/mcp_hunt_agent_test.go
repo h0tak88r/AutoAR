@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -251,7 +252,7 @@ func TestHuntHelpOverMCP(t *testing.T) {
 	newFakeEngine(t)
 	call := huntMCPCaller(t, r)
 	for tool, says := range map[string][]string{
-		"hunt_runs": {"create hunt: starts a hunt on a program. Gives its id", "message id text [seg] [wait]: ", "ask id text [wait]: ", "browser_code [id] [platform] [handle] [name]: ", "Never press it for them",
+		"hunt_runs": {"create hunt: starts a hunt on a program. Gives its id", "message id text [seg] [wait]: ", "ask id text [wait]: ", "browser_code [id] [platform] [handle] [name]: ", "My agent may use this", "the switch is off",
 			"wait=60 brings the answer", "the instructions and the limits are among the rules"},
 		"hunt_approvals": {"decide item decision [allow_egress]: ", "answer id item text: ", "saved=true"},
 		"hunt_setup":     {"chat_send id message [wait]: "},
@@ -487,5 +488,109 @@ func TestBrowserLinkPage(t *testing.T) {
 	popup, err := os.ReadFile("../browserlink/extension/tab.js")
 	if err != nil || !strings.Contains(string(popup), "'"+browserLinkPagePath+"'") || !strings.Contains(get("/browser-link").Body.String(), "<title>AutoAR Browser Link</title>") {
 		t.Errorf("the popup does not know the page: %v", err)
+	}
+}
+
+// An agent that stays with one hunt hears of each need once, with the call that settles it, and
+// that the hunt is over.
+func TestHuntWatchOverMCP(t *testing.T) {
+	r, admin := mcpTestSetup(t)
+	_, member := mcpMemberIssue(t, "team")
+	script := newHuntScript(t, newFakeEngine(t))
+	call := huntMCPCaller(t, r)
+	was := huntWatchPoll
+	huntWatchPoll = 5 * time.Millisecond
+	t.Cleanup(func() { huntWatchPoll = was })
+
+	const (
+		hunt     = "GET /api/tasks/3"
+		blockers = "GET /api/tasks/3/blockers"
+		pending  = "GET /api/intercept/pending"
+		runs     = `{"id":"3","status":"running"}`
+		none     = `{"items":[]}`
+		quiet    = `{"pending":[]}`
+		captcha  = `{"id":"41","kind":"question","text":"Solve the CAPTCHA on shop.example.com/signup","since":"2026-01-02T03:04:05Z","until":"2026-01-02T03:34:05Z","same":["44"]}`
+		host     = `{"id":"8","kind":"host","text":"the sign-up form sends its data there","since":"2026-01-02T03:04:05Z","host":"id.example.net"}`
+		hosts    = `{"id":"8","task_id":"3","tool_name":"network_access","created_at":"2026-01-02T03:04:05Z","tool_input":{"host":"id.example.net"}}`
+		command  = `{"id":9,"task_id":"3","agent_name":"work#1","tool_name":"Bash","reason":"it loads a pickle","created_at":"2026-01-02T03:04:05Z","tool_input":{"command":"python3 load.py"}}`
+		other    = `{"id":10,"task_id":"4","tool_name":"Bash","reason":"of another hunt","created_at":"2026-01-02T03:04:05Z"}`
+	)
+	fresh := `{"id":11,"task_id":"3","tool_name":"Bash","reason":"Turbo settles this one","created_at":"` + time.Now().Add(time.Minute).UTC().Format(time.RFC3339) + `"}`
+	type answer struct {
+		Status, Seen, Next string
+		New                []huntNeed
+		Open               int
+		Over               bool
+	}
+	for name, c := range map[string]struct {
+		seen, wait any
+		answers    map[string][]string
+		want       []string // kind and id
+		seenAfter  string
+		over       bool
+		says       []string
+	}{
+		"what is open now": {nil, nil, map[string][]string{hunt: {runs}, blockers: {`{"items":[` + captcha + `,` + host + `]}`}, pending: {`{"pending":[` + hosts + `,` + command + `,` + other + `,` + fresh + `]}`}},
+			[]string{"question 41", "host 8", "command 9"}, "running b41.t87v6t b44 a8 a9", false,
+			[]string{"action=answer id=3 item=41", "action=approve item=8", "action=deny item=9", "python3 load.py", "work#1", "2026-01-02T03:34:05Z"}},
+		"it comes while the call waits": {"running a8", 30, map[string][]string{hunt: {runs}, blockers: {`{"items":[` + host + `]}`, `{"items":[` + host + `]}`, `{"items":[` + captcha + `,` + host + `]}`}, pending: {quiet}},
+			[]string{"question 41"}, "running b41.t87v6t b44 a8", false, []string{"Settle what is new"}},
+		"nothing new": {"running b41.t87v6t b44 a8", 0, map[string][]string{hunt: {runs}, blockers: {`{"items":[` + captcha + `,` + host + `]}`}, pending: {quiet}},
+			nil, "running b41.t87v6t b44 a8", false, []string{"Nothing new", `seen=\"running b41`}},
+		"another check with the same need": {"running b41.t87v6t", 0, map[string][]string{hunt: {runs}, blockers: {`{"items":[{"id":"50","kind":"question","text":"Solve it","since":"2026-01-02T04:04:05Z","same":["41"]}]}`}, pending: {quiet}},
+			nil, "running b50.t87xyt b41", false, nil},
+		"the check asks again": {"running b41.t87v6t", 0, map[string][]string{hunt: {runs}, blockers: {`{"items":[{"id":"41","kind":"question","text":"The code, please","since":"2026-01-02T04:04:05Z"}]}`}, pending: {quiet}},
+			[]string{"question 41"}, "running b41.t87xyt", false, nil},
+		"it is paused": {"running", 30, map[string][]string{hunt: {runs, `{"id":"3","status":"running","paused":true}`}, blockers: {none}, pending: {quiet}}, nil, "paused", false, nil},
+		"it has ended": {"running", 30, map[string][]string{hunt: {runs, `{"id":"3","status":"done"}`}, blockers: {none}, pending: {quiet}}, nil, "done", true, []string{"stop watching"}},
+		"the engine is away for a moment": {"running", 30, map[string][]string{hunt: {runs, `502 {"error":"away"}`, runs}, blockers: {none, `{"items":[` + captcha + `]}`}, pending: {quiet}},
+			[]string{"question 41"}, "running b41.t87v6t b44", false, nil},
+		"hosts and an account": {nil, 0, map[string][]string{hunt: {runs}, blockers: {`{"items":[{"id":"52","kind":"fact","text":"no order list","needs":"open pay.example.org","since":"2026-01-02T03:04:05Z","host":"pay.example.org"},
+			{"id":"53","kind":"fact","text":"no account","since":"2026-01-02T03:04:05Z","account":true}]}`}, pending: {quiet}},
+			[]string{"fact 52", "fact 53"}, "running b52.t87v6t b53.t87v6t", false, []string{"action=open_host id=3 item=52", `"on_the_scope_list": false`, "action=saved_accounts id=3", "action=not_needed"}},
+	} {
+		for _, tok := range []string{admin, member} {
+			answers := map[string][]string{}
+			for k, v := range c.answers {
+				answers[k] = v
+			}
+			script.begin(answers)
+			args := map[string]any{"action": "watch", "id": "3"}
+			if c.seen != nil {
+				args["seen"] = c.seen
+			}
+			if c.wait != nil {
+				args["wait"] = c.wait
+			}
+			text, isErr := call(tok, "hunt_approvals", args)
+			var got answer
+			if err := json.Unmarshal([]byte(text), &got); isErr || err != nil {
+				t.Errorf("%s: %s", name, text)
+				continue
+			}
+			var needs []string
+			for _, n := range got.New {
+				needs = append(needs, n.Kind+" "+n.ID)
+			}
+			if !slices.Equal(needs, c.want) || got.Seen != c.seenAfter || got.Over != c.over {
+				t.Errorf("%s: new %q, seen %q, over %t, want %q, %q, %t", name, needs, got.Seen, got.Over, c.want, c.seenAfter, c.over)
+			}
+			for _, want := range c.says {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s lacks %q: %s", name, want, text)
+				}
+			}
+			if len(script.sent) != 0 {
+				t.Errorf("%s: a look changes something: %q", name, script.sent)
+			}
+		}
+	}
+
+	script.begin(map[string][]string{hunt: {`404 {"error":"task not found"}`}})
+	for want, args := range map[string]map[string]any{"task not found": {"id": "3"}, "from 0 to 120": {"id": "3", "wait": 121}, "watch needs id": {}} {
+		args["action"] = "watch"
+		if text, isErr := call(member, "hunt_approvals", args); !isErr || !strings.Contains(text, want) {
+			t.Errorf("%v: %s, want %q", args, text, want)
+		}
 	}
 }

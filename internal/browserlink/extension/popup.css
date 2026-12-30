@@ -37,8 +37,10 @@ button:not(:disabled):hover { border-color: var(--off); }
 .chip { margin-left: 4px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 9px; font-size: 11px; color: var(--soft); }
 section { margin-bottom: 10px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 section h2 { margin-bottom: 4px; }
+#for-agents { margin: 12px 0 0; }
 .row, li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; }
 .row + .row, li + li { border-top: 1px solid var(--line); }
+.row:first-child { padding-top: 0; }
 .row:last-child, li:last-child { padding-bottom: 0; }
 .row > div, li > div { min-width: 0; }
 li { list-style: none; }

@@ -18,7 +18,7 @@ below the description of `ask_operator` in a task in Turbo mode (`server/autoar_
 that is not offered (`server/autoar_offer.go`), a skill of yours that fits a check (`agent/autoar_start_skill.go`), four sentences about the reservation of a host in what its tools answer
 (`intercept/autoar_lease_queue.go`, `intercept/autoar_soft_call.go`), the notes at the end of "What the agents know" below and one message to a check that was put back for it (`server/autoar_lease.go`), the first
 check that AutoAR gives a task, the data of its task, the tool `signup_mail` in a task that may sign up, the tool
-`browser_session` and `captcha_solve` of its workers, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started on a program and not
+`browser_session`, `operator_browser` and `captcha_solve` of its workers, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started on a program and not
 as a blind hunt.
 
 Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard has its own switch, `ARTEX_SCOPE_GUARD`.
@@ -207,6 +207,10 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   a host in scope, or that none is linked, so that a check which runs already can use a browser linked later. It is in no table and bound to no agent. What it shows is hidden from a reader like the password of a test account,
   and so are the cookies and the `Authorization` header of a recorded tab.
   The page of a hunt links a browser under Credentials (`web/src/app/(main)/function/tasks/detail/_components/linked-browsers.tsx`).
+- **Lent browser** (`server/autoar_operator_browser.go`): the operator can let the workers of a hunt work in their own Chrome, with a switch in
+  the same extension. The tool `operator_browser` hands one step at a time to AutoAR, which gives it to the extension and gives back the page, on
+  hosts in scope only. The target gate reads the address that `goto` opens as it does for `WebFetch` (`intercept/target_extract.go`). A CAPTCHA is left to
+  the person. These requests do not come through the recording proxy, so the delete guard, the pace and the identity header do not see them.
 - **CAPTCHA solver** (`server/autoar_captcha.go`): the workers of every hunt have one more tool, `captcha_solve`, for a CAPTCHA
   that is really shown or a form that really refuses the answer on a page in scope. It asks AutoAR to solve it (`POST /internal/hunt/captcha-solve`,
   `internal/api/hunt_captcha.go`), where the service and its key stay in the settings (2captcha, anti-captcha or capsolver): the token comes back

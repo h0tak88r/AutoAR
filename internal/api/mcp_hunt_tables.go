@@ -81,7 +81,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		{"rule_add", "POST /api/tasks/{id}/constraints", "kind! text!", "kind=allow | deny"},
 		{"rule_edit", "PATCH /api/tasks/{id}/constraints/{item}", "kind text", ""},
 		{"rule_delete", "DELETE /api/tasks/{id}/constraints/{item}", "", ""},
-		{"scope_add", "POST /api/tasks/{id}/scope", "kind! value! reason", "kind=domain | ip | cidr"},
+		{"scope_add", "POST /api/tasks/{id}/scope", "kind! value! reason", "kind=root_domain (with all its subdomains) | subdomain | exact_host | ip | cidr"},
 		{"scope_delete", "DELETE /api/tasks/{id}/scope/{item}", "", ""},
 		{"path_add", "POST /api/tasks/{id}/path-scope", "value>path! mode>access! reason", "mode=read | write"},
 		{"path_delete", "DELETE /api/tasks/{id}/path-scope/{item}", "", ""},
@@ -97,9 +97,10 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		{"credential_delete", "DELETE /api/tasks/{id}/credentials/{item}", "", ""},
 		{"saved_accounts", "GET /api/hunt/engine/tasks/{id}/test-accounts", "", "AutoAR's accounts for its program that it does not have yet, also those the program hands out"},
 		{"saved_account_add", "POST /api/hunt/engine/tasks/{id}/test-accounts", "item>id:int!", ""},
-		{"browsers", "GET /api/hunt/engine/browser-links", "id>task platform handle", "those linked to a hunt (id), or waiting for your next hunt on a program (platform and handle)"},
+		{"browsers", "GET /api/hunt/engine/browser-links", "id>task platform handle", "those linked to a hunt (id), or waiting for your next hunt on a program (platform and handle). lent=true: the hunt's agents may work in it now"},
 		{"browser_code", "POST /api/hunt/engine/browser-links", "id>task:int platform handle name", `for linking the person's own browser: to a hunt that is there with id, or before the start with platform and handle; then the hunt that you create on that program within a day has it from its first second. ` +
-			`Give the person the link from the answer, which works once and for 10 minutes: they open it in that browser, press the icon of the extension AutoAR Browser Link, and then Connect. Never press it for them. name is the account, as attacker or victim`},
+			`The answer has a link that works once and for 10 minutes. When you work in that browser yourself, open the link there: with the switch "My agent may use this" on in the extension AutoAR Browser Link (1.2.0 or newer), the page has the buttons Connect, Record this tab, Stop recording, Keep signed in, Let the hunt use it, Take it back and Disconnect for you, and the address without the code brings you back to them. ` +
+			`No Connect button on the page: the switch is off, so the person switches it on once, or presses the extension's icon and then Connect. name is the account, as attacker or victim. Let the hunt use it lends the browser: the hunt's agents open tabs there with the sign-ins of its profile, so use a profile made for testing. A CAPTCHA in such a tab is for the person to solve; the page says on which host one waits`},
 		{"browser_remove", "DELETE /api/hunt/engine/browser-links/{item}", "", ""},
 
 		{"", "", "", "Checks, coverage and findings"},
@@ -259,6 +260,8 @@ var huntApprovalsTool = &huntTool{name: "hunt_approvals", numbers: true,
 		{"history_of", "GET /api/intercept/task/{id}", "status source>decision_source by>decided_by page:int limit>size", "the same for one hunt"},
 		{"decided", "GET /api/intercept/history/{item} + GET /api/intercept/history/{item}/execution", "", "one decision, and what the command did then"},
 		{"blockers", "GET /api/tasks/{id}/blockers", "", "what one hunt waits for. kind=host is settled with decide and its id, the others with answer or not_needed. account=true: give it one of hunt_runs action=saved_accounts with saved_account_add, then answer. host or hosts in another kind: it asks to open those, see open_host. signups=true: its sign-ups are used up, see hunt_runs action=signups_more, then answer"},
+		{"watch", "GET /api/tasks/{id} + GET /api/tasks/{id}/blockers + GET /api/intercept/pending", "seen wait:wait", `stays with one hunt: waits until it needs something new (a blocker, a host, a command) or its status changes. Each entry of new says in settle_with which call settles it. Give seen back in the next call and call it again until over=true. ` +
+			`What the hunt cannot do in its own browser (a CAPTCHA, a sign-in, a page that turns it away) you can do in the browser of the person you work for, when you have a tool for that and the program allows the host: they solve the CAPTCHA, you do the step and answer with what you saw. hunt_runs action=browser_code gives the hunt the session of that browser`},
 		{"answer", "POST /api/tasks/{id}/blockers/{item}", "text>answer!", "gives the hunt what it asked for, also in Turbo mode, and closes the blockers in same too. saved=true: the hunt stands still and reads it when it goes on"},
 		{"open_host", "POST /api/tasks/{id}/blockers/{item}", "host>open hosts>open_hosts text>answer", "opens what a blocker asks for, for this hunt alone, and tells the hunt. host is one name that the blocker shows, once more, and its other hosts go on waiting; hosts are all that the person opens of them, and the blocker is answered: the others stay closed. When one of them may not open, none does. left names the hosts that still wait, closed those that did not open, with the reason"},
 		{"not_needed", "POST /api/tasks/{id}/blockers/{item}", "not_needed=true text>answer", "it goes on without"},
@@ -272,6 +275,8 @@ var huntApprovalsTool = &huntTool{name: "hunt_approvals", numbers: true,
 		"decision":     strProp("allowed | denied"),
 		"allow_egress": boolProp("true also puts the host of the request in the hunt's scope"),
 		"text":         strProp("the answer to a blocker, in the person's words"),
+		"seen":         strProp("watch: seen of its last answer, as it is; without it everything open counts as new"),
+		"wait":         intProp(fmt.Sprintf("watch: seconds to wait for something new, 0 to %d (default %d)", huntWaitMax, huntWatchWait)),
 		"host":         strProp("open_host: a host of the blocker, exactly as it shows it"),
 		"hosts":        strArrProp("open_host: several of them, up to 20"),
 		"status":       strProp("filter: allowed | denied | timeout"),
@@ -676,9 +681,10 @@ var huntNotOverMCP = func() map[string]string {
 
 	add("only the hunt engine calls it, with its own token",
 		"POST /internal/hunt/llm/v1/chat/completions", "GET /internal/hunt/llm/v1/models", "POST /internal/hunt/callbacks", "GET /internal/hunt/callbacks", "GET /internal/hunt/callbacks/{id}",
-		"POST /internal/hunt/signups/address", "POST /internal/hunt/signups/given", "POST /internal/hunt/signups/mails", "POST /internal/hunt/signups/search", "POST /internal/hunt/browser-sessions", "POST /internal/hunt/sign-ins/:do", "POST /internal/hunt/records", "POST /internal/hunt/captcha-solve")
+		"POST /internal/hunt/signups/address", "POST /internal/hunt/signups/given", "POST /internal/hunt/signups/mails", "POST /internal/hunt/signups/search", "POST /internal/hunt/browser-sessions", "POST /internal/hunt/browser-drive", "POST /internal/hunt/sign-ins/:do", "POST /internal/hunt/records", "POST /internal/hunt/captcha-solve")
 	add("only a linked browser calls it, with its own token",
-		"POST /api/browser-link/claim", "GET /api/browser-link", "DELETE /api/browser-link", "PUT /api/browser-link/session", "DELETE /api/browser-link/session", "POST /api/browser-link/traffic")
+		"POST /api/browser-link/claim", "GET /api/browser-link", "DELETE /api/browser-link", "PUT /api/browser-link/session", "DELETE /api/browser-link/session", "POST /api/browser-link/traffic",
+		"POST /api/browser-link/drive", "POST /api/browser-link/drive/done", "DELETE /api/browser-link/drive")
 	add("a person signs in to a mailbox or takes it away, and decides whether hunts may read all mail",
 		"POST /api/settings/gmail/connect", "POST /api/settings/gmail/finish", "POST /api/settings/gmail/all-mail", "DELETE /api/settings/gmail")
 	add("tools of the admin do it: admin action=signup_mail, and settings action=set with HUNT_SIGNUP_ALIASES", "GET /api/settings/gmail", "POST /api/settings/gmail/aliases")

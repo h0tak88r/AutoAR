@@ -110,7 +110,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 	}
 	var out targetList
 	switch toolName {
-	case "WebFetch":
+	case "WebFetch", "operator_browser": // the second one is AutoAR's: only goto names a target
 		u := declaredFields(input).URL
 		if t, ok := NormalizeTarget(u); ok {
 			out.add(t)

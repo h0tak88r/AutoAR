@@ -125,6 +125,7 @@ func (s *Server) autoarBrowserHint(w http.ResponseWriter, r *http.Request) {
 		Created int64  `json:"created"`
 		Site    string `json:"site"`
 		Account string `json:"account"`
+		Lent    bool   `json:"lent"` // the browser itself, not a sign-in
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, "bad json")
@@ -139,6 +140,9 @@ func (s *Server) autoarBrowserHint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hint := fmt.Sprintf("The operator's browser is signed in to %s as %q. In a work on that site, the tool browser_session gives the current cookies and Authorization header of this account, to test as that signed-in user. What the operator records in this browser is in the traffic of this task: traffic_search finds it.", req.Site, req.Account)
+	if req.Lent {
+		hint = fmt.Sprintf("The operator lends their own Chrome to this task, as %q. Workers open pages in scope there with the tool operator_browser, each in a tab of its own. It is for what their own browser cannot do: a site that turns automated browsers away, or a sign-in that is only there. A CAPTCHA there is for the operator to solve: ask with ask_operator.", req.Account)
+	}
 	if status, err := s.hintTask(t, hint); err != nil {
 		writeErr(w, status, err.Error())
 		return
@@ -163,9 +167,9 @@ func (s *Server) hintTask(t *Task, hint string) (status int, err error) {
 	return 200, nil
 }
 
-// sessionTools is the tool browser_session for the workers of a hunt. A run keeps the tools it
-// started with and a browser can be linked at any time, so they have it before there is one.
-// Like signup_mail it is in no list of tools.
+// sessionTools are the tools browser_session and operator_browser for the workers of a hunt. A
+// run keeps the tools it started with and a browser can be linked at any time, so they have them
+// before there is one. Like signup_mail they are in no list of tools.
 func (s *Server) sessionTools(ctx context.Context) []actool.CoreTool {
 	run := agent.RunInfoFrom(ctx)
 	if s.autoar == nil || s.autoar.origin == nil || run.TaskID <= 0 || run.IntentID <= 0 {
@@ -217,7 +221,7 @@ func (s *Server) sessionTools(ctx context.Context) []actool.CoreTool {
 			}
 			s.linked.keep(run.TaskID, out)
 			return actool.Text(string(out)), nil // as AutoAR wrote it, see signupTools
-		})}
+		}), s.operatorBrowserTool(run, t.CreatedAt)}
 }
 
 // noBrowserLinked reports an answer for a hunt without a sign-in of any site.

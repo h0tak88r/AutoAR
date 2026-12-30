@@ -46,6 +46,16 @@
       </div>
     </section>
 
+    <section>
+      <div class="row">
+        <div>
+          <label for="lend">Let the hunt use this browser</label>
+          <p id="lend-hint" class="hint"></p>
+        </div>
+        <input id="lend" type="checkbox" role="switch" aria-describedby="lend-hint">
+      </div>
+    </section>
+
     <section id="kept" hidden>
       <h2>Kept signed in</h2>
       <ul id="sites"></ul>
@@ -53,6 +63,15 @@
 
     <footer><button id="disconnect" class="quiet">Disconnect</button></footer>
   </main>
+  <section id="for-agents">
+    <div class="row">
+      <div>
+        <label for="agents">My agent may use this</label>
+        <p id="agents-hint" class="hint"></p>
+      </div>
+      <input id="agents" type="checkbox" role="switch" aria-describedby="agents-hint">
+    </div>
+  </section>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

@@ -4,6 +4,7 @@
 // AutoAR. The sites' own Authorization headers are in chrome.storage.session, which Chrome
 // never writes to the disk.
 
+import { EVERYWHERE } from './agents.js';
 import { hidden, hostOf, originOf, patternFor, sentTo, wire } from './scope.js';
 
 const QUIET = 2_000; // a sign-in changes several cookies, one after the other
@@ -71,7 +72,7 @@ export function createLink(chrome, fetch, { onEnd, onChange }) {
         credentials: 'omit', // never the dashboard's own sign-in
         redirect: 'error',
         cache: 'no-store',
-        signal: AbortSignal.timeout(path === '/traffic' ? 90_000 : 20_000), // AutoAR waits a minute for recordings
+        signal: AbortSignal.timeout({ '/traffic': 90_000, '/drive': 40_000, '/drive/done': 40_000 }[path] ?? 20_000), // AutoAR waits a minute for recordings
       });
     } catch {
       throw failure('AutoAR cannot be reached.', true);
@@ -125,7 +126,8 @@ export function createLink(chrome, fetch, { onEnd, onChange }) {
     session = nothing();
     onEnd();
     await Promise.all([save(), chrome.alarms.clearAll()]);
-    const { origins = [] } = await chrome.permissions.getAll();
+    const all = (await chrome.permissions.getAll()).origins ?? [];
+    const origins = all.filter((o) => o !== EVERYWHERE); // that one ends with its own switch
     if (origins.length) await chrome.permissions.remove({ origins });
   }
 
@@ -222,7 +224,7 @@ export function createLink(chrome, fetch, { onEnd, onChange }) {
 
   async function onAlarm({ name }) {
     await ready;
-    if (!local.link) return;
+    if (!local.link || !['refresh', 'retry'].includes(name)) return;
     if (name === 'refresh') await refresh().catch(() => {});
     else session.wait = Math.min(session.wait * 2, REREAD);
     const all = Object.entries(local.sites);
