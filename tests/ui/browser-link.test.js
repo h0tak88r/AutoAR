@@ -306,7 +306,8 @@ test('the page of a link without a code that works offers nothing', () => {
   const long = linkPage(`#browser-link=K7QD-M2XR&until=1893499800&name=${'n'.repeat(90)}`);
   assert.equal(long.document.title.length, 'AutoAR Browser Link K7QD-M2XR '.length + 40);
   const code = ['page.js', 'index.html'].map((f) => fs.readFileSync(path.join(dir, '../page', f), 'utf8')).join('\n');
-  assert.doesNotMatch(code, /innerHTML|\beval\(|fetch\(|localStorage|https?:\/\/| — |<script>|style="/);
+  assert.doesNotMatch(code, /innerHTML|\beval\(|fetch\(|localStorage|https?:\/\/| — |style="/);
+  assert.ok(!code.includes('<script>'), 'scripts come from files only');
 });
 
 // The popup itself, with a pretended document: it fills the form from the page and connects nothing.

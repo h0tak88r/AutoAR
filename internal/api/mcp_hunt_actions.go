@@ -596,7 +596,7 @@ func huntFit(at string, prop map[string]any, v any) (any, error) {
 	case nil:
 		return nil, nil
 	case string:
-		if n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64); want == "integer" && err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(x)); want == "integer" && err == nil {
 			return float64(n), nil
 		}
 		fits = fits || want == "string"
