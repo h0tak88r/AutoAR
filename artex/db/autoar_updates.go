@@ -234,12 +234,12 @@ ORDER BY updated_at, id LIMIT $2`, after, limit)
 	if err := rows.Err(); err != nil || len(out) == 0 {
 		return out, next, n == limit, err
 	}
-	own, err := d.TaskSecrets(ctx)
+	own, err := d.AccountSecrets(ctx)
 	if err != nil {
 		return nil, 0, false, err
 	}
 	out = slices.DeleteFunc(out, func(l LeakedSecret) bool {
-		return slices.ContainsFunc(own, func(s TaskSecret) bool { return s.Password == l.Secret })
+		return slices.ContainsFunc(own, func(s AccountSecret) bool { return s.Password == l.Secret })
 	})
 	return out, next, n == limit, nil
 }
@@ -286,7 +286,9 @@ ORDER BY h.created_at, h.id LIMIT $2`, after, limit)
 			continue
 		}
 		before, err = openSecret(colCredHistory, before)
-		a.Again = err == nil && before == a.Password
+		a.Again = err == nil && slices.ContainsFunc(unpackTaskSecrets(before, ""), func(s TaskSecret) bool {
+			return s.Kind == SecretPassword && s.Value == a.Password
+		})
 		out = append(out, a)
 	}
 	return out, next, n == limit, rows.Err()

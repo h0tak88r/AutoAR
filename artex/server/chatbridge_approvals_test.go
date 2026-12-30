@@ -331,7 +331,7 @@ func TestApprovalMessageMasksJSONToolInputSecrets(t *testing.T) {
 	cases := []struct {
 		name    string
 		input   json.RawMessage
-		secrets []string
+		secrets []db.TaskSecret
 		leaks   []string
 	}{
 		{
@@ -342,20 +342,26 @@ func TestApprovalMessageMasksJSONToolInputSecrets(t *testing.T) {
 		{
 			name:    "stored task credential with embedded double quote",
 			input:   json.RawMessage(`{"command":"curl -d '{\"p\":\"pa\\\"ss-word1\"}' https://t.example/login"}`),
-			secrets: []string{`pa"ss-word1`},
+			secrets: []db.TaskSecret{{Kind: db.SecretPassword, Value: `pa"ss-word1`}},
 			leaks:   []string{"ss-word1", `pa"ss-word1`, `pa\"ss-word1`},
 		},
 		{
 			name:    "stored task credential with embedded quote as plain json value",
 			input:   json.RawMessage(`{"command":"login pa\"ss-word1"}`),
-			secrets: []string{`pa"ss-word1`},
+			secrets: []db.TaskSecret{{Kind: db.SecretPassword, Value: `pa"ss-word1`}},
 			leaks:   []string{"ss-word1"},
 		},
 		{
 			name:    "stored task credential with embedded backslash",
 			input:   json.RawMessage(`{"command":"login pa\\ss-word1"}`),
-			secrets: []string{`pa\ss-word1`},
+			secrets: []db.TaskSecret{{Kind: db.SecretPassword, Value: `pa\ss-word1`}},
 			leaks:   []string{"ss-word1"},
+		},
+		{
+			name:    "stored hash in mixed case, as a value and as a key",
+			input:   json.RawMessage(`{"command":"login svc ` + mixedCase(fakeNTHash) + `","` + mixedCase(fakeNTHash) + `":1}`),
+			secrets: []db.TaskSecret{{Kind: db.SecretNTHash, Value: fakeNTHash}},
+			leaks:   []string{mixedCase(fakeNTHash)},
 		},
 		{
 			name:  "structured password and cookie fields",

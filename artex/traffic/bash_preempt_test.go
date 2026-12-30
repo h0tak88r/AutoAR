@@ -502,15 +502,15 @@ func TestBashCallProxyURLAndCaptureDirectLegAttribution(t *testing.T) {
 	mkCaptureAuth := func(pass string) string {
 		return "Basic " + base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser+":"+pass))
 	}
-	leg, tid, ctok := tr.captureDirectLeg(mkCaptureAuth("3129:"+tr.CaptureToken()+":42:"+tok), "127.0.0.1:50000")
+	leg, tid, ctok, _ := tr.captureDirectLeg(mkCaptureAuth("3129:"+tr.CaptureToken()+":42:"+tok), "127.0.0.1:50000")
 	if leg == nil || tid != "42" || ctok != tok {
 		t.Fatalf("captureDirectLeg(4-part) = (%v, %q, %q)", leg, tid, ctok)
 	}
-	leg, tid, ctok = tr.captureDirectLeg(mkCaptureAuth("3129:"+tr.CaptureToken()+":42:NOTHEX"), "127.0.0.1:50000")
+	leg, tid, ctok, _ = tr.captureDirectLeg(mkCaptureAuth("3129:"+tr.CaptureToken()+":42:NOTHEX"), "127.0.0.1:50000")
 	if leg == nil || tid != "42" || ctok != "" {
 		t.Fatalf("captureDirectLeg(invalid callToken) = (%v, %q, %q), want empty callToken", leg, tid, ctok)
 	}
-	leg, tid, ctok = tr.captureDirectLeg(mkCaptureAuth("3129:"+tr.CaptureToken()+":42"), "127.0.0.1:50000")
+	leg, tid, ctok, _ = tr.captureDirectLeg(mkCaptureAuth("3129:"+tr.CaptureToken()+":42"), "127.0.0.1:50000")
 	if leg == nil || tid != "42" || ctok != "" {
 		t.Fatalf("captureDirectLeg(3-part) = (%v, %q, %q)", leg, tid, ctok)
 	}

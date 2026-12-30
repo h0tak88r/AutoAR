@@ -530,18 +530,25 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 				return actool.Errorf(actool.Capture(tc, "Error: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
 			var res struct {
-				Content []contentBlock `json:"content"`
-				IsError bool           `json:"isError"`
+				Content    []contentBlock  `json:"content"`
+				Structured json.RawMessage `json:"structuredContent"`
+				IsError    bool            `json:"isError"`
 			}
 			if err := json.Unmarshal(raw, &res); err != nil {
 				return actool.Errorf(actool.Capture(tc, "Error: bad MCP response: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
 			var b contentWriter
+			hasText := false
 			for _, blk := range res.Content {
 				b.add(blk)
+				hasText = hasText || blk.Text != "" || blk.Resource.Text != ""
+				b.addNote(blk.note())
 				if b.Len() > mcpMaxRPCBytes {
 					break
 				}
+			}
+			if s := string(res.Structured); !hasText && s != "null" {
+				b.addNote(s)
 			}
 			// Sanitize BEFORE Capture so both the inline result returned to the model
 			// and any spilled output file on disk have forged data-envelope markers
@@ -567,10 +574,50 @@ func sanitizeMCPToolOutput(s string) string {
 // contentBlock is one block of a tools/call result. An embedded resource, such
 // as a file a server returns, carries its text one level down.
 type contentBlock struct {
-	Text     string `json:"text"`
+	Type     looseString `json:"type"`
+	Text     string      `json:"text"`
+	MimeType looseString `json:"mimeType"`
+	Name     looseString `json:"name"`
+	URI      looseString `json:"uri"`
 	Resource struct {
-		Text string `json:"text"`
+		Text     string      `json:"text"`
+		URI      looseString `json:"uri"`
+		MimeType looseString `json:"mimeType"`
+		Blob     isString    `json:"blob"`
 	} `json:"resource"`
+}
+
+// looseString is a string that only a note uses. Any other JSON type reads as
+// "", so that a wrong one does not discard the text of the result.
+type looseString string
+
+func (s *looseString) UnmarshalJSON(data []byte) error {
+	var v string
+	_ = json.Unmarshal(data, &v)
+	*s = looseString(v)
+	return nil
+}
+
+// isString tells whether a JSON value is a string, an empty one included.
+type isString bool
+
+func (s *isString) UnmarshalJSON(data []byte) error {
+	*s = len(data) > 0 && data[0] == '"'
+	return nil
+}
+
+// note names a block that has no text, so that the model does not take the
+// result for an empty one. It is "" for the other blocks.
+func (b contentBlock) note() string {
+	switch {
+	case b.Type == "image" || b.Type == "audio":
+		return fmt.Sprintf("[%s %s: content not shown]", b.Type, b.MimeType)
+	case b.Type == "resource_link":
+		return fmt.Sprintf("[resource link %s: %s]", b.Name, b.URI)
+	case b.Type == "resource" && bool(b.Resource.Blob):
+		return fmt.Sprintf("[binary resource %s %s: content not shown]", b.Resource.MimeType, b.Resource.URI)
+	}
+	return ""
 }
 
 // contentWriter joins the blocks of a result. Text blocks are concatenated as
@@ -592,6 +639,19 @@ func (w *contentWriter) add(blk contentBlock) {
 		w.WriteString(s)
 		w.afterResource = resource
 	}
+}
+
+// addNote writes a note, or structured content, on its own line.
+// One that does not fit in the size limit is left out.
+func (w *contentWriter) addNote(note string) {
+	if note == "" || w.Len()+1+len(note) > mcpMaxRPCBytes {
+		return
+	}
+	if w.Len() > 0 {
+		w.WriteByte('\n')
+	}
+	w.WriteString(note)
+	w.afterResource = true
 }
 
 // Call invokes one tool and returns the concatenated text of its content blocks

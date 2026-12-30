@@ -51,7 +51,12 @@ type SurfaceSummary struct {
 	QuarantinedRoutes       int            `json:"quarantined_routes,omitempty"`
 	QuarantinedRouteDetails []SurfaceRoute `json:"quarantined_route_details,omitempty"`
 	RouteTruncated          bool           `json:"route_truncated,omitempty"`
-	Routes                  []SurfaceRoute `json:"routes"`
+	// Routes that the shared browser asked for and that have no recorded exchange.
+	BrowserOnly          []BrowserOnlyRoute `json:"browser_only,omitempty"`
+	BrowserOnlyTotal     int                `json:"browser_only_total,omitempty"`
+	BrowserOnlyTruncated bool               `json:"browser_only_truncated,omitempty"`
+	BrowserOnlyNote      string             `json:"browser_only_note,omitempty"`
+	Routes               []SurfaceRoute     `json:"routes"`
 }
 
 type surfaceAcc struct {
@@ -259,7 +264,7 @@ WHERE lower(e.host) = ?`
 	if port != "" {
 		displayHost = net.JoinHostPort(hostName, port)
 	}
-	return SurfaceSummary{
+	sum := SurfaceSummary{
 		Host:                    displayHost,
 		Scanned:                 scanned,
 		ScanTruncated:           scanTruncated,
@@ -268,7 +273,9 @@ WHERE lower(e.host) = ?`
 		QuarantinedRouteDetails: quarantinedDetails,
 		RouteTruncated:          routeTruncated,
 		Routes:                  routes,
-	}, nil
+	}
+	err = t.addBrowserOnly(ctx, &sum, hostName, port, taskIDs)
+	return sum, err
 }
 
 func shortContentType(raw string) string {
@@ -380,7 +387,7 @@ func (t *Traffic) surfaceTool(scope TaskScope) actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			if len(summary.Routes) == 0 {
+			if len(summary.Routes) == 0 && len(summary.BrowserOnly) == 0 {
 				return actool.Text(fmt.Sprintf("No recorded traffic for host %s.", summary.Host)), nil
 			}
 			raw, _ := json.Marshal(summary)

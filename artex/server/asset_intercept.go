@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // --- asset intercept rule CRUD ---
@@ -129,7 +130,7 @@ type assetInterceptRuleReq struct {
 	Note    string `json:"note"`
 }
 
-// validateAssetInterceptRuleReq normalizes and validates a rule. Patterns are
+// validateAssetInterceptRuleReq normalizes and validates a block rule about to be stored. Patterns are
 // trimmed and canonicalized to the spelling the enforcement layer compares
 // against, so an equivalent variant cannot be stored and later fail to match a
 // canonical target: domains are lower-cased, lose one trailing dot and are
@@ -138,13 +139,39 @@ type assetInterceptRuleReq struct {
 // db.ValidInterceptDomain and db.ValidFuzzyDomainPattern). URL patterns stay
 // free text.
 func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
+	return validateBlockRule(req, db.ValidBlockDomain)
+}
+
+// validateStoredBlockRule is validateAssetInterceptRuleReq for a rule read from the
+// database. A rule can be older than a check of the write path, so it takes all that the
+// write path takes and also every single-label name (db.StoredBlockDomain).
+func validateStoredBlockRule(req *assetInterceptRuleReq) error {
+	return validateBlockRule(req, db.StoredBlockDomain)
+}
+
+// validateBlockRule also asks the egress policy: it refuses to start with a rule that it
+// cannot enforce, and then the task reaches nothing.
+func validateBlockRule(req *assetInterceptRuleReq, domain func(string) (string, error)) error {
+	if err := normalizeInterceptRule(req, domain); err != nil {
+		return err
+	}
+	switch req.Kind {
+	case "exact_url", "fuzzy_url", "fuzzy_ip": // only the target gate enforces these
+		return nil
+	}
+	return sandbox.CheckDenyRule(sandbox.DenyRule{Kind: req.Kind, Pattern: req.Pattern})
+}
+
+// normalizeInterceptRule checks and canonicalizes a rule; domain checks the name of an
+// exact_domain or domain_suffix rule.
+func normalizeInterceptRule(req *assetInterceptRuleReq, domain func(string) (string, error)) error {
 	req.Pattern = strings.TrimSpace(req.Pattern)
 	if req.Pattern == "" {
 		return fmt.Errorf("pattern cannot be empty")
 	}
 	switch req.Kind {
 	case "exact_domain":
-		d, err := db.ValidInterceptDomain(req.Pattern)
+		d, err := domain(req.Pattern)
 		if err != nil {
 			return fmt.Errorf("exact_domain is not a valid domain: %q %v", req.Pattern, err)
 		}
@@ -156,7 +183,7 @@ func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
 		}
 		req.Pattern = d
 	case "domain_suffix":
-		d, err := db.ValidDomainSuffixPattern(req.Pattern)
+		d, err := domain(db.DomainOfSuffix(req.Pattern))
 		if err != nil {
 			return fmt.Errorf("domain_suffix is not a valid domain (e.g. example.com): %q %v", req.Pattern, err)
 		}

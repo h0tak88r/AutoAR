@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,6 +93,11 @@ func main() {
 			log.Fatalf("[egress-proxy] %v", err)
 		}
 	}
+	// Only next to the log that the runner names: the default above is inside the task
+	// directory, where the worker could write a list of its own.
+	if named := strings.TrimSpace(os.Getenv("ARTEX_EGRESS_LOG_PATH")); named != "" {
+		policy.TunnelsPath = filepath.Join(filepath.Dir(named), sandbox.TunnelsFile)
+	}
 	proxy := sandbox.NewEgressProxy(policy)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -112,6 +118,10 @@ func main() {
 		direct := sandbox.NewEgressProxy(policy)
 		direct.LogPrefix = "capture-"
 		direct.FromRecorder = true
+		// Every request the recording proxy sends to the direct leg carries this
+		// token; the direct leg refuses one without it, so a worker that opens the
+		// direct-leg port itself gets no egress past it.
+		direct.CaptureDirectToken = token
 		directAddr := fmt.Sprintf(":%d", directPort)
 		go func() {
 			if err := direct.ListenAndServe(ctx, directAddr, ""); err != nil {
@@ -119,6 +129,23 @@ func main() {
 			}
 		}()
 		log.Printf("[egress-proxy] task=%s traffic capture via %s, direct leg %s", taskID, upstream, directAddr)
+	}
+
+	panelDialToken := strings.TrimSpace(os.Getenv(sandbox.EnvPanelDialToken))
+	panelDialPortRaw := strings.TrimSpace(os.Getenv(sandbox.EnvPanelDialPort))
+	if panelDialToken != "" || panelDialPortRaw != "" {
+		panelDialPort := envInt(sandbox.EnvPanelDialPort, sandbox.DefaultPanelDialPort)
+		panelProxy, err := sandbox.NewPanelDialProxy(policy, panelDialToken)
+		if err != nil {
+			log.Fatalf("[egress-proxy] %v", err)
+		}
+		panelAddr := fmt.Sprintf(":%d", panelDialPort)
+		go func() {
+			if err := panelProxy.ListenAndServe(ctx, panelAddr, ""); err != nil {
+				log.Fatalf("[egress-proxy] panel dial listener failed: %v", err)
+			}
+		}()
+		log.Printf("[egress-proxy] task=%s panel-dial=%s", taskID, panelAddr)
 	}
 
 	httpAddr := fmt.Sprintf(":%d", httpPort)

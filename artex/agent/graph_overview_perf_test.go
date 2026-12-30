@@ -387,18 +387,24 @@ func (c *overviewPerfConn) QueryContext(_ context.Context, query string, args []
 		return &overviewPerfRows{cols: nodeColNames, rows: rows}, nil
 
 	// Nodes(limit)
-	case strings.Contains(q, "FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id LIMIT $2"):
+	case strings.Contains(q, "FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id LIMIT $2"),
+		strings.Contains(q, "FROM exploration_nodes WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3"):
 		c.state.counts.mu.Lock()
 		c.state.counts.Nodes++
 		c.state.counts.mu.Unlock()
 		if c.state.failNodes {
 			return nil, errors.New("injected nodes failure")
 		}
-		limit := int(args[1].Value.(int64))
-		n := min(len(exp.nodes), limit)
+		nodes := exp.nodes
+		if len(args) == 3 {
+			after := args[1].Value.(int64)
+			nodes = nodes[sort.Search(len(nodes), func(i int) bool { return nodes[i].ID > after }):]
+		}
+		limit := int(args[len(args)-1].Value.(int64))
+		n := min(len(nodes), limit)
 		rows := make([][]driver.Value, n)
 		for i := range n {
-			rows[i] = perfNodeRow(exp.nodes[i])
+			rows[i] = perfNodeRow(nodes[i])
 		}
 		return &overviewPerfRows{cols: nodeColNames, rows: rows}, nil
 
@@ -615,6 +621,13 @@ func (c *overviewPerfConn) QueryContext(_ context.Context, query string, args []
 			rows = append(rows, perfNodeRow(n))
 		}
 		return &overviewPerfRows{cols: nodeColNames, rows: rows}, nil
+
+	// FactsBySummaryBefore: the graphs here have no exports of a directory or a cloud
+	case strings.Contains(q, "payload->>'summary' ~ $3"):
+		c.state.counts.mu.Lock()
+		c.state.counts.Other++
+		c.state.counts.mu.Unlock()
+		return &overviewPerfRows{cols: nodeColNames}, nil
 
 	// NodesByIDs
 	case strings.Contains(q, "WHERE exploration_id=$1 AND id IN ("):

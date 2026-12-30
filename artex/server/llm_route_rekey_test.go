@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,7 +37,7 @@ func TestProfileRouteChangeNeedsKeyForEveryFormat(t *testing.T) {
 
 	const oldKey = "synthetic-old-key"
 	const header = "X-Example-Route: synthetic-route"
-	for _, format := range []string{"openai", "anthropic", "bedrock-gateway"} {
+	for _, format := range []string{"openai", "openai-responses", "anthropic", "bedrock-gateway", "ollama"} {
 		t.Run(format, func(t *testing.T) {
 			name := fmt.Sprintf("t-rekey-%s-%d", format, time.Now().UnixNano())
 			oldBase, newBase := "http://127.0.0.1:40121/old", "http://127.0.0.1:40122/new"
@@ -80,7 +82,7 @@ func TestProfileRouteChangeNeedsKeyForEveryFormat(t *testing.T) {
 			}
 			unchanged("proxy removal")
 			// The list returns the proxy masked; echoing the mask is the same route.
-			if code := post(oldBase, notify.MaskedPrefix+"0131", ""); code != http.StatusOK {
+			if code := post(oldBase+"/", notify.MaskedPrefix+"0131", ""); code != http.StatusOK {
 				t.Fatalf("same route with the masked proxy: HTTP %d, want 200", code)
 			}
 			unchanged("same route")
@@ -93,6 +95,126 @@ func TestProfileRouteChangeNeedsKeyForEveryFormat(t *testing.T) {
 				t.Fatalf("route change with a new key was not stored as sent, or kept old headers (err %v)", err)
 			}
 		})
+	}
+}
+
+func legacyRouteSave(t *testing.T, s *Server, provider, base, proxy, key string, want int) {
+	t.Helper()
+	form := map[string]string{"provider": provider, "model": "probe-model", "base_url": base, "proxy": proxy}
+	if key != "" {
+		form["api_key"] = key
+	}
+	body, err := json.Marshal(form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.setLLM(rec, httptest.NewRequest(http.MethodPost, "/api/llm", bytes.NewReader(body)))
+	if rec.Code != want {
+		t.Fatalf("legacy %s save: HTTP %d, want %d", provider, rec.Code, want)
+	}
+}
+
+func TestLegacyLLMRouteRequiresExplicitKey(t *testing.T) {
+	m, s := runtimeGuardServer(t)
+	s.allowLoopbackModels = true
+	original, originalHits := fakeModelServer(t)
+	var auth atomic.Value
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		auth.Store(r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"c","object":"chat.completion","model":"probe-model","choices":[{"index":0,"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`)
+	}))
+	t.Cleanup(other.Close)
+	base := original.URL + "/v1"
+	// A short key has no hint. The named profile can also be inactive.
+	id, err := m.pg.SaveProfile(&db.LLMProfile{Name: "default", Format: "openai", Model: "old", BaseURL: base, APIKey: "abc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+	legacyRouteSave(t, s, "ollama", base, "", "", http.StatusBadRequest)
+	legacyRouteSave(t, s, "ollama", other.URL, "", "  ", http.StatusBadRequest)
+	stored, err := m.pg.ProfileByID(id)
+	if err != nil || stored == nil || stored.IsDefault || stored.Format != "openai" || stored.BaseURL != base || stored.APIKey != "abc" {
+		t.Fatalf("refused edit changed the inactive default profile: %v", err)
+	}
+	// Retesting by ID still reaches the original profile exclusively.
+	test := func() {
+		t.Helper()
+		if resp := postJSON(t, s.testLLM, "/api/llm/test", map[string]any{"profile_id": id}); resp["ok"] != true {
+			t.Fatal("saved profile test failed")
+		}
+	}
+	test()
+	if originalHits.Load() != 1 || hits.Load() != 0 {
+		t.Fatal("rejected edit redirected the saved profile test")
+	}
+	legacyRouteSave(t, s, "ollama", base, "", "synthetic-rotated", http.StatusOK)
+	legacyRouteSave(t, s, "ollama", base+"/chat/completions", "", "", http.StatusOK)
+	legacyRouteSave(t, s, "ollama", other.URL, "", "", http.StatusBadRequest)
+	legacyRouteSave(t, s, "ollama", base, other.URL, "", http.StatusBadRequest)
+	active, ok := s.currentLLMConfig()
+	if !ok || active.BaseURL != base || active.Proxy != "" || active.APIKey != "synthetic-rotated" {
+		t.Fatal("refused edit changed the live configuration or a same-route save lost its key")
+	}
+	test()
+	if originalHits.Load() != 2 || hits.Load() != 0 {
+		t.Fatal("saved Ollama test followed a refused route edit")
+	}
+	legacyRouteSave(t, s, "ollama", other.URL, "", "synthetic-new", http.StatusOK)
+	test()
+	if hits.Load() != 1 || auth.Load() != "Bearer synthetic-new" {
+		t.Fatal("the new endpoint must receive only the explicitly supplied replacement")
+	}
+}
+
+func TestLegacyLLMRejectsConcurrentRouteChange(t *testing.T) {
+	m, s := runtimeGuardServer(t)
+	const original = "https://first.example/v1"
+	const updated = "https://second.example/v1"
+	p := db.LLMProfile{Name: "default", Format: "ollama", Model: "old", BaseURL: original}
+	id, err := m.pg.SaveProfile(&p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+	// URL validation runs between the initial profile read and SaveProfile.
+	// Use the lookup stub to commit another edit at exactly that point.
+	s.modelLookupIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+		p.ID, p.BaseURL, p.APIKey = id, updated, "synthetic-new"
+		if _, err := m.pg.SaveProfile(&p); err != nil {
+			t.Fatal(err)
+		}
+		return publicLookup(ctx, host)
+	}
+	legacyRouteSave(t, s, "ollama", original, "", "", http.StatusBadRequest)
+	got, err := m.pg.ProfileByID(id)
+	if err != nil || got == nil || got.IsDefault || got.BaseURL != updated || got.APIKey != "synthetic-new" {
+		t.Fatalf("stale legacy save replaced or activated the concurrent edit: %v", err)
+	}
+}
+
+func TestLegacyLLMKeylessRouteChanges(t *testing.T) {
+	m, s := runtimeGuardServer(t)
+	s.allowLoopbackModels = true
+	first, _ := fakeModelServer(t)
+	second, hits := fakeModelServer(t)
+	id, err := m.pg.SaveProfile(&db.LLMProfile{Name: "default", Format: "ollama", Model: "old", BaseURL: first.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id) })
+	legacyRouteSave(t, s, "ollama", second.URL, "", "", http.StatusOK)
+	active, ok := s.currentLLMConfig()
+	if !ok || active.BaseURL != second.URL+"/v1" || active.APIKey != "" {
+		t.Fatal("keyless Ollama edit failed")
+	}
+	resp := postJSON(t, s.testLLM, "/api/llm/test", map[string]any{"profile_id": id})
+	if resp["ok"] != true || hits.Load() != 1 {
+		t.Fatal("keyless profile test did not reach the new endpoint")
 	}
 }
 

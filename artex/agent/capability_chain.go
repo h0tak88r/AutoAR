@@ -107,6 +107,12 @@ func capabilityKind(verb string) string {
 	return ""
 }
 
+// countsOnEveryHost reports whether a power reaches out by itself: any other one over a
+// host says nothing of another host.
+func countsOnEveryHost(kind string) bool {
+	return kind == "know_credential" || kind == "request_internal" || kind == "execute_command"
+}
+
 func capabilityHost(c capabilityPayload) string {
 	return extractFirstHost(c.Object + " " + c.Evidence)
 }
@@ -154,11 +160,8 @@ func searchCapabilityPath(r capRef, held []capRef, closed func(id string, eviden
 		if at.kind == "" || seen[at] {
 			continue
 		}
-		// A power over one host says nothing of another, except for those that
-		// reach out by themselves.
 		from := h.hostName()
-		if away := from != "" && host != "" && from != host &&
-			at.kind != "know_credential" && at.kind != "request_internal" && at.kind != "execute_command"; away != elsewhere {
+		if away := from != "" && host != "" && from != host && !countsOnEveryHost(at.kind); away != elsewhere {
 			continue
 		}
 		if at.kind == want && !elsewhere {

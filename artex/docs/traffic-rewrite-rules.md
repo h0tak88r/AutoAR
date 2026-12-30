@@ -261,9 +261,10 @@ The filter combines with `host`, `method`, `path`, `status`, `q`, `body`, `resp_
 `resp_max` using `AND`, and `total` and pagination reflect the filtered set. The Traffic page shows
 the filter next to the existing filters and renders a `Rewritten` badge on rewritten rows.
 
-### Task archives (v2)
+### Task archives (v2 and v3)
 
-Task archives export captured traffic into `traffic/traffic.json` using **format version 2**:
+Task archives export captured traffic into `traffic/traffic.json` using **format version 2**, or
+**format version 3** when a WebSocket or SSE exchange has recorded messages:
 
 - Each `ArchiveExchange` carries optional `rewritten` (`bool`) and `rewrite_rule_ids` (`[]int64`),
   matching `RewriteInfo` (applied rows only, sorted ascending, distinct). Exchanges with no applied
@@ -271,7 +272,14 @@ Task archives export captured traffic into `traffic/traffic.json` using **format
 - Output stays deterministic: exchanges are ordered by `(ts, id)`, `rewrite_rule_ids` are sorted
   and distinct, and `blobs` are sorted so re-exporting the same data produces a byte-identical
   `traffic.json`.
-- `ImportArchive` accepts versions 1 and 2 and refuses any other version. Version 1 entries import
+- Version 3 adds `stream_messages` to an `ArchiveExchange`: the recorded messages in `seq` order,
+  including the `meta` row that counts dropped messages. `event`, `event_id` and `payload` are
+  base64, because they need not be UTF-8. The blob of a large payload is listed in `blobs` and its
+  preview stays in the message. A message whose blob is missing or damaged is exported with
+  `truncated: true` and the preview only, a binary one without payload. Builds that only know
+  version 2 refuse such an archive instead of dropping the messages. `ImportArchive` refuses an
+  archive with a message that refers to a blob missing from `blobs`, before it writes anything.
+- `ImportArchive` accepts versions 1 to 3 and refuses any other version. Version 1 entries import
   as unrewritten with no rule IDs. Version 2 entries marked `rewritten: true` reconstruct minimal
   applied rows in `exchange_rewrites` (`phase = 'archived'`, `outcome = 'applied'`,
   `reason = 'archived'`, `rule_snapshot = NULL`) for each distinct rule ID (or a single `NULL`

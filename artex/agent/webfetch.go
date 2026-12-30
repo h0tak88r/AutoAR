@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/url"
 	"strings"
 
@@ -43,7 +44,10 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 			}
 			return SandboxEgressPolicy(ctx)
 		}
-		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, SandboxProxyHop(proxy), dialer)
+		baseDialer := sandboxScopeDialContextDynamicScoped("WebFetch", policyFn, SandboxProxyHop(proxy), scoped, dialer)
+		dialer = func(callCtx context.Context, network, addr string) (net.Conn, error) {
+			return baseDialer(inheritSandboxRunInfo(callCtx, ctx), network, addr)
+		}
 		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
 		disableDirect = true
 	} else if caCert != "" {
@@ -63,7 +67,7 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 		DialContext: dialer, DisableDirectRetry: disableDirect})
 	var wrapped actool.CoreTool = governedFetch{webFetch}
 	if EgressEnforced() {
-		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policyFn: policyFn}
+		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policyFn: policyFn, outerCtx: ctx}
 	}
 	return append(tools[:len(tools):len(tools)], wrapped)
 }

@@ -24,7 +24,10 @@ var alwaysAllowDenylist = func() map[string]bool {
 			"systemd-run su sudo doas pkexec runuser setpriv sg watch busybox toybox xargs parallel make gmake " +
 			"mapfile trap script find ssh ssh-agent sshpass scp sftp rsync socat ncat nc netcat flock strace ltrace gdb " +
 			"taskset chrt prlimit setarch linux32 linux64 uname26 ld.so ld-linux ld-musl " +
-			"unbuffer rlwrap firejail bwrap proot proxychains proxychains4 torsocks tar zip vim vi nvim emacs less more man tmux screen",
+			"unbuffer rlwrap firejail bwrap proot proxychains proxychains4 torsocks tar zip vim vi nvim emacs less more man tmux screen " +
+			"numactl runcon aa-exec chpst",
+		"xvfb-run dbus-run-session eatmydata chronic faketime " +
+			"gosu su-exec setuidgid envuidgid envdir softlimit setlock pgrphack",
 		// package managers and build tools: run package scripts and hooks
 		"npm npx pnpm yarn bunx corepack pip pipx uv uvx poetry conda composer gem bundle bundler rake cargo go " +
 			"mvn gradle dotnet apt apt-get dpkg dnf yum rpm pacman apk brew snap flatpak",

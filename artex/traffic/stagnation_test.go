@@ -292,3 +292,85 @@ func TestStagnationDoesNotBlockChanging4xxOr5xxErrorOracles(t *testing.T) {
 		}
 	}
 }
+
+func TestStagnationIgnoresStaticAssets(t *testing.T) {
+	staticCases := []struct {
+		name        string
+		method      string
+		template    string
+		status      int
+		contentType string
+		body        string
+	}{
+		{"js_media_type", "GET", "/assets/app.js", 200, "application/javascript; charset=utf-8", "console.log(1);"},
+		{"text_js", "GET", "/bundle", 200, "text/javascript", "console.log(2);"},
+		{"css", "GET", "/static/site.css", 200, "text/css; charset=utf-8", "body{color:#000}"},
+		{"head_png", "HEAD", "/img/logo.png", 200, "image/png", ""},
+		{"dynamic_path_image_ct", "GET", "/api/avatar/1", 200, "image/webp", "RIFF"},
+		{"font_woff2", "GET", "/fonts/inter.woff2", 200, "font/woff2", "wOF2"},
+		{"not_modified_js_no_ct", "GET", "/assets/app.js?v=42#top", 304, "", ""},
+		{"partial_wasm_octet_stream", "GET", "/static/module.wasm", 206, "application/octet-stream", "\x00asm"},
+		{"sourcemap_empty_ct", "GET", "/assets/app.min.js.map", 200, "", `{"version":3}`},
+		{"video_partial", "GET", "/media/intro", 206, "video/mp4", "ftyp"},
+		{"svg_image", "GET", "/icons/check.svg", 200, "image/svg+xml; charset=utf-8", "<svg/>"},
+	}
+	for _, tc := range staticCases {
+		t.Run("ignore/"+tc.name, func(t *testing.T) {
+			tr := NewStagnationTracker(5)
+			for i := 0; i < 25; i++ {
+				ev := tr.Observe(StagnationSample{
+					TaskID: "7", IntentID: 1, Host: "app.example.test",
+					Method: tc.method, Template: tc.template, ExchangeID: "100-0001",
+					StatusCode: tc.status, Skeleton: "sk-static", HeaderFP: "fp-static",
+					ContentType: tc.contentType, Body: []byte(tc.body),
+				})
+				if ev.Warn || ev.Consecutive != 0 {
+					t.Fatalf("static asset %s produced event %+v at %d", tc.name, ev, i)
+				}
+			}
+			tr.mu.Lock()
+			endpoints, retained := len(tr.endpoints), tr.retainedBytes
+			tr.mu.Unlock()
+			if endpoints != 0 || retained != 0 {
+				t.Fatalf("static asset %s retained state: endpoints=%d retainedBytes=%d", tc.name, endpoints, retained)
+			}
+		})
+	}
+
+	trackedCases := []struct {
+		name        string
+		method      string
+		template    string
+		status      int
+		contentType string
+		body        string
+	}{
+		{"json_at_js_path", "GET", "/api/config.js", 200, "application/json", `{"ok":true}`},
+		{"html_at_js_path", "GET", "/assets/app.js", 200, "text/html; charset=utf-8", "<html>fallback</html>"},
+		{"text_plain_at_js_path", "GET", "/assets/data.js", 200, "text/plain", "not found"},
+		{"404_js", "GET", "/assets/missing.js", 404, "application/javascript", "missing"},
+		{"post_js", "POST", "/assets/app.js", 200, "application/javascript", "ok"},
+		{"octet_stream_non_static_path", "GET", "/api/export", 200, "application/octet-stream", "blob"},
+		{"host_js_no_path", "GET", "https://cdn.example.js", 200, "", "ok"},
+	}
+	for _, tc := range trackedCases {
+		t.Run("track/"+tc.name, func(t *testing.T) {
+			tr := NewStagnationTracker(5)
+			warned := false
+			for i := 0; i < 5; i++ {
+				ev := tr.Observe(StagnationSample{
+					TaskID: "7", IntentID: 1, Host: "app.example.test",
+					Method: tc.method, Template: tc.template, ExchangeID: "100-0002",
+					StatusCode: tc.status, Skeleton: "sk-dyn", HeaderFP: "fp-dyn",
+					ContentType: tc.contentType, Body: []byte(tc.body),
+				})
+				if ev.Warn {
+					warned = true
+				}
+			}
+			if !warned {
+				t.Fatalf("non-static sample %s did not trigger stagnation at tier 5", tc.name)
+			}
+		})
+	}
+}

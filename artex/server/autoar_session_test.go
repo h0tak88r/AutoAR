@@ -252,7 +252,7 @@ func TestBrowserSession(t *testing.T) {
 	if got := mask.Replace(ran); strings.Contains(got, "fake-") || !strings.Contains(got, "lang=english&id=12345678") {
 		t.Errorf("a member reads %s", got)
 	}
-	if secrets := g.s.bridgeTaskSecrets(task.ID); !slices.Contains(secrets, "fake-bearer-value-1") {
+	if secrets := g.s.bridgeTaskSecrets(task.ID); !slices.ContainsFunc(secrets, func(s db.TaskSecret) bool { return s.Value == "fake-bearer-value-1" }) {
 		t.Errorf("a chat bridge hides %q", secrets)
 	}
 

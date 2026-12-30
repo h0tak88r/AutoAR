@@ -1,6 +1,6 @@
-# Injection checks decided in code
+# Injection and API checks decided in code
 
-Workers have four tools that send small, bounded sets of requests and compare
+Workers have six tools that send small, bounded sets of requests and compare
 the answers in Go, whenever traffic is recorded. No model reads the pages to
 reach a verdict. Like `RawHTTP` they are assembled per run, so they have no row
 in System > Tools and need no migration.
@@ -11,8 +11,10 @@ in System > Tools and need no migration.
 | `verify_timing` | Does this delay payload run on the target? | 4 to 18 |
 | `batch_probe` | Which of these values change the answer, and how? | 2, plus one per value (25 at most) |
 | `probe_body_contract` | What does this JSON endpoint check in its body? | at most 60 |
+| `verify_graphql` | What does this GraphQL endpoint tell, limit and check per account? | at most 25 |
+| `verify_jwt_oidc` | Does this server verify the JWT it accepts, and what does its identity provider announce? | at most 24 |
 
-All four take the request to probe as `exchange_id`, a recorded exchange of the
+All of them take the request to probe as `exchange_id`, a recorded exchange of the
 task whose session is reused and never shown, or as `request` (method, URL,
 headers, body). In the first three, `param` names the parameter, and `in` its place: `query`,
 `form`, `json`, `path`, `cookie` or `header`. Without `in` the name is looked
@@ -24,6 +26,8 @@ for its place. Multipart bodies are not supported.
 {"exchange_id": "1700000000-0001", "param": "id", "payload": "1 AND SLEEP({delay})", "delay_s": 2}
 {"exchange_id": "1700000000-0001", "param": "q", "probes": [{"value": "{{7*7}}"}, {"value": "<i>x</i>"}]}
 {"exchange_id": "1700000000-0001", "candidates": ["role", "is_admin"], "allow_mutations": true}
+{"exchange_id": "1700000000-0001", "actors": [{"label": "bob", "exchange_id": "1700000000-0002"}]}
+{"exchange_id": "1700000000-0001", "authorization_exchange_id": "1700000000-0002"}
 ```
 
 ## Comparing two answers
@@ -83,6 +87,8 @@ duplicate). Then the tool sends it without each field, with each name of
 `candidates` added, and with each field holding another JSON type. `object` looks
 at an object inside the body, and `fields` at some of its fields only. Every
 added value is new, so that no answer rests on what an earlier request stored.
+For an API with an OpenAPI description, `ingest_openapi_surface` names the
+bodies worth a look and their candidates: see [API descriptions](openapi-surface.md).
 
 Answers are compared as sets of `path=text`. Numbers, ids, dates and paths that
 differ between two answers to one request are left out, and the names and values
@@ -107,12 +113,81 @@ requests is listed in `not_checked`. Labels are leads, never findings. `DELETE`
 requests are refused, since one without a field may delete more. An endpoint that
 accepts the requests acts on them: use an object of your own.
 
+## `verify_graphql`
+
+The tool sends `{__typename}` twice and a document with a syntax error. When
+GraphQL answers, `checks` decides what follows; by default everything that
+applies. Only queries are sent. A recorded mutation or subscription, a batch, or
+a persisted query without its text is left out, with the reason. A `POST` needs
+the baseline and the lease of the host, but no `allow_mutations` when the path or
+the recorded document shows that the URL is a GraphQL endpoint and the route
+itself does not look changing. Other parameters
+in the URL are kept.
+
+| Check | Verdicts |
+| --- | --- |
+| `introspection` | For each identity `open`, `partial` (`__type` answers and `__schema` does not), `refused` or `inconclusive`; for the session of the request also the first 5,000 bytes of the root fields of each type. |
+| `suggestions` | `suggests_names`, `no_suggestions` or `inconclusive`. A random name is the control for a misspelt one. |
+| `limits` | Aliases (1, 20, 100), batches (2, 10) and nesting (3, 15, 40): `limited` with the number, `not_limited_up_to`, `not_checked` or `inconclusive`. |
+| `actors` | For each other account `same_as_owner`, `some_fields_same`, `own_data`, `denied`, `public` or `inconclusive`. |
+
+The nested fields stand under `@include(if: false)`: the server validates them
+and resolves none. A limit that is not there is an observation about resource
+use, since a cost analysis or a time limit may stand behind it. When the last
+answers to the session were refusals, one more `{__typename}` shows whether it
+still works. If it does not, they decide nothing and turn `inconclusive`.
+
+For `actors` the document is sent twice as its owner, once without credentials,
+and then as each account. An account is given as in `AuthMatrix`, also by the
+label of a browser session, whose credentials are not recorded. Values are compared by their path in the answer, with
+the indexes of lists folded. Paths that change by themselves, type names,
+booleans, enums, very short values and values of the request itself do not
+count. The result shows paths, never values. An object that has more other values
+than shared ones stays `own_data`, and `same_paths` names what it shares, such as
+a city. `same_as_owner` and `some_fields_same` are leads: the code cannot know who
+should see the data. Find out who owns it, then cite the exchange ids.
+
+## `verify_jwt_oidc`
+
+The recorded request is sent as it is, without its token, with a value that is
+no token, and with the signature of the token changed: one byte of it, none at
+all, `alg` set to none, HS256 with a random key, and HS256 with the published
+key of the provider. The claims never change, so every request asks for what the
+session may read already. A variant that is accepted is sent twice, and the
+recorded request has to work again afterwards.
+
+| Verdict | Meaning |
+| --- | --- |
+| `confirmed` | A changed token got the normal answer twice, and the requests without a token and with a value that is none did not. Cite the variant as proof and the first exchange of `negative_control` as baseline. |
+| `not_detected` | Every variant that was sent was refused. |
+| `not_decisive` | The answer does not depend on a valid token: the page is public, another credential decides, a value that is no token gets the same answer, or the page repeats its request. |
+| `inconclusive` | The session ended, an answer was lost, the page changes by itself, or the target failed on a changed token. |
+
+`metadata` reads the discovery document and the key set of the issuer without a
+credential, and rates each property `ok`, `weak`, `info` or `unknown`. An address
+out of scope is reported as `not_in_scope` and not contacted. A missing
+announcement does not prove that PKCE is not enforced.
+
+With `authorization_exchange_id`, a recorded authorization request is repeated
+without a session: unchanged, with `redirect_uri` at
+`https://redirect-check.invalid/callback`, with one more path segment, and
+without `code_challenge`. The result is `redirect_uri_not_validated`,
+`validated` or `inconclusive`. An endpoint that asks for a login before it checks
+`redirect_uri` stays `inconclusive`; a recorded request with `prompt=none` can
+help. `state` is checked by the client, so nothing here decides about it.
+
+Tokens are looked for in headers and cookies. Encrypted tokens (JWE) cannot be
+checked, `kid`, `jku` and `x5u` are described and not tested, and the published
+key is tried in one PEM form.
+
 ## Limits
 
 - One request at a time, no redirect followed, four minutes in all. A rate limit,
   a bot check or two transport failures in a row end the call.
 - The target gate, the egress policy and the per-host lease apply to every
   request, and every request that gets a response is recorded.
-- `POST`, `PUT`, `PATCH`, `DELETE` and `GET` routes that change something need
-  `allow_mutations`, since every probe repeats them.
+- `POST`, `PUT`, `PATCH`, `DELETE` and routes whose path or query looks changing
+  need `allow_mutations`, since every probe repeats them. A `POST` query to an
+  endpoint that is known to be GraphQL does not, unless the route itself looks
+  changing.
 - Logout routes, method overrides and another `Host` are refused: use `RawHTTP`.

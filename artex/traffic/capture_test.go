@@ -106,16 +106,16 @@ func TestCaptureDirectLeg(t *testing.T) {
 	const peer = "172.30.0.7:40000"
 	tr := &Traffic{captureToken: "tok"}
 	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
-	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" || task != "" || callTok != "" {
+	if got, task, callTok, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), peer); got == nil || got.String() != "http://172.30.0.7:3129" || task != "" || callTok != "" {
 		t.Fatalf("marker from 172.30.0.7: %v task=%q callTok=%q, want its direct leg with no task", got, task, callTok)
 	}
-	if got, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
+	if got, _, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), "[::ffff:172.30.0.7]:40000"); got == nil || got.String() != "http://172.30.0.7:3129" {
 		t.Fatalf("marker from the mapped form of 172.30.0.7: %v, want its direct leg", got)
 	}
-	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok:42"), peer); got == nil || task != "42" || callTok != "" {
+	if got, task, callTok, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok:42"), peer); got == nil || task != "42" || callTok != "" {
 		t.Fatalf("attributed marker: %v task=%q callTok=%q, want the leg and task 42", got, task, callTok)
 	}
-	if got, task, callTok := tr.captureDirectLeg(basic("artex-capture:3129:tok:bad/../id"), peer); got == nil || task != "" || callTok != "" {
+	if got, task, callTok, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok:bad/../id"), peer); got == nil || task != "" || callTok != "" {
 		t.Fatalf("invalid task id: %v task=%q callTok=%q, want the leg and no attribution", got, task, callTok)
 	}
 	for _, auth := range []string{
@@ -126,18 +126,18 @@ func TestCaptureDirectLeg(t *testing.T) {
 		basic("artex-capture:3129"), basic("artex-capture:3129:"), basic("artex-capture:3129:nope"),
 		basic("artex-capture:3129:to"), basic("artex-capture:tok:3129"),
 	} {
-		if got, _, _ := tr.captureDirectLeg(auth, peer); got != nil {
+		if got, _, _, _ := tr.captureDirectLeg(auth, peer); got != nil {
 			t.Errorf("%q: direct leg %v, want none", auth, got)
 		}
 	}
 	for _, bad := range []string{"x", "172.30.0.7", "0.0.0.0:40000", "[::]:40000"} {
-		if got, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
+		if got, _, _, _ := tr.captureDirectLeg(basic("artex-capture:3129:tok"), bad); got != nil {
 			t.Fatalf("peer %q: %v, want none", bad, got)
 		}
 	}
 	// A recording proxy without a token opens no chain, whatever the marker.
 	for _, auth := range []string{basic("artex-capture:3129"), basic("artex-capture:3129:")} {
-		if got, _, _ := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
+		if got, _, _, _ := (&Traffic{}).captureDirectLeg(auth, peer); got != nil {
 			t.Fatalf("no token, %q: %v, want none", auth, got)
 		}
 	}

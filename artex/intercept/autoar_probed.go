@@ -14,10 +14,13 @@ func (l *targetList) addProbed(input []byte) {
 		Request struct {
 			URL string `json:"url"`
 		} `json:"request"`
+		Issuer string `json:"issuer"` // the identity provider that verify_jwt_oidc asks
 	}
 	_ = json.Unmarshal(input, &in) // a field of another type is skipped, the others are kept
-	if t, ok := NormalizeTarget(in.Request.URL); ok {
-		l.add(t)
-		l.urls = append(l.urls, strings.TrimSpace(in.Request.URL))
+	for _, u := range []string{in.Request.URL, in.Issuer} {
+		if t, ok := NormalizeTarget(u); ok {
+			l.add(t)
+			l.urls = append(l.urls, strings.TrimSpace(u))
+		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/wire"
 	actool "github.com/Autumn-27/norma/tool"
@@ -666,10 +667,34 @@ func TestTimingDetectable(t *testing.T) {
 	}
 }
 
+func TestWorkerGetsTheVerifiersWhileTrafficIsRecorded(t *testing.T) {
+	d, s, id := impactFixture(t)
+	intent, err := s.AddNode("intent", map[string]any{"summary": "look"}, 0, "running", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, recorded := range []bool{false, true} {
+		model := &captureToolNamesProvider{}
+		w := NewWorker(model, "fixture", t.TempDir(), nil, 0, 1)
+		if recorded {
+			w.SetWireRecorder(&fakeWireRecorder{})
+		}
+		if _, _, err := w.Execute(t.Context(), "work#1", id, d.Assets(), s, &db.Node{ID: intent, Payload: []byte(`{"summary":"look"}`)}, nil, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range []string{verifySQLiTool, verifyGraphQLTool, verifyJWTTool} {
+			if model.seen()[tool] != recorded {
+				t.Errorf("traffic recorded %v: %s offered %v", recorded, tool, !recorded)
+			}
+		}
+	}
+}
+
 func TestProbeToolsExistWhileTrafficIsRecorded(t *testing.T) {
 	t.Parallel()
 	names := func(ctx context.Context) (out []string) {
-		for _, c := range withWireTools(ctx, NewToolSet(nil, "worker"), nil) {
+		tsx := NewToolSet(nil, "worker")
+		for _, c := range withProtocolVerifiers(ctx, tsx, withWireTools(ctx, tsx, nil)) {
 			schema, err := json.Marshal(c.InputSchema())
 			if err != nil || strings.Contains(string(schema), "null") {
 				t.Errorf("%s: %v %s", c.Name(), err, schema)
@@ -679,7 +704,7 @@ func TestProbeToolsExistWhileTrafficIsRecorded(t *testing.T) {
 		return out
 	}
 	on := names(WithWireRecorder(t.Context(), &fakeWireRecorder{}))
-	for _, tool := range []string{verifySQLiTool, verifyTimingTool, batchProbeTool} {
+	for _, tool := range []string{verifySQLiTool, verifyTimingTool, batchProbeTool, verifyGraphQLTool, verifyJWTTool} {
 		if !slices.Contains(on, tool) || !strings.Contains(probeToolsRule, tool) {
 			t.Errorf("%s is missing", tool)
 		}

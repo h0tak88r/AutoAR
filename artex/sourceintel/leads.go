@@ -185,6 +185,9 @@ var (
 
 func handlerOf(r SourceRoute) handler {
 	h, _, _ := strings.Cut(strings.TrimSpace(r.Handler), ".bind(")
+	if controller, action, ok := strings.Cut(h, "@"); ok && path.Ext(r.File) == ".rb" {
+		return handler{owner: railsClass(controller), name: action}
+	}
 	if m := reActionRef.FindStringSubmatch(h); m != nil {
 		return handler{owner: m[1], name: m[2]}
 	}
@@ -231,10 +234,15 @@ func routerOf(r SourceRoute) string {
 		file = r.File
 	}
 	name, _, _ := strings.Cut(path.Base(file), ".")
-	if r.seen.whole || rePathWord.MatchString(r.Path) || entryFiles[strings.ToLower(name)] || path.Ext(file) == ".java" {
+	ext := path.Ext(file)
+	if r.seen.whole || rePathWord.MatchString(r.Path) || entryFiles[strings.ToLower(name)] || ext == ".java" || ext == ".cs" && (name == "Program" || name == "Startup") ||
+		strings.HasSuffix("/"+file, "/config/routes.rb") { // the routes of all of Rails
 		return ""
 	}
-	if commonFiles[strings.ToLower(name)] {
+	if ext == ".cs" {
+		name = strings.TrimSuffix(name, "Endpoints") // MapGroup("/orders").MapOrdersEndpoints()
+	}
+	if commonFiles[strings.ToLower(name)] || ext == ".rs" && name == "mod" {
 		name = path.Base(path.Dir(file))
 	}
 	if commonFiles[strings.ToLower(name)] {
@@ -371,6 +379,9 @@ var commonHandlers = map[string]bool{
 // directory choose between the routes, and in doubt there are none. sure is false
 // when the names did not settle it.
 func (x *leadIndex) elsewhere(owner, name, file string) (routes []leadRoute, sure bool) {
+	if controller := railsControllerOf(file); controller != "" { // Rails finds it by its path
+		return keepRoutes(x.byHandler[name], func(r leadRoute) bool { return r.Handler == controller+"@"+name }), true
+	}
 	routes = slices.Clone(x.byHandler[name])
 	if owner != "" {
 		routes = append(routes, x.byHandler[owner]...)

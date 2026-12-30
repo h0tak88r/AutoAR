@@ -1284,7 +1284,9 @@ var (
 
 // ExtendTaskTimeout increases timeout_seconds and pushes deadline_at forward by
 // addSeconds (or sets deadline_at to now + addSeconds if the task already started)
-// for a non-terminal, bounded task.
+// for a non-terminal, bounded task. While the task is paused its clock stands at
+// paused_at: resuming credits the whole pause back onto deadline_at, so counting
+// from now() here would add the pause a second time.
 func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error) {
 	if addSeconds <= 0 {
 		return 0, nil, fmt.Errorf("seconds must be positive")
@@ -1295,8 +1297,8 @@ func (d *DB) ExtendTaskTimeout(id int64, addSeconds int) (int, *time.Time, error
 UPDATE tasks
    SET timeout_seconds = timeout_seconds + $2,
        deadline_at = CASE
-           WHEN deadline_at IS NOT NULL THEN GREATEST(deadline_at, now()) + make_interval(secs => $2)
-           WHEN first_run_at IS NOT NULL THEN now() + make_interval(secs => $2)
+           WHEN deadline_at IS NOT NULL THEN GREATEST(deadline_at, COALESCE(CASE WHEN paused THEN paused_at END, now())) + make_interval(secs => $2)
+           WHEN first_run_at IS NOT NULL THEN COALESCE(CASE WHEN paused THEN paused_at END, now()) + make_interval(secs => $2)
            ELSE NULL END
  WHERE id = $1
    AND deleted_at IS NULL

@@ -426,7 +426,7 @@ func workerTrafficBlock(recording bool) string {
 // sandboxDNSNote is the one wording of the sandbox DNS fact, shared by the
 // code-owned prompt block below, the planner egress-denials block and the
 // network_access tool description so the three never drift apart.
-const sandboxDNSNote = "DNS tools inside the sandbox (dig, nslookup, host, getent, getaddrinfo) have no resolver for DNS lookups and fail on them (SERVFAIL, getent rc=2, gaierror), though local entries such as localhost and 127.0.0.1 may still resolve from /etc/hosts; the task's egress proxy resolves names, so a local DNS resolution failure is not evidence that a host is unreachable or missing: do not record it as a blocked-target fact. Test reachability with an HTTP request or another proxy-routed tool."
+const sandboxDNSNote = "DNS tools inside the sandbox (dig, nslookup, host, getent, getaddrinfo) have no resolver for DNS lookups and fail on them (SERVFAIL, getent rc=2, gaierror), though local entries such as localhost and 127.0.0.1 may still resolve from /etc/hosts; the task's egress proxy resolves names, so a local DNS resolution failure is not evidence that a host is unreachable or missing: do not record it as a blocked-target fact. Test reachability with an HTTP request or another proxy-routed tool. Local DNS availability, proxied HTTP(S) reachability, and direct-origin certificate validation are separate results: when traffic capture is on, the proxy terminates TLS and presents its own certificate, so a successful proxied HTTPS request validates only the proxy-presented certificate, not the origin's, and under mandatory proxy routing direct-origin TLS is NOT TESTED - record it as NOT TESTED and close an accepted diagnostic with that limitation documented. With traffic capture off, the egress proxy is a plain CONNECT tunnel that preserves the origin certificate, and the client validates that origin certificate itself. Unless the operator explicitly requests external resolver testing, do not request external or alternate DNS resolver endpoints (for example dns.google or 8.8.8.8) to work around the missing local resolver; when an access request is pending, denied, or removed from scope, do not retry it or cycle through equivalent hosts or IPs. Never disable or bypass the configured proxy (for example with --noproxy or by clearing proxy environment variables), even when DNS or egress controls prevent a connection."
 
 // sandboxDNSBlock is the code-owned, non-editable sandbox DNS note appended to
 // the worker, planner and main-agent prompts (and to execution chat agents
@@ -723,6 +723,7 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "planning_continuations_error")
 	delete(data, "stagnation_warning")
 	delete(data, "unlocked_chains")
+	delete(data, "gap_chains")
 	delete(data, "hypothesis_reassessment")
 	delete(data, "host_cooldowns")
 	delete(data, "host_budget")
@@ -836,6 +837,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
 	base := append(tsx.DropUnconfiguredGhidraTools(tsx.DropCoverageTools(tsx.WorkerTools())), w.extraTools...)
 	base = withWireTools(ctx, tsx, base)
+	base = withProtocolVerifiers(ctx, tsx, base)
 	// Keep Glob and MultiEdit excluded. Grep uses the same root as Read.
 	base = append(base, workerDefaultTools(w.workDir)...)
 	base = dropUnavailablePyExec(ctx, base)

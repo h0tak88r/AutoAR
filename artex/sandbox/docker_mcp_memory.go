@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
 
@@ -30,7 +31,12 @@ func (b *DockerBackend) notifyMCPChange() {
 // Docker operations can hold cleanupMu across slow I/O. Wait for setup
 // only within the caller's deadline, without leaving a goroutine behind.
 func (tc *taskContainers) lockSetup(ctx context.Context) error {
-	if tc.cleanupMu.TryLock() {
+	return lockUntil(ctx, &tc.cleanupMu)
+}
+
+// lockUntil takes mu, or returns the error of ctx when that ends first.
+func lockUntil(ctx context.Context, mu *sync.Mutex) error {
+	if mu.TryLock() {
 		return nil
 	}
 	tick := time.NewTicker(10 * time.Millisecond)
@@ -40,7 +46,7 @@ func (tc *taskContainers) lockSetup(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
-			if tc.cleanupMu.TryLock() {
+			if mu.TryLock() {
 				return nil
 			}
 		}

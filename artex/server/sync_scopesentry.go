@@ -183,6 +183,11 @@ func (s *Server) syncSSDatasource(w http.ResponseWriter, r *http.Request) {
 		m = &db.MCPServer{Name: scopeSentryMCPName, Transport: "http", Env: json.RawMessage(`{"X-API-Key":""}`)}
 	}
 	if body.URL != "" {
+		// As in unmaskMCPEnv, keep stored headers only for the exact same URL.
+		if body.URL != m.URL && body.APIKey == "" && envHasValue(m.Env) {
+			writeErr(w, http.StatusBadRequest, "re-enter the API key when changing the ScopeSentry URL")
+			return
+		}
 		m.URL = body.URL
 	}
 	if body.APIKey != "" {

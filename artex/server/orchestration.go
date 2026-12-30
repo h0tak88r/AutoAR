@@ -40,6 +40,20 @@ func jsonResult(v any) (actool.Result, error) {
 // and Call its corresponding tool), reusing exactly the same logic; control tools (spawn/pause) call Manager/Engine directly.
 // Like the traffic tools, they are seeded into the tools table and bound per agent (visible only to agents they are bound to).
 
+// Read the current setting at assembly time. A catalog binding alone is
+// insufficient to advertise the external service.
+func (s *Server) dnslogToolEnabled() bool {
+	readCfg := s.dnslogCfgFn
+	if readCfg == nil {
+		if s.m == nil || s.m.pg == nil {
+			return false
+		}
+		readCfg = s.dnslogConfig
+	}
+	cfg, err := readCfg()
+	return err == nil && cfg.Enabled
+}
+
 // hostTools is the runtime host-tool provider fed to ToolAugment: traffic tools
 // (gated by capture) + cross-task orchestration tools + user-defined custom tools.
 // The second return is the names of custom tools flagged `deferred` (schema
@@ -49,9 +63,11 @@ func jsonResult(v any) (actool.Result, error) {
 //nolint:unused // used as the hostTools provider in wireAgentAugment
 func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
-	tools = append(tools, s.dnslogTool())
+	if s.dnslogToolEnabled() {
+		tools = append(tools, s.dnslogTool())
+	}
 	if s.m != nil && s.m.oob != nil && s.m.oob.store != nil {
-		tools = append(tools, s.oobProbeTool())
+		tools = append(tools, s.oobProbeTool(), s.oobCheckTool())
 	}
 	tools = append(tools, s.signupTools(ctx)...)
 	tools = append(tools, s.sessionTools(ctx)...)
@@ -389,12 +405,14 @@ func hostCoveredByScopeDomains(host string, scopeDomains []string) bool {
 	}
 	for _, entry := range scopeDomains {
 		if exact, ok := strings.CutPrefix(entry, "="); ok {
+			exact, _ = splitWireDomainPort(exact)
 			if h == db.DomainKey(exact) {
 				return true
 			}
 			continue
 		}
-		d := db.DomainKey(entry)
+		bare, _ := splitWireDomainPort(entry)
+		d := db.DomainKey(bare)
 		if d != "" && (h == d || strings.HasSuffix(h, "."+d)) {
 			return true
 		}

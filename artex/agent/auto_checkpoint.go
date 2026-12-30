@@ -225,15 +225,23 @@ func eachRecordedCall(ts *db.ExplorationStore, intentID int64, visit func(record
 }
 
 // platformRecordTools are the worker tools (lower case) whose calls are no work to
-// resume. Ghidra and the ingest tools analyse files, so they stay out of it.
+// resume. Ghidra, the ingest tools and the source tools analyse files, so they stay out
+// of it.
 func platformRecordTools() map[string]bool {
 	out := map[string]bool{"todowrite": true, "sleep": true, "ask_operator": true, "compress": true}
 	for _, tool := range (&ToolSet{}).WorkerTools() {
 		name := strings.ToLower(tool.Name())
+		if strings.HasPrefix(name, "code_") || name == "git_diff_surface" {
+			continue
+		}
 		// py_exec runs programs as Bash does, so its calls are work.
 		if name != "py_exec" && !strings.HasPrefix(name, "ghidra_") && !strings.HasPrefix(name, "ingest_") {
 			out[name] = true
 		}
+	}
+	// These change the list of tunnels. list_pivots and ad_attack_paths only answer questions.
+	for _, name := range []string{"register_pivot", "remove_pivot"} {
+		delete(out, name)
 	}
 	return out
 }

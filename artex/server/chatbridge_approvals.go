@@ -228,22 +228,22 @@ func (s *Server) approvalMessageForTransport(tr chatbridge.Transport, p db.ChatB
 }
 
 func (s *Server) approvalMessageForLimit(p db.ChatBridgePush, share bool, limit int) (string, bool) {
-	var secrets []string
+	var secrets []db.TaskSecret
 	if share && s != nil && s.m != nil && s.m.PG() != nil {
 		secrets = s.bridgeTaskSecrets(p.TaskID)
 	}
 	return s.approvalMessageWithSecretsLimit(p, share, secrets, limit)
 }
 
-func (s *Server) approvalMessageWithSecrets(p db.ChatBridgePush, share bool, secrets []string) (string, bool) {
+func (s *Server) approvalMessageWithSecrets(p db.ChatBridgePush, share bool, secrets []db.TaskSecret) (string, bool) {
 	return s.approvalMessageWithSecretsLimit(p, share, secrets, chatbridge.DefaultTextLimit)
 }
 
-func (s *Server) approvalMessageWithSecretsLimit(p db.ChatBridgePush, share bool, secrets []string, limit int) (string, bool) {
+func (s *Server) approvalMessageWithSecretsLimit(p db.ChatBridgePush, share bool, secrets []db.TaskSecret, limit int) (string, bool) {
 	return formatApprovalMessage(p, share, secrets, s.bridgeApprovalsLink(), limit)
 }
 
-func formatApprovalMessage(p db.ChatBridgePush, share bool, secrets []string, link string, limit int) (string, bool) {
+func formatApprovalMessage(p db.ChatBridgePush, share bool, secrets []db.TaskSecret, link string, limit int) (string, bool) {
 	if limit <= 0 {
 		limit = chatbridge.DefaultTextLimit
 	}
@@ -437,7 +437,7 @@ func appendApprovalTargets(b *strings.Builder, audit *db.InterceptAudit) bool {
 // escaping blind spots), masks fields whose keys name credentials, and renders
 // a single-line summary capped at chatBridgeApprovalExcerpt runes. changed is
 // true whenever any value was redacted, omitted, truncated, or unparseable.
-func approvalInputExcerpt(raw json.RawMessage, secrets []string) (string, bool) {
+func approvalInputExcerpt(raw json.RawMessage, secrets []db.TaskSecret) (string, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) || bytes.Equal(trimmed, []byte("null")) {
 		return "", false
@@ -455,9 +455,9 @@ func approvalInputExcerpt(raw json.RawMessage, secrets []string) (string, bool) 
 		return out, true
 	}
 	rendered, changed := formatApprovalValue(val, secrets, false, true)
-	longSecrets := make([]string, 0, len(secrets))
+	longSecrets := make([]db.TaskSecret, 0, len(secrets))
 	for _, s := range secrets {
-		if s = strings.TrimSpace(s); utf8.RuneCountInString(s) >= 4 {
+		if s.Value = strings.TrimSpace(s.Value); utf8.RuneCountInString(s.Value) >= 4 {
 			longSecrets = append(longSecrets, s)
 		}
 	}
@@ -477,7 +477,7 @@ func approvalInputExcerpt(raw json.RawMessage, secrets []string) (string, bool) 
 	return rendered, changed
 }
 
-func formatApprovalValue(val any, secrets []string, forceMask, topLevel bool) (string, bool) {
+func formatApprovalValue(val any, secrets []db.TaskSecret, forceMask, topLevel bool) (string, bool) {
 	switch v := val.(type) {
 	case nil:
 		return "null", false
@@ -556,12 +556,12 @@ func approvalInlineString(s string) string {
 	return r.Replace(s)
 }
 
-func approvalReasonExcerpt(p db.ChatBridgePush, secrets []string) string {
+func approvalReasonExcerpt(p db.ChatBridgePush, secrets []db.TaskSecret) string {
 	out, _ := approvalReasonExcerptCheck(p, secrets)
 	return out
 }
 
-func approvalReasonExcerptCheck(p db.ChatBridgePush, secrets []string) (string, bool) {
+func approvalReasonExcerptCheck(p db.ChatBridgePush, secrets []db.TaskSecret) (string, bool) {
 	if p.TargetKey == "" {
 		return chatbridge.SafeTextCheck(oneLine(p.Reason), secrets, chatBridgeApprovalExcerpt)
 	}

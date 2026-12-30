@@ -489,12 +489,16 @@ func TestUpstreamProxyFailureIsMarkedForTheRecorder(t *testing.T) {
 	throughUpstream(t, pol, "http", netip.MustParseAddrPort("127.0.0.1:1"), false)
 	leg := NewEgressProxy(pol)
 	leg.FromRecorder = true
+	leg.CaptureDirectToken = testCaptureToken
 	addr := serveWire(t, leg)
-	marker := base64.StdEncoding.EncodeToString([]byte(HostOverrideUser + ":v.example"))
+	// The direct leg requires the capture token on every request, so each carries
+	// it (the recording proxy does the same); the third also overrides the Host.
+	tokenAuth := directLegAuth("", testCaptureToken)
+	overrideAuth := directLegAuth("v.example", testCaptureToken)
 	for _, request := range []string{
-		"CONNECT allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
-		"GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\n\r\n",
-		"POST http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nProxy-Authorization: Basic " + marker +
+		"CONNECT allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\nProxy-Authorization: " + tokenAuth + "\r\n\r\n",
+		"GET http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nProxy-Authorization: " + tokenAuth + "\r\n\r\n",
+		"POST http://allowed.example/ HTTP/1.1\r\nHost: allowed.example\r\nProxy-Authorization: " + overrideAuth +
 			"\r\nContent-Length: 1000000\r\n\r\n" + strings.Repeat("x", 1000000),
 	} {
 		c := dialWire(t, addr)
@@ -781,10 +785,23 @@ func TestDockerProxyUpstreamProxyEnv(t *testing.T) {
 		if _, err := NewEgressPolicy("n1", nil, ParseCSV(f.envValue("ARTEX_SCOPE_CIDRS")), nil); err == nil || !strings.Contains(err.Error(), EgressNeedsUpstream) {
 			t.Errorf("the scope of an older image: %v, want an error that shows the entry", err)
 		}
+		tokA := ""
+		for _, kv := range direct {
+			if strings.HasPrefix(kv, EnvPanelDialToken+"=") {
+				tokA = strings.TrimPrefix(kv, EnvPanelDialToken+"=")
+			}
+		}
+		tokB := f.envValue(EnvPanelDialToken)
+		if !IsValidPanelDialToken(tokA) || !IsValidPanelDialToken(tokB) || tokA == tokB {
+			t.Errorf("panel dial tokens should be valid and unique per proxy: %q vs %q", tokA, tokB)
+		}
 		want := slices.Clone(direct)
 		for i, kv := range want {
 			if strings.HasPrefix(kv, "ARTEX_SCOPE_CIDRS=") {
 				want[i] = kv + "," + EgressNeedsUpstream
+			}
+			if strings.HasPrefix(kv, EnvPanelDialToken+"=") {
+				want[i] = EnvPanelDialToken + "=" + tokB
 			}
 		}
 		if want = append(want, EnvEgressUpstreamProxy+"="+value); !slices.Equal(f.env, want) {

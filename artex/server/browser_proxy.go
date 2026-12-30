@@ -338,7 +338,7 @@ func (m *Manager) browserTaskScopeAllowsHost(ctx context.Context, taskID, host s
 	if err != nil {
 		return false
 	}
-	return pol.HostInScope(host)
+	return pol.HostInAnyPortScope(host)
 }
 
 func browserHostFromEndpoint(raw string) string {

@@ -448,63 +448,71 @@ func TestClosingAnswerHasOneConnectionHeader(t *testing.T) {
 func TestDirectLegTakesTheHostFromTheRecorder(t *testing.T) {
 	pol, _ := captureTestPolicy(t)
 	origin, seen := wireOrigin(t)
-	closed, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = closed.Close()
+	b64 := func(host string) string { return base64.RawURLEncoding.EncodeToString([]byte(host)) }
 	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
-	send := func(direct bool, target, auth string) (*http.Response, error) {
+	send := func(fromRecorder bool, target, auth string) (*http.Response, error) {
 		p := NewEgressProxy(pol)
-		p.FromRecorder = direct
+		p.FromRecorder = fromRecorder
+		if fromRecorder {
+			p.CaptureDirectToken = testCaptureToken
+		}
 		conn := dialWire(t, serveWire(t, p))
-		fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n", target, target, auth)
+		if auth == "" {
+			fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+		} else {
+			fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n", target, target, auth)
+		}
 		return http.ReadResponse(bufio.NewReader(conn), nil)
 	}
-	for _, c := range []struct {
-		name, auth string
-		direct     bool
-		host       string
-		closes     bool
-	}{
-		{"direct leg", basic(HostOverrideUser + ":app.example:81"), true, "app.example:81", true},
-		{"worker's leg", basic(HostOverrideUser + ":app.example"), false, origin, false},
-		{"other credentials", basic("artex-call:app.example"), true, origin, false},
-		{"other scheme", "Bearer x", true, origin, false},
-		{"not base64", "Basic !", true, origin, false},
+	nothingReached := func(name string) {
+		select {
+		case got := <-seen:
+			t.Errorf("%s: the target was reached: %q", name, got)
+		default:
+		}
+	}
+
+	// Valid token with a Host override: the direct leg takes the override and
+	// reaches the target, which gets that Host.
+	if resp, err := send(true, origin, directLegAuth("app.example:81", testCaptureToken)); err != nil || resp.StatusCode != 200 || !resp.Close {
+		t.Fatalf("valid token with a Host override: %+v %v", resp, err)
+	}
+	if got := <-seen; got != "GET / host=app.example:81 body=0" {
+		t.Errorf("Host override: the target got %q", got)
+	}
+	// Valid token, no override: the target gets the URL host.
+	if resp, err := send(true, origin, directLegAuth("", testCaptureToken)); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("valid token, no override: %+v %v", resp, err)
+	}
+	if got := <-seen; got != "GET / host="+origin+" body=0" {
+		t.Errorf("no override: the target got %q", got)
+	}
+	// Not the direct leg (not FromRecorder): the marker is ignored and no token
+	// is required; the target gets the URL host.
+	if resp, err := send(false, origin, basic(HostOverrideUser+":"+b64("app.example")+":"+testCaptureToken)); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("worker's leg: %+v %v", resp, err)
+	}
+	if got := <-seen; got != "GET / host="+origin+" body=0" {
+		t.Errorf("worker's leg: the target got %q", got)
+	}
+	if HostOverrideUser != "artex-host" {
+		t.Error("the direct-leg marker user changed")
+	}
+
+	// A request to the direct leg without the valid token is refused before the
+	// target is dialled, so the target is never reached.
+	for _, c := range []struct{ name, auth string }{
+		{"no token", ""},
+		{"wrong token", directLegAuth("", "WRONGTOKEN0000000")},
+		{"wrong user", basic("artex-call:" + b64("") + ":" + testCaptureToken)},
+		{"other scheme", "Bearer x"},
+		{"not base64", "Basic !"},
 	} {
-		resp, err := send(c.direct, origin, c.auth)
-		if err != nil || resp.StatusCode != 200 || resp.Close != c.closes {
-			t.Fatalf("%s: %+v %v", c.name, resp, err)
+		resp, err := send(true, origin, c.auth)
+		if err != nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s: %+v %v, want 403", c.name, resp, err)
 		}
-		if got := <-seen; got != "GET / host="+c.host+" body=0" {
-			t.Errorf("%s: the target got %q", c.name, got)
-		}
-	}
-	if err := pol.SetDeny([]DenyRule{{Kind: "exact_domain", Pattern: "admin.example"}}); err != nil {
-		t.Fatal(err)
-	}
-	mute, err := net.Listen("tcp", "127.0.0.1:0") // accepts, and closes without an answer
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mute.Close()
-	go func() {
-		for {
-			c, err := mute.Accept()
-			if err != nil {
-				return
-			}
-			_ = c.Close()
-		}
-	}()
-	for _, c := range [][2]string{{mute.Addr().String(), "app.example"}, {"192.0.2.1", "app.example"}, {closed.Addr().String(), "app.example"}, {origin, "admin.example"}} {
-		if resp, err := send(true, c[0], basic(HostOverrideUser+":"+c[1])); err == nil {
-			t.Errorf("%s as %s: answered %d, want the connection closed", c[0], c[1], resp.StatusCode)
-		}
-	}
-	if resp, err := send(true, closed.Addr().String(), "Bearer x"); err != nil || resp.StatusCode != http.StatusBadGateway {
-		t.Errorf("without a Host of its own: %+v %v", resp, err)
+		nothingReached(c.name)
 	}
 }
 

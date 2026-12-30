@@ -44,11 +44,11 @@ func checkProjectInvariant(kind string) error {
 }
 
 // ownFactSubtype reports whether the payload is of a subtype that is not an
-// observation of its own, which a project invariant still is.
+// observation of its own, which a project invariant and a functional gadget still are.
 func ownFactSubtype(p map[string]any) bool {
 	subtype, _ := p["subtype"].(string)
 	subtype = strings.TrimSpace(subtype)
-	return subtype != "" && subtype != db.FactSubtypeProjectInvariant
+	return subtype != "" && subtype != db.FactSubtypeProjectInvariant && subtype != db.FactSubtypeFunctionalGadget
 }
 
 type projectInvariant struct {

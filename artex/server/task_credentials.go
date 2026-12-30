@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/Autumn-27/artex/db"
@@ -15,16 +16,25 @@ import (
 
 // taskCredentialDTO masks the password server-side; an empty password stays
 // empty (the "agent generates" mode). Agent tools read the stored value directly.
+// Every other secret of the account is masked the same way.
 func taskCredentialDTO(c db.TaskCredential) map[string]any {
 	pass := c.Password
 	if pass != "" {
 		pass = notify.MaskedPrefix
 	}
-	return map[string]any{
+	out := map[string]any{
 		"id": c.ID, "task_id": c.TaskID, "domain": c.Domain, "username": c.Username,
 		"password": pass, "source": c.Source, "note": c.Note,
 		"created_at": c.CreatedAt, "updated_at": c.UpdatedAt,
 	}
+	if len(c.Secrets) > 0 {
+		secrets := slices.Clone(c.Secrets)
+		for i := range secrets {
+			secrets[i].Value = notify.MaskedPrefix
+		}
+		out["secrets"] = secrets
+	}
+	return out
 }
 
 func (s *Server) taskCredentialTaskID(w http.ResponseWriter, r *http.Request) (int64, bool) {
@@ -72,12 +82,14 @@ func (s *Server) addTaskCredential(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "password is a masked placeholder; enter the real password")
 		return
 	}
+	in, err := req.input()
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	// source=user: manual adds from the UI (e.g. relaying an OTP-verified account).
 	// An empty password stays allowed here — the "agent generates" mode.
-	c, err := s.m.PG().UpsertTaskCredential(id, db.TaskCredentialInput{
-		Domain: req.Domain, Username: req.Username, Password: req.Password,
-		Source: "user", Note: req.Note,
-	})
+	c, err := s.m.PG().UpsertTaskCredential(id, in)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return

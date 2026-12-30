@@ -350,7 +350,7 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 			if err != nil || port <= 0 || port > 65535 {
 				return nil, fmt.Errorf("sandbox enrich blocked invalid port %q", portStr)
 			}
-			ip, err := policy.ResolveAndCheck(ctx, host)
+			ip, err := policy.ResolveAndCheckPort(ctx, host, port)
 			if err != nil {
 				return nil, fmt.Errorf("sandbox enrich blocked: %w", err)
 			}

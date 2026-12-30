@@ -53,8 +53,8 @@ func TestEgressDenialsKeepsLastDecisionAndMarksGrants(t *testing.T) {
 	}
 }
 
-// The entry before a hop through the operator's upstream proxy is an allowed
-// connection: no refusal, and the end of an older one.
+// The entry before a hop through the operator's upstream proxy or a tunnel of the
+// task is an allowed connection: no refusal, and the end of an older one.
 func TestEgressDenialsAndTheUpstreamProxy(t *testing.T) {
 	t.Parallel()
 	entries := []sandbox.EgressLogEntry{
@@ -62,6 +62,10 @@ func TestEgressDenialsAndTheUpstreamProxy(t *testing.T) {
 		{TS: "2026-12-11T02:12:20Z", Host: "a.example", Decision: sandbox.EgressDecisionUpstreamProxy},
 		{TS: "2026-12-11T02:12:21Z", Host: "b.example", Decision: sandbox.EgressDecisionUpstreamProxy},
 		{TS: "2026-12-11T02:12:22Z", Host: "b.example", Decision: sandbox.EgressDecisionUpstreamProxyError},
+		{TS: "2026-12-11T02:12:23Z", Host: "10.20.0.5", Decision: "deny"},
+		{TS: "2026-12-11T02:12:24Z", Host: "10.20.0.5", Decision: sandbox.EgressDecisionTunnel},
+		{TS: "2026-12-11T02:12:25Z", Host: "10.20.0.6", Decision: "deny"},
+		{TS: "2026-12-11T02:12:26Z", Host: "10.20.0.6", Decision: sandbox.EgressDecisionTunnelError},
 	}
 	if got := egressDenials(entries, nil); len(got) != 0 {
 		t.Fatalf("refused hosts %+v, want none", got)

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -95,6 +96,20 @@ const (
 	MaxCaptureCAPEMBytes = 16 << 10
 	// MaxCaptureTokenBytes bounds ExecCapture.Token.
 	MaxCaptureTokenBytes = 128
+
+	// Panel-to-egress-proxy raw-TCP CONNECT channel (docs/SANDBOX.md).
+	// Panel-executed target dialers open authenticated raw TCP CONNECT tunnels
+	// through artex-egress-<id> on DefaultPanelDialPort instead of dialling
+	// target hosts directly from the panel network namespace.
+	EnvPanelDialPort        = "ARTEX_PANEL_DIAL_PORT"
+	EnvPanelDialToken       = "ARTEX_PANEL_DIAL_TOKEN"
+	DefaultPanelDialPort    = 3130
+	PanelDialUser           = "panel"
+	PanelDialToolHeader     = "X-Artex-Tool"
+	PanelDialPinnedIPHeader = "X-Artex-Pinned-IP"
+	PanelDialAuthErrHeader  = "X-Artex-Auth-Error"
+	MinPanelDialTokenLen    = 32
+	MaxPanelDialTokenLen    = 128
 
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
@@ -264,6 +279,9 @@ type ExecRequest struct {
 	// worker trusts the recording CA; otherwise it only drops the panel's CA
 	// variables, whose paths do not exist in the worker.
 	Capture *ExecCapture `json:"capture,omitempty"`
+	// Tunnels replaces the tunnels of the task once the command has ended, an empty
+	// list removes them. Without it, or when the call fails, they stay as they are.
+	Tunnels *[]Tunnel `json:"tunnels,omitempty"`
 	// WorkerMemoryProfile selects the task's worker memory profile; empty means
 	// standard. Heavy is only accepted when configured on the runner.
 	WorkerMemoryProfile WorkerMemoryProfile `json:"worker_memory_profile,omitempty"`
@@ -303,6 +321,9 @@ type ExecResponse struct {
 	// which grows whenever its address can change. 0 (an older runner) means
 	// unknown.
 	ProxyRevision int64 `json:"proxy_revision,omitempty"`
+	// TunnelsRouted confirms that the egress proxy uses the Tunnels of the request.
+	// An older runner and the Kubernetes backend do not set it.
+	TunnelsRouted bool `json:"tunnels_routed,omitempty"`
 }
 
 // KillResponse is the response body for POST /v1/tasks/{id}/kill.
@@ -318,6 +339,32 @@ type CancelExecResponse struct {
 // DeleteResponse is the response body for DELETE /v1/tasks/{id}.
 type DeleteResponse struct {
 	Deleted bool `json:"deleted"`
+}
+
+// EgressDialRequest is the request body for POST /v1/tasks/{id}/egress-dial.
+// It reconciles the task's egress proxy with the latest scope, deny rules, and
+// capture state so panel-executed target tools traverse the exact same
+// per-task egress proxy as worker commands.
+type EgressDialRequest struct {
+	ScopeDomains []string     `json:"scope_domains,omitempty"`
+	ScopeCIDRs   []string     `json:"scope_cidrs,omitempty"`
+	DenyRules    []DenyRule   `json:"deny_rules,omitempty"`
+	Capture      *ExecCapture `json:"capture,omitempty"`
+}
+
+// EgressDialResponse is the response body for POST /v1/tasks/{id}/egress-dial.
+// Addr is the host:port of the task's egress proxy panel-dial listener
+// reachable from the panel, and Token is the per-task secret required in
+// Proxy-Authorization: Basic base64("panel:<token>").
+type EgressDialResponse struct {
+	Addr  string `json:"addr"`
+	Token string `json:"token"`
+}
+
+// EgressDialRunner is an optional Backend extension implemented by backends
+// that support panel-to-egress-proxy raw TCP CONNECT tunnels.
+type EgressDialRunner interface {
+	EnsureEgressDial(ctx context.Context, taskID string, req EgressDialRequest) (EgressDialResponse, error)
 }
 
 // A worker keeps its opaque identity when a new runner adopts it. An entry

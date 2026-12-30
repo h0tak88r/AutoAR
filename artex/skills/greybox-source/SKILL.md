@@ -59,6 +59,27 @@ jq '{repo_name, languages, stats, routes_count: (.routes | length), sinks_count:
    - Record outcomes with `record_coverage` reusing the exact seeded `surface`,
      `risk_area`, `vector`, and `actor` verbatim.
 
+## Questions about the code
+
+These worker tools read a source tree in the working directory or in
+`../shared`. Use them before reading whole files:
+
+- `code_symbols`: where a function is, and which functions requests reach.
+- `code_callgraph`: which routes reach a function or the line of a dangerous call
+  (`callers`), or what a handler does (`callees`).
+- `code_taint_slice`: the way of a request value to a dangerous call, for a sink of
+  the surface or one that you name.
+- `code_auth_matrix`: routes without the check that their neighbours have. Pass
+  `target_host` to get them as leads.
+- `git_diff_surface`: what changed between two versions or in a patch, for a target
+  that was updated or an advisory with a fix.
+
+Their answers are places to read and to test. Confirm on the running target before
+you report anything.
+
+The Python script reads Go, Python, JavaScript, TypeScript, Java and PHP. For C,
+C++, Rust, C# and Ruby call `ingest_source_surface` with `source_dir`.
+
 ## Safety and evidence
 
 - Never paste raw secret values into notes, facts, or findings. All

@@ -154,6 +154,9 @@ type kubeTask struct {
 	proxyUID      string
 	proxyIP       string // ClusterIP of the per-task proxy Service
 	proxyCreated  int64  // the Service's creation time, which orders its ClusterIPs
+	// panelDialToken is the per-task cryptographic token passed to the current
+	// proxy pod as ARTEX_PANEL_DIAL_TOKEN (never persisted in pod annotations).
+	panelDialToken string
 	// capture and captureToken record the traffic capture chain state of the
 	// task's current proxy pod and NetworkPolicy.
 	capture      bool
@@ -162,8 +165,11 @@ type kubeTask struct {
 	// configured SELinux level: its pods are replaced on first use.
 	selinuxStale bool
 	// verified is set once this process has applied the task's policies and
-	// probed its network; adopted tasks (Recover) are re-checked on first use.
-	verified bool
+	// probed both worker and proxy networks; adopted tasks (Recover) are
+	// re-checked on first use. proxyVerified is set once the proxy pod and its
+	// policy probes have passed (even if no worker pod has been created yet).
+	verified      bool
+	proxyVerified bool
 
 	workerMemory   kubeWorkerMemory
 	heavyExecs     *atomic.Int64 // per pod, shared across snapshots of this generation
@@ -370,6 +376,16 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	if cfg.PodReadyTimeout <= 0 {
 		cfg.PodReadyTimeout = kubeDefaultTimeout
 	}
+	if len(cfg.CapturePodLabels) > 0 {
+		cloned := make(map[string]string, len(cfg.CapturePodLabels))
+		for k, v := range cfg.CapturePodLabels {
+			if strings.TrimSpace(k) == "" {
+				return nil, errors.New("kubernetes backend: capture pod label key must not be empty")
+			}
+			cloned[k] = v
+		}
+		cfg.CapturePodLabels = cloned
+	}
 	cfg.CaptureUpstream = strings.TrimSpace(cfg.CaptureUpstream)
 	capturePort := 0
 	if cfg.CaptureUpstream != "" {
@@ -384,14 +400,6 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 		if len(cfg.CapturePodLabels) == 0 {
 			return nil, errors.New("kubernetes backend: capture pod labels are required when capture upstream is set")
 		}
-		cloned := make(map[string]string, len(cfg.CapturePodLabels))
-		for k, v := range cfg.CapturePodLabels {
-			if strings.TrimSpace(k) == "" {
-				return nil, errors.New("kubernetes backend: capture pod label key must not be empty")
-			}
-			cloned[k] = v
-		}
-		cfg.CapturePodLabels = cloned
 		capturePort = p
 	}
 
@@ -824,6 +832,10 @@ func (b *KubernetesBackend) prepareDirs(taskID string) {
 		}
 		_ = os.Chown(dir, WorkerUID, WorkerGID)
 	}
+	auditFile := filepath.Join(b.cfg.AuditRoot, taskID, "egress.jsonl")
+	if fi, err := os.Lstat(auditFile); err == nil && fi.Mode().IsRegular() {
+		_ = os.Chown(auditFile, WorkerUID, WorkerGID)
+	}
 	if b.cfg.CaptureUpstream != "" {
 		if err := os.MkdirAll(b.localCaptureDir(taskID), 0o755); err != nil {
 			log.Printf("[runner] mkdir %s: %v", b.localCaptureDir(taskID), err)
@@ -913,6 +925,15 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 	spec := b.basePodSpec()
 	// ndots 1: scope names are looked up as given, not first as *.svc.cluster.local.
 	spec["dnsConfig"] = map[string]any{"options": []any{map[string]any{"name": "ndots", "value": "1"}}}
+	panelToken := kt.panelDialToken
+	if !IsValidPanelDialToken(panelToken) {
+		var terr error
+		panelToken, terr = newPanelDialToken()
+		if terr != nil {
+			return nil, terr
+		}
+		kt.panelDialToken = panelToken
+	}
 	env := []any{
 		map[string]any{"name": "ARTEX_TASK_ID", "value": kt.taskID},
 		map[string]any{"name": "ARTEX_SCOPE_DOMAINS", "value": strings.Join(scopeDomains, ",")},
@@ -922,10 +943,13 @@ func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains,
 		map[string]any{"name": "ARTEX_EGRESS_LOG_PATH", "value": "/audit/egress.jsonl"},
 		map[string]any{"name": "ARTEX_NEVER_CIDRS", "value": b.neverList()},
 		map[string]any{"name": "ARTEX_DENY_RULES", "value": denyJSON},
+		map[string]any{"name": EnvPanelDialPort, "value": strconv.Itoa(DefaultPanelDialPort)},
+		map[string]any{"name": EnvPanelDialToken, "value": panelToken},
 	}
 	ports := []any{
 		map[string]any{"name": "http-proxy", "containerPort": DefaultProxyPort, "protocol": "TCP"},
 		map[string]any{"name": "socks", "containerPort": DefaultSocksPort, "protocol": "TCP"},
+		map[string]any{"name": "panel-dial", "containerPort": DefaultPanelDialPort, "protocol": "TCP"},
 	}
 	if kt.capture {
 		env = append(env,
@@ -1067,6 +1091,7 @@ func (b *KubernetesBackend) proxyServiceObj(name string, kt *kubeTask) map[strin
 			"ports": []any{
 				map[string]any{"name": "http-proxy", "port": DefaultProxyPort, "targetPort": DefaultProxyPort, "protocol": "TCP"},
 				map[string]any{"name": "socks", "port": DefaultSocksPort, "targetPort": DefaultSocksPort, "protocol": "TCP"},
+				map[string]any{"name": "panel-dial", "port": DefaultPanelDialPort, "targetPort": DefaultPanelDialPort, "protocol": "TCP"},
 			},
 		},
 	}
@@ -1152,6 +1177,12 @@ scope:
 		"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.taskLabels(kt, ComponentWorker)}}},
 		"ports": proxyPorts(),
 	}}
+	if len(b.cfg.CapturePodLabels) > 0 {
+		ingress = append(ingress, map[string]any{
+			"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.cfg.CapturePodLabels}}},
+			"ports": []any{map[string]any{"protocol": "TCP", "port": DefaultPanelDialPort}},
+		})
+	}
 	if kt.capture {
 		ingress = append(ingress, map[string]any{
 			"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": b.cfg.CapturePodLabels}}},
@@ -1188,21 +1219,24 @@ func configPrefix(c string) (netip.Prefix, error) {
 	return p.Masked(), nil
 }
 
-// scopePrefixes parses scope CIDRs and IPs; ValidateExecRequest
-// (sandbox/validate.go) checks and canonicalizes entries.
+// scopePrefixes parses scope CIDRs and IPs (including optional :port suffixes);
+// ValidateExecRequest (sandbox/validate.go) checks and canonicalizes entries.
 // An IPv4-mapped prefix is read as the IPv4 range it maps, so the private-range
-// filter and the never-reachable excepts apply to it.
+// filter and the never-reachable excepts apply to it. Duplicate prefixes (for
+// example two ports on the same host) are deduplicated for NetworkPolicy blocks.
 func scopePrefixes(cidrs []string) []netip.Prefix {
 	var out []netip.Prefix
+	seen := make(map[netip.Prefix]struct{}, len(cidrs))
 	for _, c := range cidrs {
-		if p, err := netip.ParsePrefix(c); err == nil {
-			if p.Addr().Is4In6() && p.Bits() >= 96 {
-				p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
-			}
-			out = append(out, p.Masked())
-		} else if a, err := netip.ParseAddr(c); err == nil {
-			out = append(out, netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
+		p, _, _, err := parseScopeCIDREntry(c)
+		if err != nil {
+			continue
 		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
 	}
 	return out
 }
@@ -1549,7 +1583,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 			kt.workerMemory.limitMiB = b.cfg.WorkerHeavyMemoryMiB
 		}
 	}
-	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keepWorker, scopeDomains, scopeCIDRs, denyRules); err != nil {
+	if err := b.setupTask(ctx, kt, sh, keep && proxyOK, keepWorker, true, scopeDomains, scopeCIDRs, denyRules); err != nil {
 		// Leave nothing half-built behind, even when ctx was cancelled.
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		defer cancel()
@@ -1568,6 +1602,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 		return nil, err
 	}
 	kt.verified = true
+	kt.proxyVerified = true
 	kt.cleanupPending = false
 	kt.selinuxStale = false
 	kt.workerLandlock = b.LandlockMode()
@@ -1578,7 +1613,114 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	return admit()
 }
 
-func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
+// EnsureEgressDial ensures the task's egress proxy pod, Service, and
+// NetworkPolicies are up to date with req and returns the ClusterIP address
+// for DefaultPanelDialPort along with the per-task panel-dial secret. It does
+// not create a worker pod so it never fixes a task's worker memory profile
+// ahead of Exec.
+func (b *KubernetesBackend) EnsureEgressDial(ctx context.Context, taskID string, req EgressDialRequest) (EgressDialResponse, error) {
+	if err := kubeTaskID(taskID); err != nil {
+		return EgressDialResponse{}, err
+	}
+	if len(b.cfg.CapturePodLabels) == 0 {
+		return EgressDialResponse{}, fmt.Errorf("%w: kubernetes backend requires ARTEX_KUBE_CAPTURE_LABELS (panel pod labels) for panel egress dial", ErrBadRequest)
+	}
+	req.ScopeCIDRs = b.scopeForCluster(req.ScopeCIDRs)
+	capture := req.Capture != nil
+	var state *captureRequest
+	if capture {
+		state = &captureRequest{on: true, token: req.Capture.Token, caPEM: req.Capture.CACertPEM}
+	} else {
+		state = &captureRequest{on: false}
+	}
+
+	unlock, stopped := b.lockTask(taskID)
+	defer unlock()
+	if stopped {
+		return EgressDialResponse{}, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, taskID)
+	}
+
+	kt := &kubeTask{taskID: taskID, hash: kubeTaskHash(taskID)}
+	if cur := b.getTask(taskID); cur != nil {
+		if cur.cleanupPending {
+			if _, err := b.cleanupTask(ctx, cur.hash, cur.pendingPod); err != nil {
+				return EgressDialResponse{}, err
+			}
+			b.setTask(taskID, nil)
+		} else {
+			cp := *cur
+			kt = &cp
+		}
+	}
+	captureOn := state.on && b.cfg.CaptureUpstream != ""
+	captureToken := ""
+	if captureOn {
+		captureToken = state.token
+	}
+	rawScope := scopeFingerprint(req.ScopeDomains, req.ScopeCIDRs, req.DenyRules)
+	if captureOn {
+		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
+	}
+	if b.cfg.SELinuxLevel != "" {
+		rawScope += "|selinux=" + b.cfg.SELinuxLevel
+	}
+	sh := sha256Hex(rawScope)
+	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID, kubeWorkerMemory{})
+	if err != nil {
+		return EgressDialResponse{}, err
+	}
+	if captureOn && state != nil {
+		if err := b.writeCaptureCA(taskID, state.caPEM); err != nil {
+			return EgressDialResponse{}, fmt.Errorf("write capture CA: %w", err)
+		}
+	}
+	if kt.proxyVerified && kt.scopeHash == sh && kt.proxyIP != "" && proxyOK && IsValidPanelDialToken(kt.panelDialToken) {
+		return EgressDialResponse{
+			Addr:  net.JoinHostPort(kt.proxyIP, strconv.Itoa(DefaultPanelDialPort)),
+			Token: kt.panelDialToken,
+		}, nil
+	}
+	workerOK := false
+	if kt.workerPod != "" {
+		workerOK, err = b.podAlive(ctx, kt.workerPod, kt.workerUID, kt.workerMemory)
+		if err != nil {
+			return EgressDialResponse{}, err
+		}
+	}
+	kt.capture = captureOn
+	kt.captureToken = captureToken
+	keep := kt.scopeHash == sh && !kt.selinuxStale
+	keepProxy := keep && proxyOK && IsValidPanelDialToken(kt.panelDialToken)
+	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode() && (!captureOn || kt.workerCapture)
+	if !keepWorker {
+		kt.verified = false
+		kt.workerPod, kt.workerUID, kt.heavyExecs = "", "", nil
+		kt.workerMemory = kubeWorkerMemory{}
+	}
+	kt.proxyVerified = false
+	if err := b.setupTask(ctx, kt, sh, keepProxy, keepWorker, false, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules); err != nil {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if _, cerr := b.cleanupTask(cctx, kt.hash, kt.pendingPod); cerr != nil {
+			log.Printf("[runner] cleanup after failed proxy setup of task %s: %v", taskID, cerr)
+			err = fmt.Errorf("proxy setup failed: %v; cleanup failed: %w", err, cerr)
+			b.setTask(taskID, &kubeTask{taskID: taskID, hash: kt.hash, cleanupPending: true, pendingPod: kt.pendingPod})
+		} else {
+			b.setTask(taskID, nil)
+		}
+		return EgressDialResponse{}, err
+	}
+	kt.proxyVerified = true
+	kt.cleanupPending = false
+	kt.selinuxStale = false
+	b.setTask(taskID, kt)
+	return EgressDialResponse{
+		Addr:  net.JoinHostPort(kt.proxyIP, strconv.Itoa(DefaultPanelDialPort)),
+		Token: kt.panelDialToken,
+	}, nil
+}
+
+func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh string, keepProxy, keepWorker, wantWorker bool, scopeDomains, scopeCIDRs []string, denyRules []DenyRule) error {
 	b.prepareDirs(kt.taskID)
 	name := func(prefix string) string { return prefix + kt.hash }
 
@@ -1637,6 +1779,9 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 			return err
 		}
 		err := b.create(context.WithoutCancel(ctx), "pods", obj, created)
+		if errors.Is(err, errKubeTokenEmpty) {
+			return err // token validation failed before the request was sent
+		}
 		if err != nil || created.Metadata.UID == "" {
 			var apiErr *kubeAPIError
 			if errors.As(err, &apiErr) && apiErr.Code >= 400 && apiErr.Code < 500 && apiErr.Code != http.StatusRequestTimeout {
@@ -1653,6 +1798,11 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 	if !keepProxy {
 		var created kubePod
 		kt.scopeHash = sh
+		panelToken, err := newPanelDialToken()
+		if err != nil {
+			return err
+		}
+		kt.panelDialToken = panelToken
 		n := kubePodName("artex-p-", kt.hash, kt.proxyPod)
 		obj, err := b.proxyPodObj(n, kt, scopeDomains, scopeCIDRs, denyRules)
 		if err != nil {
@@ -1663,7 +1813,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 		}
 		kt.proxyPod, kt.proxyUID = n, created.Metadata.UID
 	}
-	if !keepWorker {
+	if wantWorker && !keepWorker {
 		n := kubePodName("artex-w-", kt.hash, kt.workerPod)
 		var created kubePod
 		if err := createPod(n, ComponentWorker, b.workerPodObj(n, kt), &created); err != nil {
@@ -1677,10 +1827,12 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 	if err := b.waitPodReady(ctx, kt.proxyPod, kt.proxyUID, kubeWorkerMemory{}); err != nil {
 		return err
 	}
-	if err := b.waitPodReady(ctx, kt.workerPod, kt.workerUID, kt.workerMemory); err != nil {
-		return err
+	if wantWorker {
+		if err := b.waitPodReady(ctx, kt.workerPod, kt.workerUID, kt.workerMemory); err != nil {
+			return err
+		}
 	}
-	return b.waitNetworkReady(ctx, kt)
+	return b.waitNetworkReady(ctx, kt, wantWorker)
 }
 
 // waitNetworkReady blocks until the task's NetworkPolicies are in effect for its
@@ -1694,7 +1846,7 @@ func (b *KubernetesBackend) setupTask(ctx context.Context, kt *kubeTask, sh stri
 // error (no timeout binary, failed fork, ...) fails setup. The worker probes are
 // trustworthy in a fresh worker (new task, dead worker, scope change); in an
 // adopted one they only re-check. The proxy probe is out of the worker's reach.
-func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask) error {
+func (b *KubernetesBackend) waitNetworkReady(ctx context.Context, kt *kubeTask, checkWorker bool) error {
 	ctx, cancel := context.WithTimeout(ctx, b.cfg.PodReadyTimeout)
 	defer cancel()
 	wrap := []string{"/usr/local/bin/artex-exec-wrap", landlockExecFlag(b.LandlockMode()), "8000", "--", "bash", "-c"}
@@ -1706,16 +1858,21 @@ for t in "$KUBERNETES_SERVICE_HOST/$KUBERNETES_SERVICE_PORT" ` + targets + `; do
 124:*|1:*"Connection refused"*|1:*"No route to host"*|1:*"Network is unreachable"*) ;; 0:*) echo artex-probe:open; exit;; *) echo artex-probe:error; exit;;
 esac; done; echo ` + kubeProbeBlocked
 	}
-	for _, p := range []struct {
+	type netProbe struct {
 		pod, container string
 		argv           []string
 		what           string
-	}{
-		{kt.workerPod, kubeWorkerName, workerProbe, "worker to proxy"},
-		{kt.proxyPod, kubeProxyName, proxyProbe, "proxy to cluster DNS"},
-		{kt.workerPod, kubeWorkerName, append(slices.Clone(wrap), deny(kubeProbePublicAddr)), "worker egress deny"},
-		{kt.proxyPod, kubeProxyName, []string{"bash", "-c", deny("")}, "proxy deny of the API server"},
-	} {
+	}
+	probes := make([]netProbe, 0, 4)
+	if checkWorker {
+		probes = append(probes, netProbe{kt.workerPod, kubeWorkerName, workerProbe, "worker to proxy"})
+	}
+	probes = append(probes, netProbe{kt.proxyPod, kubeProxyName, proxyProbe, "proxy to cluster DNS"})
+	if checkWorker {
+		probes = append(probes, netProbe{kt.workerPod, kubeWorkerName, append(slices.Clone(wrap), deny(kubeProbePublicAddr)), "worker egress deny"})
+	}
+	probes = append(probes, netProbe{kt.proxyPod, kubeProxyName, []string{"bash", "-c", deny("")}, "proxy deny of the API server"})
+	for _, p := range probes {
 		isDeny := strings.Contains(p.what, "deny")
 		isWorkerProbe := len(p.argv) > 0 && p.argv[0] == "/usr/local/bin/artex-exec-wrap"
 		for {

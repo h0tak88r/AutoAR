@@ -84,13 +84,14 @@ test("typing in the search box does not reset; the debounced query does", () => 
   assert.equal(debounced.pagination.page, 1);
 });
 
-test("a company switch resets the views; the same company keeps the state", () => {
-  const s = reduce([...browsed({})]);
+test("a company switch resets the views and selection; the same company keeps the state", () => {
+  const s = reduce([...browsed({}), { type: "selectionToggled", ids: ["f1"], checked: true }]);
   assert.equal(reduce([{ type: "companyChanged", company: undefined }], s), s);
   const switched = reduce([{ type: "companyChanged", company: "2" }], s);
   assert.equal(switched.company, "2");
   assert.equal(switched.pagination.page, 1);
   assert.equal(switched.asset.scope, null);
+  assert.deepEqual([...switched.selection], []);
 });
 
 test("picking another asset node returns to page 1", () => {

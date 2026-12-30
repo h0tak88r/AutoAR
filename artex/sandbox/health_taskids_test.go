@@ -173,6 +173,9 @@ func TestIdleReapGenerationSurvivesRecovery(t *testing.T) {
 				t.Fatalf("recovery: n=%d err=%v", n, err)
 			}
 			_, generations, _ := b.taskInventory()
+			if generations["42"] != workerGeneration("docker", id) {
+				t.Error("a command in this worker has another identity than the inventory")
+			}
 			return generations["42"]
 		})
 	})

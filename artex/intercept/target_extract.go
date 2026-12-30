@@ -26,6 +26,7 @@ var noTargetTools = strSet(
 	"captcha_solve",   // so does the engine; the solver service, not the target, is asked
 	"autoar_records",  // a host is only looked up in AutoAR
 	"autoar_scan",     // AutoAR asks public sources about a domain, nothing connects to it
+	"oob_probe", "oob_check",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"path_access",    // filesystem grant request; the path is not a network target
@@ -39,10 +40,15 @@ var noTargetTools = strSet(
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
+	// exports of cloud accounts and clusters are read from files, and nothing is sent
+	"ingest_cloud_surface", "cloud_attack_paths",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
+	"ingest_binary_surface",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	"cve_lookup",
+	// reads a saved or recorded API description: target_url says what it is about, nothing is sent
+	"ingest_openapi_surface",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
@@ -50,19 +56,33 @@ var noTargetTools = strSet(
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"set_finding_status",
+	// the tunnel registry: the ranges behind a tunnel are described, and nothing is
+	// sent there. The egress proxy checks each later connection.
+	"register_pivot", "list_pivots", "remove_pivot",
+	// exports of a directory are read from files, and nothing is sent
+	"ingest_ad_surface", "ad_attack_paths",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	"ghidra_summary", "ghidra_imports", "ghidra_xrefs", "ghidra_jobs", "ghidra_cancel",
+	// source trees and git repositories in the working directory: only files are read
+	"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// noa context compaction: the input is a summary of the block, and the hosts
 	// it mentions are the ones the task already worked with, not a request.
 	"Compress",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals", "traffic_state_twin",
 )
+
+// IsNoTargetTool reports whether name is a built-in tool whose input never
+// names a network target (file, session, coordination, inspection, or platform
+// record tools).
+func IsNoTargetTool(name string) bool {
+	return noTargetTools[name]
+}
 
 // ExtractTargets returns the network targets a tool call declares in its
 // input, normalised and without duplicates, in order of appearance.
@@ -126,7 +146,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
 			out.scanCommand(decoded)
 		}
-	case "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract":
+	case "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract", "verify_graphql", "verify_jwt_oidc":
 		out.addProbed(input)
 	default:
 		out.scanStrings(input)

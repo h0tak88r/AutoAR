@@ -3,8 +3,10 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -122,8 +124,9 @@ func TestTaskBridgeHostIsolation(t *testing.T) {
 						createdOpts = spec.Options
 					}
 					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]string{"Id": "created-id"})
 				case http.MethodDelete:
-					if strings.HasPrefix(r.URL.Path, "/networks/") {
+					if r.URL.Path == "/networks/created-id" {
 						deletes++
 						exists = false
 						w.WriteHeader(http.StatusNoContent)
@@ -137,6 +140,8 @@ func TestTaskBridgeHostIsolation(t *testing.T) {
 				taskID = ""
 			}
 			err := backend.ensureNetwork(t.Context(), "test-net", tc.internal, taskID)
+			mu.Lock()
+			defer mu.Unlock()
 			if (err != nil) != tc.wantErr {
 				t.Errorf("want error %t, got %v", tc.wantErr, err)
 			}
@@ -155,6 +160,144 @@ func fakeIsolatedBridgeOptions() map[string]string {
 		"com.docker.network.bridge.gateway_mode_ipv4": "isolated",
 		"com.docker.network.bridge.gateway_mode_ipv6": "isolated",
 		"com.docker.network.bridge.inhibit_ipv4":      "true",
+	}
+}
+
+func TestLegacyTaskBridgeMigration(t *testing.T) {
+	const name = "custom-task-17"
+	const privateValue = "private-label-value"
+	labels := map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "17"}
+	foreign := map[string]string{LabelTask: "17", "note": privateValue}
+	old := []string{"old-id"}
+	attached := map[string]any{"Containers": map[string]any{"one": struct{}{}, "two": struct{}{}}}
+	for _, tc := range []struct {
+		name                   string
+		before, recheck, after map[string]any
+		inventory              string
+		deleteCode, createCode int
+		omitCreatedID          bool
+		wantDeletes            []string
+		wantCreates            int
+		wantErr                string
+	}{
+		{name: "idle", wantDeletes: old, wantCreates: 1},
+		{name: "empty inventory", inventory: "[]", wantDeletes: old, wantCreates: 1},
+		{name: "missing IPv6 isolation", before: map[string]any{"EnableIPv6": true, "Options": map[string]string{
+			bridgeIPv4Mode: "isolated", bridgeInhibitIPv4: "true",
+		}}, wantDeletes: old, wantCreates: 1},
+		{name: "foreign", before: map[string]any{"Labels": foreign}, wantErr: "untrusted labels (0 attached"},
+		{name: "foreign in use", before: map[string]any{"Labels": foreign, "Internal": false, "Containers": attached["Containers"]}, wantErr: "untrusted labels (2 attached"},
+		{name: "foreign unknown endpoints", before: map[string]any{"Labels": foreign, "Containers": nil}, wantErr: "attached endpoint count unknown"},
+		{name: "different task", before: map[string]any{"Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: privateValue}}, wantErr: "untrusted labels (0 attached"},
+		{name: "not internal", before: map[string]any{"Internal": false}, wantErr: "internal"},
+		{name: "not a bridge", before: map[string]any{"Driver": "overlay"}, wantErr: "bridge"},
+		{name: "wrong mode", before: map[string]any{"Options": map[string]string{bridgeIPv4Mode: "nat"}}, wantErr: "incompatible"},
+		{name: "different name", before: map[string]any{"Name": "custom-task-18"}, wantErr: "identity"},
+		{name: "missing ID", before: map[string]any{"Id": ""}, wantErr: "identity"},
+		{name: "name instead of ID", before: map[string]any{"Id": name}, wantErr: "identity"},
+		{name: "unconfirmed endpoints", before: map[string]any{"Containers": nil}, wantErr: "cannot verify"},
+		{name: "in use", before: attached, wantErr: "2 attached"},
+		{name: "unknown inventory", inventory: "null", wantErr: "inventory"},
+		{name: "malformed inventory", inventory: "[", wantErr: "list containers"},
+		{name: "incomplete inventory", inventory: "[{}]", wantErr: "inventory"},
+		{name: "stopped and never started", inventory: `[{"NetworkSettings":{"Networks":{"other":{"NetworkID":"old-id"}}}},
+			{"HostConfig":{"NetworkMode":"custom-task-17"}}]`, wantErr: "2 container"},
+		{name: "attached during inventory", recheck: attached, wantErr: "2 attached"},
+		{name: "replaced during inventory", recheck: map[string]any{"Id": "other-id"}, wantErr: "changed"},
+		{name: "disappeared during delete", deleteCode: http.StatusNotFound, wantDeletes: old, wantErr: "remove legacy"},
+		{name: "attached during delete", deleteCode: http.StatusConflict, after: attached, wantDeletes: old, wantErr: "2 attached"},
+		{name: "create conflict", createCode: http.StatusConflict, wantDeletes: old, wantCreates: 1, wantErr: "cannot verify replacement"},
+		{name: "create without ID", omitCreatedID: true, wantDeletes: old, wantCreates: 1, wantErr: "cannot verify replacement"},
+		{name: "replaced after create", after: map[string]any{"Id": "other-id"}, wantDeletes: old, wantCreates: 1, wantErr: "cannot verify replacement"},
+		{name: "attached after create", after: attached, wantDeletes: old, wantCreates: 1, wantErr: "2 attached"},
+		{name: "lost ownership after create", after: map[string]any{"Labels": nil}, wantDeletes: old, wantCreates: 1, wantErr: "untrusted"},
+		{name: "daemon dropped options", after: map[string]any{"Options": nil}, wantDeletes: []string{"old-id", "new-id"}, wantCreates: 1, wantErr: "lacks isolated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var deletes []string
+			var creates, lists, inspections int
+			b := newFakeDockerBackendWithConfig(t, DockerConfig{TaskNetPrefix: "custom-task-"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch r.Method + " " + r.URL.Path {
+				case "GET /_ping":
+					w.WriteHeader(http.StatusOK)
+				case "GET /networks/" + name:
+					inspections++
+					n := map[string]any{"Name": name, "Id": "old-id", "Labels": labels, "Driver": "bridge", "Internal": true, "Containers": map[string]any{}}
+					if creates > 0 {
+						n["Id"], n["Options"] = "new-id", fakeIsolatedBridgeOptions()
+					} else {
+						maps.Copy(n, tc.before)
+						if lists > 0 {
+							maps.Copy(n, tc.recheck)
+						}
+					}
+					if len(deletes) > 0 {
+						maps.Copy(n, tc.after)
+					}
+					_ = json.NewEncoder(w).Encode(n)
+				case "GET /containers/json":
+					lists++
+					if r.URL.Query().Get("all") != "true" {
+						t.Error("stopped containers must be included")
+					}
+					if tc.inventory != "" {
+						_, _ = w.Write([]byte(tc.inventory))
+					} else {
+						_, _ = w.Write([]byte(`[{"HostConfig":{"NetworkMode":"other"}}]`))
+					}
+				case "DELETE /networks/old-id", "DELETE /networks/new-id":
+					if lists == 0 || inspections < 2 {
+						t.Error("deleted without checking users and re-inspecting the network")
+					}
+					deletes = append(deletes, strings.TrimPrefix(r.URL.Path, "/networks/"))
+					if tc.deleteCode != 0 {
+						w.WriteHeader(tc.deleteCode)
+						return
+					}
+					w.WriteHeader(http.StatusNoContent)
+				case "POST /networks/create":
+					creates++
+					var spec struct {
+						Name, Driver             string
+						Internal, CheckDuplicate bool
+						Labels, Options          map[string]string
+					}
+					if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+						t.Error(err)
+					}
+					if !slices.Equal(deletes, old) || spec.Name != name || spec.Driver != "bridge" || !spec.Internal || !spec.CheckDuplicate ||
+						!maps.Equal(spec.Labels, labels) || !maps.Equal(spec.Options, fakeIsolatedBridgeOptions()) {
+						t.Errorf("unexpected replacement after deleting %v: %+v", deletes, spec)
+					}
+					if tc.createCode != 0 {
+						w.WriteHeader(tc.createCode)
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+					if !tc.omitCreatedID {
+						_, _ = w.Write([]byte(`{"Id":"new-id"}`))
+					}
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			err := b.ensureNetwork(t.Context(), name, true, "17")
+			if err != nil && strings.Contains(err.Error(), privateValue) {
+				t.Error("network error exposed private label data")
+			}
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("got %v, want error containing %q and network name", err, tc.wantErr)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(deletes, tc.wantDeletes) || creates != tc.wantCreates || (creates > 0 && inspections < 3) {
+				t.Errorf("deletes=%v, creates=%d, inspections=%d, want deletes=%v, creates=%d and post-create verification", deletes, creates, inspections, tc.wantDeletes, tc.wantCreates)
+			}
+		})
 	}
 }
 
@@ -224,6 +367,7 @@ func TestSharedNetworkRollbackSerializedWithReuse(t *testing.T) {
 			mu.Unlock()
 			firstCreateOnce.Do(func() { close(firstCreateDone) })
 			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "shared-id"})
 		case http.MethodDelete:
 			mu.Lock()
 			deletes++

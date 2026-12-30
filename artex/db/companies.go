@@ -395,6 +395,11 @@ func parseScopeInputs(inputs []ScopeInput) (rules []ParsedScope, invalid int, va
 			validationErrors = append(validationErrors, fmt.Sprintf("%s: %v", input.Value, err))
 			continue
 		}
+		if rule.Port > 0 {
+			invalid++
+			validationErrors = append(validationErrors, fmt.Sprintf("%s: company scope does not support port restrictions (got port %d); add host:port or CIDR:port entries to task scope instead", input.Value, rule.Port))
+			continue
+		}
 		rules = append(rules, rule)
 	}
 	return rules, invalid, validationErrors
@@ -459,6 +464,9 @@ func insertScopeRulesTx(tx *sql.Tx, companyID int64, rules []ParsedScope, reason
 // already stored approves the existing row and counts as inserted; an agent
 // write never clears an operator approval.
 func insertScopeRuleTx(tx *sql.Tx, companyID int64, rule ParsedScope, reason string, approved bool) (inserted bool, err error) {
+	if rule.Port > 0 {
+		return false, fmt.Errorf("company scope does not support port restrictions (got port %d); add host:port or CIDR:port entries to task scope instead", rule.Port)
+	}
 	onConflict := "DO NOTHING"
 	if approved {
 		onConflict = "DO UPDATE SET approved_by_operator = TRUE WHERE NOT company_scope.approved_by_operator"

@@ -92,10 +92,10 @@ func StartScopeGuard(sandboxMode string, p ExecPrivilege, proxyAddr string, port
 	return g, ""
 }
 
-// enginePorts are the ports of these addresses and that of the callback listener, where
+// enginePorts are the ports of these addresses and those of the callback listeners, where
 // a command could report the callback of its own blind probe.
 func enginePorts(addrs []string) (ports []uint16) {
-	for _, a := range append(slices.Clone(addrs), os.Getenv(oob.EnvHTTPAddr)) {
+	for _, a := range append(slices.Clone(addrs), os.Getenv(oob.EnvHTTPAddr), os.Getenv(oob.EnvDNSAddr)) {
 		if _, port, err := net.SplitHostPort(strings.TrimSpace(a)); err == nil {
 			if n, err := strconv.ParseUint(port, 10, 16); err == nil {
 				ports = append(ports, uint16(n))
@@ -441,7 +441,7 @@ func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pin
 	alone := listedAlone(rules.allow)
 	domains := slices.Clone(extra)
 	for _, d := range info.ScopeDomains {
-		if alone(d) {
+		if name, _, _ := strings.Cut(d, ":"); alone(name) { // the port of a row that opens only one
 			d = "=" + d // this name only
 		}
 		domains = append(domains, d)

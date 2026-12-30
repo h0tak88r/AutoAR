@@ -127,7 +127,7 @@ export function CredentialsTab({ taskId, offerSaved, over }: { taskId: string; o
                   </Badge>
                   <div className="ms-auto flex items-center gap-1">
                     <code className="max-w-40 truncate rounded bg-muted px-2 py-0.5 text-sm">
-                      {c.password === "" ? t("— agent generates —") : t("stored, hidden")}
+                      {c.password === "" && !c.secrets?.length ? t("— agent generates —") : t("stored, hidden")}
                     </code>
                     <Button
                       size="icon"

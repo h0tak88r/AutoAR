@@ -114,7 +114,7 @@ func TestSafeTextMasksNestedAndMarkedCredentials(t *testing.T) {
 	}
 	// The user part already replaced by the explicit-secret pass must not stop
 	// the password from being masked.
-	if got, want := SafeText(fixtureURL("https", "alice", "hunter2", "example.com/x"), []string{"alice"}, 0), "https://[redacted]@example.com/x"; got != want {
+	if got, want := SafeText(fixtureURL("https", "alice", "hunter2", "example.com/x"), passwords("alice"), 0), "https://[redacted]@example.com/x"; got != want {
 		t.Errorf("SafeText with an explicit secret = %q, want %q", got, want)
 	}
 }

@@ -23,6 +23,7 @@ This skill checks how a domain and the network around it are configured: what is
 | nmap | ports, and the `smb2-security-mode` and `ldap-rootdse` scripts | full nmap in the panel image. In the task worker, `nmap` is a TCP connect scan of single hosts through the task proxy: no scripts, no ranges, no UDP |
 | impacket, ldap3 | SMB and LDAP reads from Python | panel image only, with `/usr/bin/python3` (the `python3` on the PATH does not have them). The library is there; most example scripts are not |
 | dig | domain controllers through SRV records | both images |
+| `ingest_ad_surface`, `ad_attack_paths` | read exports offline: BloodHound collector, certipy and ldapdomaindump JSON, and the signing results of nmap and NetExec. Only exports that the operator supplied or that the declared account was allowed to collect. Nothing is sent | task worker |
 | netexec, smbclient, ldapsearch | the same checks with less typing | not shipped; verify with `command -v` |
 
 In the task worker, SMB and LDAP clients have no direct route to the target. A timeout there says nothing about the target: record the check as not done and say what it needs.
@@ -46,7 +47,7 @@ nmap -Pn -p445 --script smb2-security-mode --max-rate 20 -oX smb-signing.xml 192
 
 ### Phase 2: protocol hardening
 
-- [ ] SMB signing required on every host, not on domain controllers alone.
+- [ ] SMB signing required on every host, not on domain controllers alone. `ingest_ad_surface` reads the reports of nmap (`-oX`) and NetExec.
 - [ ] LDAP signing and channel binding required on domain controllers. Prefer the policy value supplied by the operator to a test login.
 - [ ] NTLMv1 and LM refused, NTLM restricted where possible (policy export).
 - [ ] LLMNR, NetBIOS name service and WPAD turned off by policy.
@@ -61,6 +62,8 @@ nmap -Pn -p445 --script smb2-security-mode --max-rate 20 -oX smb-signing.xml 192
 
 ### Phase 4: directory configuration (read with the supplied account)
 
+- [ ] with exports of the directory: `ingest_ad_surface` first, then `ad_attack_paths` for single accounts and objects, before you read attributes by hand. Read `not_assessed`: the exports do not show everything below.
+- [ ] each step of a way checked read-only in the directory before it is reported. A way with the status `conditional` is no finding. The `fix` that the tool names goes into the report.
 - [ ] unconstrained delegation: `userAccountControl` has `0x80000` on an account that is not a domain controller.
 - [ ] constrained and resource-based delegation: `msDS-AllowedToDelegateTo`, `msDS-AllowedToActOnBehalfOfOtherIdentity`, and who can write the second one.
 - [ ] service accounts: a user object with `servicePrincipalName`, an old `pwdLastSet`, or RC4 still allowed in `msDS-SupportedEncryptionTypes` (`0x4`; when unset, the default of the domain controllers applies). Managed service accounts are the expected state.
@@ -74,6 +77,7 @@ nmap -Pn -p445 --script smb2-security-mode --max-rate 20 -oX smb-signing.xml 192
 
 - [ ] an expected matrix of source segment, destination and port, from the operator, before any test.
 - [ ] each forbidden pair tested with a TCP connect from the segment you were given. "Filtered" and "no route from here" are two results; keep them apart.
+- [ ] a segment in the approved scope without a direct route: `register_pivot` records a tunnel that is already open. Without one, list the segment as not tested.
 - [ ] administration protocols (SMB, WinRM, RDP, SSH) between workstations, and from user segments to servers.
 - [ ] trusts: `trustedDomain` objects, direction, transitivity, and SID filtering (`trustAttributes` has `0x4` on an external trust).
 

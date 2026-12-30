@@ -14,3 +14,6 @@ func signInSaved(c db.TaskCredential, register string) string {
 	}
 	return register
 }
+
+// declared reports whether a person gave the account, whose note an agent does not replace.
+func declared(c db.TaskCredential) bool { return c.Source == "user" }

@@ -883,3 +883,167 @@ func TestFilterValidateIsWriteTimeOnly(t *testing.T) {
 	// And the channel can still judge events (no panic, no blocking).
 	_ = Match(f, Snapshot{Kind: EventFindingCreated, Severity: "critical"})
 }
+
+// TestEmailEncodesNonASCIIDisplayNames verifies that display names are RFC 2047
+// encoded in headers while the SMTP envelope carries only bare addresses.
+func TestEmailEncodesNonASCIIDisplayNames(t *testing.T) {
+	const (
+		from = "安全告警 <artex@corp.example>"
+		to   = "运维 <ops@example.com>"
+	)
+	raw, err := buildEmailMessage(from, []string{to}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage: %v", err)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, raw)
+	}
+	for _, want := range []struct {
+		header string
+		name   string
+		addr   string
+	}{
+		{"From", "安全告警", "artex@corp.example"},
+		{"To", "运维", "ops@example.com"},
+	} {
+		value := msg.Header.Get(want.header)
+		if strings.Contains(value, want.name) {
+			t.Errorf("%s header contains raw non-ASCII display name: %q", want.header, value)
+		}
+		if !strings.Contains(value, "=?utf-8?") {
+			t.Errorf("%s header is not RFC 2047 encoded: %q", want.header, value)
+		}
+		parsed, err := mail.ParseAddress(value)
+		if err != nil {
+			t.Errorf("%s header does not parse: %v (%q)", want.header, err, value)
+			continue
+		}
+		if parsed.Name != want.name || parsed.Address != want.addr {
+			t.Errorf("%s parsed to %q <%s>, want %q <%s>", want.header, parsed.Name, parsed.Address, want.name, want.addr)
+		}
+	}
+
+	// An ASCII display name is quoted, and bare addresses keep the unquoted
+	// header shape.
+	rawASCII, err := buildEmailMessage("Alert Bot <artex@example.com>", []string{"ops@example.com"}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage: %v", err)
+	}
+	msgASCII, err := mail.ReadMessage(strings.NewReader(rawASCII))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, rawASCII)
+	}
+	if got, want := msgASCII.Header.Get("From"), `"Alert Bot" <artex@example.com>`; got != want {
+		t.Errorf("From header = %q, want %q", got, want)
+	}
+	rawBare, err := buildEmailMessage("artex@example.com", []string{"a@example.com", "b@example.com"}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage: %v", err)
+	}
+	msgBare, err := mail.ReadMessage(strings.NewReader(rawBare))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, rawBare)
+	}
+	if got, want := msgBare.Header.Get("From"), "artex@example.com"; got != want {
+		t.Errorf("From header = %q, want %q", got, want)
+	}
+	if got, want := msgBare.Header.Get("To"), "a@example.com, b@example.com"; got != want {
+		t.Errorf("To header = %q, want %q", got, want)
+	}
+
+	// The SMTP envelope must use the bare addresses, never the display names.
+	f := newFakeSMTP(t)
+	cfg := emailCfg(t, f, map[string]any{"from": from, "to": []any{to}})
+	if _, err := (emailChannel{}).Send(context.Background(), cfg, singleMsg()); err != nil {
+		t.Fatalf("delivery failed: %v", err)
+	}
+	for _, want := range []string{"MAIL FROM:<artex@corp.example>", "RCPT TO:<ops@example.com>"} {
+		if !f.sawCommand(want) {
+			t.Errorf("SMTP session missing %q, actual commands: %v", want, f.commands)
+		}
+	}
+}
+
+// TestEmailValidateKeepsUnparseableRecipient verifies recipients are not
+// refused at validation time: a string net/mail cannot parse is passed through
+// to the SMTP server, which rejects it per recipient, while line breaks remain
+// refused (header injection guard).
+func TestEmailValidateKeepsUnparseableRecipient(t *testing.T) {
+	cfg := func(rcpt string) map[string]any {
+		return map[string]any{
+			"host": "smtp.example.com",
+			"port": float64(587),
+			"from": "artex@example.com",
+			"to":   []any{rcpt},
+		}
+	}
+	if err := (emailChannel{}).Validate(cfg("not an address")); err != nil {
+		t.Fatalf("an unparseable recipient must stay accepted at validation: %v", err)
+	}
+	if err := (emailChannel{}).Validate(cfg("ops@example.com\r\nBcc: x@example.com")); err == nil {
+		t.Fatal("recipient with a line break must be rejected")
+	} else if !strings.Contains(err.Error(), "line breaks") {
+		t.Errorf("error should mention line breaks: %v", err)
+	}
+	if err := (emailChannel{}).Validate(cfg("运维 <ops@example.com>")); err != nil {
+		t.Errorf("recipient with a display name should be accepted: %v", err)
+	}
+	// An unparseable recipient reaches the SMTP envelope verbatim while the
+	// other recipients still get the mail.
+	f := newFakeSMTP(t)
+	if _, err := (emailChannel{}).Send(context.Background(), emailCfg(t, f, map[string]any{"to": []any{"not an address", "ops@example.com"}}), singleMsg()); err != nil {
+		t.Fatalf("delivery failed: %v", err)
+	}
+	for _, want := range []string{"RCPT TO:<not an address>", "RCPT TO:<ops@example.com>"} {
+		if !f.sawCommand(want) {
+			t.Errorf("SMTP session missing %q, actual commands: %v", want, f.commands)
+		}
+	}
+}
+
+// TestEmailPreservesQuotedLocalParts verifies that a quoted local-part keeps
+// its quotes in the To header and in the SMTP envelope. net/mail.ParseAddress
+// unquotes the local part, so re-serializing the parsed Address without
+// re-quoting would turn `"team reports"@example.test` into the invalid
+// `team reports@example.test` on both surfaces.
+func TestEmailPreservesQuotedLocalParts(t *testing.T) {
+	const quoted = `"team reports"@example.test`
+	raw, err := buildEmailMessage(quoted, []string{quoted}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage: %v", err)
+	}
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, raw)
+	}
+	for _, header := range []string{"From", "To"} {
+		if got := msg.Header.Get(header); got != quoted {
+			t.Errorf("%s header = %q, want %q", header, got, quoted)
+		}
+	}
+
+	// A display name keeps the quoted local-part inside the angle brackets.
+	rawNamed, err := buildEmailMessage("Ops <"+quoted+">", []string{"Alert <" + quoted + ">"}, singleMsg())
+	if err != nil {
+		t.Fatalf("buildEmailMessage with display names: %v", err)
+	}
+	msgNamed, err := mail.ReadMessage(strings.NewReader(rawNamed))
+	if err != nil {
+		t.Fatalf("message does not parse: %v\n%s", err, rawNamed)
+	}
+	if got, want := msgNamed.Header.Get("To"), `"Alert" <`+quoted+`>`; got != want {
+		t.Errorf("To header = %q, want %q", got, want)
+	}
+
+	f := newFakeSMTP(t)
+	cfg := emailCfg(t, f, map[string]any{"from": quoted, "to": []any{quoted}})
+	if _, err := (emailChannel{}).Send(context.Background(), cfg, singleMsg()); err != nil {
+		t.Fatalf("delivery failed: %v", err)
+	}
+	for _, want := range []string{"MAIL FROM:<" + quoted + ">", "RCPT TO:<" + quoted + ">"} {
+		if !f.sawCommand(want) {
+			t.Errorf("SMTP session missing %q, actual commands: %v", want, f.commands)
+		}
+	}
+}

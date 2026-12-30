@@ -213,6 +213,11 @@ func (b *DockerBackend) ensureMCP(ctx context.Context, tc *taskContainers, name 
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	// The session uses the egress proxy of the worker, and its call can be the first
+	// after the worker got another address.
+	if err := b.syncTunnels(ctx, tc, admitted.workerID, nil); err != nil {
+		return "", err
+	}
 	// Resolve before the inventory check so the session cannot be
 	// blocked by its own reservation after a lost create response.
 	if err := b.resolvePendingMCP(ctx, tc.taskID, name, m); err != nil {

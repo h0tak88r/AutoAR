@@ -496,18 +496,138 @@ func TestJudgeOfDeferredBuiltinTool(t *testing.T) {
 			t.Errorf("%s with %v under the rules: the target-only guard blocks: %q", tc.tool, tc.enabled, msg)
 		}
 	}
+	// Target-bearing deferred built-ins NEVER skip the wrapper's fallback judge,
+	// and also run the judge when explicitly enabled without ExecuteExtraTool.
+	for _, tool := range []string{"verify_graphql", "verify_jwt_oidc", "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract"} {
+		for _, tc := range []struct {
+			enabled []string
+			judged  bool
+		}{
+			{[]string{"ExecuteExtraTool"}, true},
+			{[]string{"ExecuteExtraTool", tool}, true},
+			{[]string{tool}, true},
+			{[]string{"Bash"}, false},
+		} {
+			g.ic.SetRulesForTest(nil, tc.enabled...)
+			wrapped, msg := pre(NewWithInterceptor(g.ic), ctx, "ExecuteExtraTool", wrap(tool))
+			if wrapped != tc.judged || wrapped && !strings.Contains(msg, "judge says deny") {
+				t.Errorf("target-bearing %s with %v under the rules: wrapped judged=%v (%q), want %v", tool, tc.enabled, wrapped, msg, tc.judged)
+			}
+		}
+	}
 	g.ic.SetRulesForTest(nil, "ExecuteExtraTool")
-	for _, tool := range []string{"mcp__scan__run", "acme_scan", "ghidra_acme"} {
+	for _, tool := range []string{"mcp__scan__run", "acme_scan", "ghidra_acme", "verify_custom"} {
 		if block, msg := pre(NewWithInterceptor(g.ic), ctx, "ExecuteExtraTool", wrap(tool)); !block || !strings.Contains(msg, "judge says deny") {
 			t.Errorf("%s: block=%v msg=%q, want the verdict of the judge", tool, block, msg)
 		}
 	}
 	// The rules of the operator decide on the wrapper and on the tool it runs.
-	for _, pattern := range []string{`^ExecuteExtraTool$`, `^ingest_scan_output$`} {
+	for _, pattern := range []string{`^ExecuteExtraTool$`, `^ingest_scan_output$`, `^verify_graphql$`, `^verify_jwt_oidc$`} {
 		g.ic.SetRulesForTest([]db.InterceptRule{{ID: 1, Name: "deny", Enabled: true, Priority: 50,
 			MatchTarget: "tool_name", MatchType: "regex", Action: "deny", Pattern: pattern, Message: "denied by a rule"}})
-		if block, msg := pre(NewWithInterceptor(g.ic), ctx, "ExecuteExtraTool", wrap("ingest_scan_output")); !block || !strings.Contains(msg, "denied by a rule") {
-			t.Errorf("rule %s: block=%v msg=%q, want the deny", pattern, block, msg)
+		target := "ingest_scan_output"
+		if strings.Contains(pattern, "verify_graphql") {
+			target = "verify_graphql"
+		} else if strings.Contains(pattern, "verify_jwt_oidc") {
+			target = "verify_jwt_oidc"
+		}
+		if block, msg := pre(NewWithInterceptor(g.ic), ctx, "ExecuteExtraTool", wrap(target)); !block || !strings.Contains(msg, "denied by a rule") {
+			t.Errorf("rule %s on %s: block=%v msg=%q, want the deny", pattern, target, block, msg)
+		}
+	}
+}
+
+// Pure-Go (no DB) regression test for fallback-judge selection and rule
+// enforcement on target-bearing deferred built-in tools.
+func TestShouldJudgeFallbackAndRulesForTargetBearingDeferredBuiltins(t *testing.T) {
+	t.Parallel()
+	makeEnabled := func(names ...string) func(string) bool {
+		set := make(map[string]bool, len(names))
+		for _, n := range names {
+			set[n] = true
+		}
+		return func(n string) bool { return set[n] }
+	}
+
+	// No-target deferred built-ins defer fallback-judge eligibility to their own enabled entry.
+	for _, tool := range []string{"ingest_scan_output", "ghidra_job", "code_symbols", "ingest_binary_surface", "ingest_openapi_surface"} {
+		for _, tc := range []struct {
+			enabled []string
+			want    bool
+		}{
+			{[]string{"ExecuteExtraTool"}, false},
+			{[]string{"ExecuteExtraTool", tool}, true},
+			{[]string{tool}, true},
+			{[]string{"Bash"}, false},
+		} {
+			en := makeEnabled(tc.enabled...)
+			rules := en("ExecuteExtraTool")
+			innerRules := rules || en(tool)
+			if got := shouldJudgeFallback(rules, innerRules, tool, en); got != tc.want {
+				t.Errorf("no-target %s enabled=%v: shouldJudgeFallback = %v, want %v", tool, tc.enabled, got, tc.want)
+			}
+		}
+	}
+
+	// Target-bearing deferred built-ins ALWAYS stay judged whenever ExecuteExtraTool OR
+	// the inner tool is enabled — deferring them never relaxes fallback-judge review.
+	for _, tool := range []string{"AuthMatrix", "verify_graphql", "verify_jwt_oidc", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract"} {
+		for _, tc := range []struct {
+			enabled []string
+			want    bool
+		}{
+			{[]string{"ExecuteExtraTool"}, true},
+			{[]string{"ExecuteExtraTool", tool}, true},
+			{[]string{tool}, true},
+			{[]string{"Bash"}, false},
+		} {
+			en := makeEnabled(tc.enabled...)
+			rules := en("ExecuteExtraTool")
+			innerRules := rules || en(tool)
+			if got := shouldJudgeFallback(rules, innerRules, tool, en); got != tc.want {
+				t.Errorf("target-bearing %s enabled=%v: shouldJudgeFallback = %v, want %v", tool, tc.enabled, got, tc.want)
+			}
+		}
+	}
+
+	// Custom/spoofed names keep wrapper-level judge review.
+	for _, tool := range []string{"ghidra_acme", "verify_custom", "mcp__srv__verify_graphql"} {
+		en := makeEnabled("ExecuteExtraTool")
+		if got := shouldJudgeFallback(true, true, tool, en); !got {
+			t.Errorf("custom/mcp %s: shouldJudgeFallback = false, want true", tool)
+		}
+	}
+
+	// Explicit deny rules (by inner tool name, wrapper name, or target URL in params)
+	// still block target-bearing deferred built-ins through ExecuteExtraTool.
+	for _, tc := range []struct {
+		name  string
+		rule  db.InterceptRule
+		input string
+	}{
+		{
+			name: "deny inner verify_graphql by tool_name",
+			rule: db.InterceptRule{ID: 1, Name: "deny gql", Enabled: true, Priority: 50,
+				MatchTarget: "tool_name", MatchType: "regex", Action: "deny", Pattern: `^verify_graphql$`, Message: "gql denied"},
+			input: `{"tool_name":"verify_graphql","params":{"request":{"url":"https://api.example.com/graphql"}}}`,
+		},
+		{
+			name: "deny verify_jwt_oidc issuer URL by tool_input",
+			rule: db.InterceptRule{ID: 2, Name: "deny idp", Enabled: true, Priority: 50,
+				MatchTarget: "tool_input", MatchType: "string", Action: "deny", Pattern: "https://idp.forbidden.example", Message: "idp denied"},
+			input: `{"tool_name":"verify_jwt_oidc","params":{"exchange_id":"ex-1","issuer":"https://idp.forbidden.example/auth"}}`,
+		},
+		{
+			name: "deny wrapper ExecuteExtraTool",
+			rule: db.InterceptRule{ID: 3, Name: "deny wrapper", Enabled: true, Priority: 50,
+				MatchTarget: "tool_name", MatchType: "regex", Action: "deny", Pattern: `^ExecuteExtraTool$`, Message: "wrapper denied"},
+			input: `{"tool_name":"AuthMatrix","params":{"endpoints":["ex-1"]}}`,
+		},
+	} {
+		ic := intercept.New(nil)
+		ic.SetRulesForTest([]db.InterceptRule{tc.rule}, "ExecuteExtraTool")
+		if block, msg := pre(NewWithInterceptor(ic), context.Background(), "ExecuteExtraTool", tc.input); !block || !strings.Contains(msg, tc.rule.Message) {
+			t.Errorf("%s: block=%v msg=%q, want deny %q", tc.name, block, msg, tc.rule.Message)
 		}
 	}
 }

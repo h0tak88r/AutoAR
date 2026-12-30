@@ -8,14 +8,25 @@ mkdir -p "$tmp"/{bin,scripts,data}
 cp scripts/backup.sh "$tmp/scripts/"
 cd "$tmp"
 export OUT="$PWD/backup files"
+REAL_CHMOD=$(command -v chmod)
 REAL_GZIP=$(command -v gzip)
 REAL_MV=$(command -v mv)
 REAL_TAR=$(command -v tar)
-export REAL_GZIP REAL_MV REAL_TAR
+export REAL_CHMOD REAL_GZIP REAL_MV REAL_TAR
 mkdir -m 700 "$OUT"
 echo "payload" > data/note
 export PATH="$PWD/bin:$PATH"
 
+# BSD chmod (macOS) ends option parsing at the mode, so a later -- is a file name.
+# Fail like it on every platform: GNU chmod accepts that order.
+cat > bin/chmod <<'STUB'
+#!/usr/bin/env bash
+if [ "${2:-}" = -- ]; then
+  echo "chmod: --: No such file or directory" >&2
+  exit 1
+fi
+exec "$REAL_CHMOD" "$@"
+STUB
 cat > bin/date <<'STUB'
 #!/usr/bin/env bash
 echo "${STAMP:-20260102T030405Z}"

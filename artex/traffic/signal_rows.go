@@ -31,6 +31,7 @@ type signalRow struct {
 	access    accessExchange
 	decoy     decoyRow
 	leads     rowLeads // left empty for a scan that does not report them
+	stateTwin *stParsedRow
 	// The blob of the answer could not be read, so only its preview was.
 	blobMissing bool
 }
@@ -90,7 +91,7 @@ func rowSignal(sig PassiveSignal) unique.Handle[PassiveSignal] {
 // authority of an exchange whose URL has none. leads adds what the planner's own
 // leads need. jsBudget is what may be decoded to reach the end of a long script. It
 // is nil for the planner: what stands there is a low lead, which it does not list.
-func (t *Traffic) parseSignalRow(ctx context.Context, x signalExchange, host string, leads bool, jsBudget *int) *signalRow {
+func (t *Traffic) parseSignalRow(ctx context.Context, x signalExchange, host string, leads bool, jsBudget *signalJSBudget) *signalRow {
 	id, rawURL, status := x.id, x.url, x.status
 	method := canonicalMethod(x.method)
 	rawTmpl := templateOrPath(x.tmpl, rawURL)
@@ -171,12 +172,20 @@ func (t *Traffic) parseSignalRow(ctx context.Context, x signalExchange, host str
 	}
 	row.decoy = newDecoyRow(rec, deceptionRecordAuthority(rec))
 	row.access = newAccessExchange(method, tmpl, id, rawURL, status, mime, reqCT, reqHeaders, respHeaders, x.reqBody, respText)
+	if eligible, _ := stRowEligibleForPassive(x); eligible {
+		row.stateTwin = stParseSignalRow(x, reqHeaders, respHeaders, decodedResp, t.Sessions())
+	}
 
-	jsTail := ""
+	jsTail, jsText := "", respText
 	if jsBudget != nil {
-		jsTail = t.signalJSTail(ctx, id, mime, tmpl, status, respText, x.respBlob, respEncoding, x.respBody, jsBudget)
+		var decoded string
+		jsTail, decoded = t.signalJSTail(ctx, id, mime, tmpl, status, respText, x.respBlob, respEncoding, x.respBody, jsBudget)
+		if len(decoded) > len(jsText) {
+			jsText = decoded
+		}
 	}
 	detectSourceMaps(id, method, tmpl, rawURL, status, mime, respText, jsTail, emit)
+	detectScriptLeads(id, method, tmpl, status, mime, jsText, emit)
 	if respText != "" {
 		detectSecretLeaks(id, method, tmpl, respText, emit)
 		detectErrorDisclosure(id, method, tmpl, status, respText, emit)
@@ -233,7 +242,7 @@ type signalFold struct {
 // foldSignalRows joins the rows of a scan, given newest first, into deduplicated
 // signals. partial is set for a scan that was cut short: it leaves out what is read
 // from the absence of an exchange.
-func foldSignalRows(rows []*signalRow, displayHost, port string, partial bool, oobSignals []PassiveSignal) signalFold {
+func foldSignalRows(rows []*signalRow, displayHost, port string, partial bool, oobSignals []PassiveSignal, vault *SessionVault) signalFold {
 	byKey := make(map[string]*signalAcc)
 	record := func(sig PassiveSignal) {
 		sig.Key = sig.Kind + "|" + sig.Host + "|" + sig.Method + "|" + sig.Template + "|" + sig.Param + "|" + sig.Context
@@ -275,6 +284,9 @@ func foldSignalRows(rows []*signalRow, displayHost, port string, partial bool, o
 		fold.deception = analyzeDecoyRows(decoys)
 		for _, sig := range fold.deception.Signals {
 			record(cleanPassiveSignal(sig))
+		}
+		for _, sig := range stateTwinPassiveSignals(rows, displayHost, port, vault) {
+			byKey[sig.Key] = &signalAcc{sig: sig}
 		}
 	}
 	for _, sig := range oobSignals {

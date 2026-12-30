@@ -21,22 +21,33 @@ import (
 // stops being probed every round.
 var backoff = []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute}
 
+// rateLimitBackoff is the shorter, bounded cooling-off ladder used when a
+// profile trips on sustained rate-limit or concurrency-overload errors.
+var rateLimitBackoff = []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second}
+
 // State is one profile's circuit-breaker state.
 type State struct {
-	Fails     int       // consecutive failures; reset by a success
-	Trips     int       // cooldowns started since the last success, indexes the backoff ladder
-	OpenUntil time.Time // zero / past = closed (usable)
-	LastError string
-	LastAt    time.Time
+	Fails          int       // consecutive non-rate-limit transient failures; reset by a success
+	RateLimitFails int       // consecutive transient rate-limit failures; reset by a success
+	Trips          int       // cooldowns started since the last success, indexes the backoff ladder
+	OpenUntil      time.Time // zero / past = closed (usable)
+	LastError      string
+	LastAt         time.Time
 }
 
 // Open reports whether the breaker is currently open (profile should be skipped).
 func (s State) Open() bool { return time.Now().Before(s.OpenUntil) }
 
-// softTripAfter is the DEFAULT number of consecutive TRANSIENT failures (429 /
-// 5xx / network) that trip the breaker. Deterministic failures (no credit, bad
+// softTripAfter is the DEFAULT number of consecutive TRANSIENT failures (5xx /
+// network) that trip the breaker. Deterministic failures (no credit, bad
 // key) trip on the first regardless. Overridable via Registry.SetPolicy.
 const softTripAfter = 3
+
+// rateLimitTripAfter is the default number of consecutive transient rate-limit
+// or overload failures (429 / 529) required to open the shared breaker. Higher
+// than softTripAfter so brief concurrency bursts across parallel agents do not
+// bench a healthy profile.
+const rateLimitTripAfter = 10
 
 // Registry holds the circuit-breaker state of every profile, keyed by profile id.
 // It is process-wide and outlives any single Pool instance, so rebuilding the pool
@@ -91,6 +102,36 @@ func (r *Registry) coolFor(trips int) time.Duration {
 	return backoff[len(backoff)-1]
 }
 
+// rateLimitTripThreshold returns the effective consecutive rate-limit failure
+// threshold. Callers hold r.mu. Zero uses the built-in rateLimitTripAfter
+// default; a negative override disables rate-limit tripping, and a positive
+// override is honored directly.
+func (r *Registry) rateLimitTripThreshold() int {
+	if r.softTrip == 0 {
+		return rateLimitTripAfter
+	}
+	return max(r.softTrip, 0)
+}
+
+// coolForRateLimit is the cooling-off window for the trips-th rate-limit trip
+// (1-based): the fixed operator override when set, else the bounded
+// rateLimitBackoff ladder raised to Retry-After (capped at maxRateLimitCooldown).
+// Callers hold r.mu.
+func (r *Registry) coolForRateLimit(trips int, retryAfter time.Duration) time.Duration {
+	if r.cooldown > 0 {
+		return r.cooldown
+	}
+	idx := max(trips-1, 0)
+	if idx >= len(rateLimitBackoff) {
+		idx = len(rateLimitBackoff) - 1
+	}
+	d := rateLimitBackoff[idx]
+	if retryAfter = clampRetryAfter(retryAfter); retryAfter > d {
+		d = retryAfter
+	}
+	return d
+}
+
 // NewRegistry builds an empty registry. persist/forget may be nil.
 func NewRegistry(persist func(id int64, st State), forget func(id int64)) *Registry {
 	return &Registry{m: map[int64]*State{}, persist: persist, forget: forget}
@@ -123,7 +164,7 @@ func (r *Registry) Pass(id int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	st := r.m[id]
-	if st == nil || (st.Fails == 0 && st.Trips == 0 && st.OpenUntil.IsZero()) {
+	if st == nil || (st.Fails == 0 && st.RateLimitFails == 0 && st.Trips == 0 && st.OpenUntil.IsZero()) {
 		return // already clean; nothing to write
 	}
 	delete(r.m, id)
@@ -158,7 +199,39 @@ func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 		if hard || (softTrip > 0 && st.Fails >= softTrip) {
 			st.Trips++
 			st.OpenUntil = time.Now().Add(r.coolFor(st.Trips))
-			st.Fails = 0 // counted into this trip; start fresh for the half-open probe
+			st.Fails = 0          // counted into this trip; start fresh for the half-open probe
+			st.RateLimitFails = 0 // clear rate-limit streak alongside general failures
+			tripped = true
+		}
+	}
+	if r.persist != nil {
+		r.persist(id, *st)
+	}
+	return tripped
+}
+
+// TripRateLimit records a transient rate-limit or concurrency-overload failure
+// (e.g. HTTP 429 / 529). Unlike Trip, momentary bursts do not accumulate into
+// Fails and require rateLimitTripAfter consecutive hits before opening a
+// shorter, bounded cooldown window.
+func (r *Registry) TripRateLimit(id int64, errMsg string, retryAfter time.Duration) (tripped bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	st := r.m[id]
+	if st == nil {
+		st = &State{}
+		r.m[id] = st
+	}
+	st.LastError = errMsg
+	st.LastAt = time.Now()
+	if !st.Open() {
+		st.RateLimitFails++
+		threshold := r.rateLimitTripThreshold()
+		if threshold > 0 && st.RateLimitFails >= threshold {
+			st.Trips++
+			st.OpenUntil = time.Now().Add(r.coolForRateLimit(st.Trips, retryAfter))
+			st.Fails = 0
+			st.RateLimitFails = 0
 			tripped = true
 		}
 	}
@@ -220,6 +293,9 @@ func (r *Registry) RecordCall(ctx context.Context, id int64, stream, committed b
 		return false, ""
 	}
 	msg := trimErr(err)
+	if isRateLimitFailure(err) {
+		return r.TripRateLimit(id, msg, parseRetryAfter(err)), msg
+	}
 	return r.Trip(id, msg, isHardFailure(err)), msg
 }
 

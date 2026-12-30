@@ -128,6 +128,8 @@ type CausalAnalyzer struct {
 	mu    sync.Mutex
 	seq   uint64
 	tasks map[string]*causalTaskState
+
+	browser browserRoutes // has a lock of its own
 }
 
 // NewCausalAnalyzer builds an empty analyzer with strict cardinality bounds.
@@ -327,6 +329,7 @@ func (a *CausalAnalyzer) Reset() {
 	a.mu.Lock()
 	a.tasks = map[string]*causalTaskState{}
 	a.mu.Unlock()
+	a.browser.reset()
 }
 
 // invalidateCausalState bumps the observation generation and drops retained

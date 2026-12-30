@@ -143,6 +143,7 @@ func TestSourceMapDirectiveAtTheEndOfALongScript(t *testing.T) {
 // panic on one.
 func TestScriptTailIsReadForLongScriptsOnly(t *testing.T) {
 	t.Parallel()
+	const size = signalJSDecodeBudget
 	full := strings.Repeat(";", signalMaxBodyParse)
 	for _, tc := range []struct {
 		name, mime, path, prefix string
@@ -153,15 +154,15 @@ func TestScriptTailIsReadForLongScriptsOnly(t *testing.T) {
 		{"short script", "application/javascript", "/app.js", full[1:], 200},
 		{"no text", "application/javascript", "/app.js", "", 200},
 	} {
-		budget := signalJSDecodeBudget
-		if got := (&Traffic{}).signalJSTail(t.Context(), "id", tc.mime, tc.path, tc.status, tc.prefix, "", "", []byte(full), &budget); got != "" || budget != signalJSDecodeBudget {
-			t.Errorf("%s: tail of %d bytes, budget %d", tc.name, len(got), budget)
+		budget := signalJSBudget{compressed: size, plain: size}
+		if got, text := (&Traffic{}).signalJSTail(t.Context(), "id", tc.mime, tc.path, tc.status, tc.prefix, "", "", []byte(full), &budget); got != "" || text != "" || budget != (signalJSBudget{compressed: size, plain: size}) {
+			t.Errorf("%s: tail of %d bytes, budget %v", tc.name, len(got), budget)
 		}
 	}
 }
 
 // Decoding must leave a scan time for its other exchanges, so a host with many
-// large bundles has the end of its newest ones read only.
+// large bundles has the end of its newest ones read only. Plain ones do not count.
 func TestScanDecodesTheNewestScriptsOnly(t *testing.T) {
 	t.Parallel()
 	tr, _ := openTraffic(t)
@@ -170,6 +171,12 @@ func TestScanDecodesTheNewestScriptsOnly(t *testing.T) {
 		if err := tr.RecordExternal(ExternalExchange{Method: "GET", URL: fmt.Sprintf("https://bundles.test/app%d.js", i), Status: 200,
 			ResponseHeaders: map[string]string{"Content-Type": "application/javascript", "Content-Encoding": "gzip"},
 			ResponseBody:    gzipBytes(t, script(size, false, mapDirective+"app.js.map\n"))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range fits + 1 {
+		if err := tr.RecordExternal(ExternalExchange{Method: "GET", URL: fmt.Sprintf("https://bundles.test/plain%d.js", i), Status: 200,
+			ResponseHeaders: map[string]string{"Content-Type": "application/javascript"}, ResponseBody: script(size, false, "")}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -191,7 +198,12 @@ func TestScriptTailDecodesWithinItsBudget(t *testing.T) {
 	body := script(size, false, mapDirective+"app.js.map\n")
 	raw := []byte(gzipBytes(t, body))
 	tail := func(raw []byte, budget *int) string {
-		return (&Traffic{}).signalJSTail(t.Context(), "id", "application/javascript", "/app.js", 200, body[:signalMaxBodyParse], "", "gzip", raw, budget)
+		left := signalJSBudget{compressed: *budget, plain: size}
+		got, _ := (&Traffic{}).signalJSTail(t.Context(), "id", "application/javascript", "/app.js", 200, body[:signalMaxBodyParse], "", "gzip", raw, &left)
+		if *budget = left.compressed; left.plain != size {
+			t.Errorf("a compressed script took %d bytes from the plain ones", size-left.plain)
+		}
+		return got
 	}
 	budget := size
 	if got := tail(raw, &budget); got != body[size-signalJSTailBytes:] || budget != 0 {
@@ -205,6 +217,11 @@ func TestScriptTailDecodesWithinItsBudget(t *testing.T) {
 	budget = size - 1
 	if got := tail(raw, &budget); got != "" {
 		t.Fatalf("a budget one byte short gave %d bytes", len(got))
+	}
+	// The end of a plain script can be had without the budget, the rest cannot.
+	left := signalJSBudget{compressed: size, plain: 1000}
+	if got, text := (&Traffic{}).signalJSTail(t.Context(), "id", "application/javascript", "/app.js", 200, body[:signalMaxBodyParse], "", "", []byte(body), &left); got != body[size-signalJSTailBytes:] || text != body[:1001] || left != (signalJSBudget{compressed: size, plain: -1}) {
+		t.Fatalf("a plain script: tail of %d bytes, %d bytes of text, budget left %v", len(got), len(text), left)
 	}
 	// What is there of a cut body does not end where the script ends.
 	budget = signalJSDecodeBudget

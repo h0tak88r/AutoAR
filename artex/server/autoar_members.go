@@ -115,7 +115,7 @@ func credentialFor(r *http.Request, c db.TaskCredential) db.TaskCredential {
 	if at := accountDomain.FindStringSubmatch(c.Domain); at[2] != "" || strings.ContainsAny(at[4], "?#%;") || pathNamesSecret(at[4]) {
 		c.Domain = at[1] + at[3] + "/" + secretMask
 	}
-	for _, w := range (db.TaskCredential{Note: c.Username}).Secrets() {
+	for _, w := range (db.TaskCredential{Note: c.Username}).SignInSecrets() {
 		if hasRun(keyAsLogin, w, 16) {
 			c.Username = strings.ReplaceAll(c.Username, w, secretMask)
 		}
@@ -172,7 +172,7 @@ var pathCode = regexp.MustCompile(`[A-Za-z0-9]*(?:[A-Za-z][0-9]+[A-Za-z]|[0-9][A
 // pathNamesSecret reports whether what follows the host of an address may hold a token.
 func pathNamesSecret(path string) bool {
 	return strings.Contains(path, "=") || slices.ContainsFunc(strings.Split(path, "/"), func(part string) bool {
-		return passwordLike(part) || hasRun(pathCode, part, 8) || len((db.TaskCredential{Note: part}).Secrets()) > 0
+		return passwordLike(part) || hasRun(pathCode, part, 8) || len((db.TaskCredential{Note: part}).SignInSecrets()) > 0
 	})
 }
 
@@ -204,7 +204,7 @@ func (s *Server) publicDial(private *atomic.Pointer[privateAddress]) traffic.Pin
 			return nil, err
 		}
 		for _, a := range addrs {
-			if !policy.AddrAllowed(a) {
+			if !policy.AddrAllowed(a, sandbox.AnyPort) {
 				no := &privateAddress{a.Unmap()}
 				private.Store(no)
 				return nil, no

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -257,6 +258,7 @@ func TestStagnationWarningExemptsStructuredWireAndWritebackTools(t *testing.T) {
 		{"RawHTTP", `{"waf_differential":{"benign_baseline":{"url":"http://10.0.0.1/","method":"GET"},"blocked_probe":{"url":"http://10.0.0.1/admin","method":"GET"}}}`},
 		{"RaceHTTP", `{"requests":[{"url":"http://10.0.0.1/transfer","method":"POST"}]}`},
 		{"oob_probe", `{"label":"ssti"}`},
+		{"oob_check", `{}`},
 		{"record_fact", `{"facts":[{"summary":"negative"}]}`},
 		{"report_finding", `{"vulnclass":"sqli","name":"x","severity":"high","summary":"x"}`},
 		{"traffic_search", `{"host":"10.0.0.1"}`},
@@ -275,10 +277,13 @@ func TestStagnationWarningExemptsStructuredWireAndWritebackTools(t *testing.T) {
 	}
 
 	// Target health warnings still block structured wire probes, while allowing
-	// write-back tools so the worker can record the outage.
+	// write-back and read-only local inspection tools (including oob_check).
 	e.WarnTask("7", "[Target health] Target host 10.0.0.1:80 returned 15 consecutive gateway/failure responses.")
 	if blocked, msg, _ := h.PreToolUse(context.Background(), "record_fact", []byte(`{"facts":[{"summary":"target down"}]}`)); blocked {
 		t.Fatalf("target health warning must not block record_fact, got: %q", msg)
+	}
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "oob_check", []byte(`{}`)); blocked {
+		t.Fatalf("target health warning must not block oob_check, got: %q", msg)
 	}
 	if blocked, msg, _ := h.PreToolUse(context.Background(), "RawHTTP", []byte(`{"desync_probe":{"carrier":{"url":"http://10.0.0.1/login"}}}`)); !blocked || !strings.HasPrefix(msg, "[Target health] ") {
 		t.Fatalf("target health warning must still block RawHTTP desync_probe, got blocked=%v msg=%q", blocked, msg)
@@ -319,22 +324,138 @@ func TestSteerWorkDoesNotCancelWritebackAndTargetHealthEvictsStagnation(t *testi
 }
 
 // A deferred built-in tool runs through ExecuteExtraTool and is still what it
-// is: a look at recorded traffic passes, other tools and MCP tools do not.
+// is: recorded-traffic tools pass both warnings, protocol verifiers exempt
+// stagnation (an angle pivot) while keeping target-health warnings, and MCP /
+// custom tools are not unwrapped.
 func TestWarningsSeeTheDeferredBuiltinTool(t *testing.T) {
 	t.Parallel()
 	for _, warning := range []string{"Endpoint GET /a repeated 25 times", "[Target health] Target host 10.0.0.1:80 is down."} {
-		for _, tool := range []string{"traffic_object_flow", "traffic_blind_diff", "ingest_scan_output", "ghidra_job", "diff_identity"} {
+		for _, tool := range []string{
+			"traffic_object_flow", "traffic_blind_diff", "ingest_scan_output", "ghidra_job", "diff_identity",
+			"verify_graphql", "verify_jwt_oidc", "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract",
+		} {
 			direct := warningAppliesToTool(warning, tool, []byte(`{}`))
 			wrapped := warningAppliesToTool(warning, "ExecuteExtraTool", []byte(`{"tool_name":"`+tool+`","params":{}}`))
-			if wrapped != direct || direct == strings.HasPrefix(tool, "traffic_") {
-				t.Errorf("%q on %s: direct %v, wrapped %v", warning, tool, direct, wrapped)
+			if wrapped != direct {
+				t.Errorf("%q on %s: direct %v != wrapped %v", warning, tool, direct, wrapped)
+			}
+			if strings.HasPrefix(tool, "traffic_") && direct {
+				t.Errorf("%q on %s: expected traffic tool to bypass warning", warning, tool)
+			}
+			if strings.HasPrefix(warning, "[Target health]") && !strings.HasPrefix(tool, "traffic_") && !wrapped {
+				t.Errorf("%q on %s: expected target-health warning to apply", warning, tool)
 			}
 		}
 		// Only the built-in tools are looked through, whatever the inner name says.
-		for _, tool := range []string{"mcp__srv__traffic_list", "traffic_custom", "record_fact"} {
+		for _, tool := range []string{"mcp__srv__traffic_list", "mcp__srv__verify_graphql", "traffic_custom", "verify_custom", "record_fact"} {
 			if !warningAppliesToTool(warning, "ExecuteExtraTool", []byte(`{"tool_name":"`+tool+`","params":{}}`)) {
 				t.Errorf("%q does not reach a wrapped %s", warning, tool)
 			}
 		}
+	}
+}
+
+func TestStagnationAllowlistExcludesNonNetworkAndCoordinationTools(t *testing.T) {
+	t.Parallel()
+	const warning = "Endpoint GET /api repeated the same status class and response structure 25 times in a row (warning tier 25, archived exchange 1700000000-0001)."
+
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	defer e.detachWork(42)
+	if err := e.WarnWork(42, warning); err != nil {
+		t.Fatalf("WarnWork: %v", err)
+	}
+	h := steerHooks{warnFor: func(name string, input []byte) (string, bool) { return e.drainWarnForTool(42, name, input) }}
+
+	// Coordination, local, file, write-back, inspection, OOB, and pivot tools must
+	// never be blocked by a stagnation warning, nor consume it from the queue.
+	neverBlocked := []string{
+		"task_brief", "sleep", "ask_operator", "TodoWrite", "knowledge_lookup",
+		"cve_lookup", "save_task_credential", "list_task_credentials", "path_access",
+		"network_access", "record_fact", "report_finding", "update_finding_report",
+		"record_coverage", "insert_assets", "node_detail", "lease_status",
+		"wait_for_lease", "SearchExtraTools", "oob_check", "oob_probe", "dnslog",
+		"web_search", "Skill", "browser_sessions", "AskUserQuestion", "Compress",
+		"TaskOutput", "TaskStop", "TaskList", "shell_read", "shell_list", "shell_close",
+		"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
+		"traffic_search", "traffic_get", "traffic_object_flow", "diff_identity",
+		"list_findings", "list_assets", "get_worker_trace", "search_all_worker_traces",
+		"code_symbols", "code_taint_slice", "git_diff_surface",
+		"ingest_scan_output", "ingest_openapi_surface", "ghidra_status", "ghidra_job",
+		"RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "verify_graphql", "verify_jwt_oidc",
+		"future_local_coordination_tool",
+	}
+	for _, tool := range neverBlocked {
+		if blocked, msg, _ := h.PreToolUse(context.Background(), tool, []byte(`{}`)); blocked {
+			t.Fatalf("stagnation warning blocked non-probing tool %s: %q", tool, msg)
+		}
+	}
+
+	// Among all WorkerTools and traffic host tools, only py_exec probes targets.
+	for _, tool := range agent.NewToolSet(nil, "").WorkerTools() {
+		got := warningAppliesToTool(warning, tool.Name(), []byte(`{}`))
+		want := tool.Name() == "py_exec"
+		if got != want {
+			t.Errorf("warningAppliesToTool(stagnation, %q) = %v, want %v", tool.Name(), got, want)
+		}
+	}
+	for _, tool := range traffic.SeedToolMetas() {
+		if warningAppliesToTool(warning, tool.Name(), []byte(`{}`)) {
+			t.Errorf("traffic tool %q should not be intercepted by stagnation", tool.Name())
+		}
+	}
+
+	// The warning stayed queued across every local/coordination call and fires on
+	// the next target-probing tool call.
+	if blocked, msg, _ := h.PreToolUse(context.Background(), "Bash", []byte(`{"command":"curl http://10.0.0.1/api"}`)); !blocked || !strings.HasPrefix(msg, "[Stagnation detector] ") {
+		t.Fatalf("expected Bash to drain preserved stagnation warning, got blocked=%v msg=%q", blocked, msg)
+	}
+
+	// Verify the positive allowlist covers all target-probing tools.
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{"Bash", `{"command":"curl http://10.0.0.1/api"}`},
+		{"WebFetch", `{"url":"http://10.0.0.1/api"}`},
+		{"py_exec", `{"code":"print(1)"}`},
+		{"RawHTTP", `{"raw_wire":{"url":"http://10.0.0.1/api","raw":"GET / HTTP/1.1\r\n\r\n"}}`},
+		{"batch_probe", `{}`},
+		{"probe_body_contract", `{}`},
+		{"shell_open", `{"command":"bash"}`},
+		{"shell_send", `{"text":"curl http://10.0.0.1"}`},
+		{"Monitor", `{"command":"curl http://10.0.0.1"}`},
+		{"mcp__browser__browser_navigate", `{"url":"http://10.0.0.1"}`},
+		{"browser_navigate", `{"url":"http://10.0.0.1"}`},
+		{"SharedBrowserClick", `{}`},
+		{"ExecuteExtraTool", `{"tool_name":"mcp__srv__scan","params":{}}`},
+	} {
+		if !warningAppliesToTool(warning, tc.name, []byte(tc.input)) {
+			t.Errorf("expected stagnation warning to apply to %s (%s)", tc.name, tc.input)
+		}
+	}
+}
+
+func TestStagnationObserverIgnoresStaticAssets(t *testing.T) {
+	t.Parallel()
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	defer e.detachWork(42)
+	m := &Manager{}
+	m.engine.Store(e)
+	l := newStagnationLink(m, traffic.NewStagnationTracker(25))
+	t.Cleanup(l.stop)
+
+	for i := 0; i < 30; i++ {
+		l.observed(traffic.Observed{
+			ID: fmt.Sprintf("1700000000-%04d", i+1), TaskID: "7", IntentID: 42, Method: "GET",
+			URL: "http://app.example.test/assets/app.js", Host: "app.example.test", Template: "/assets/app.js", Status: 200,
+			RespHeader: http.Header{"Content-Type": []string{"application/javascript; charset=utf-8"}},
+			RespBody:   []byte("console.log('static');"),
+		})
+	}
+	l.wait()
+	if msg, ok := e.drainWarn(42); ok {
+		t.Fatalf("static asset responses raised a stagnation warning: %q", msg)
 	}
 }

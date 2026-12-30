@@ -177,7 +177,7 @@ func TestStagnationWarningSparesFileTools(t *testing.T) {
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	f.send(41, 25)
-	for _, tool := range []string{"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "record_fact", "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing"} {
+	for _, tool := range []string{"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "record_fact", "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "verify_graphql", "verify_jwt_oidc"} {
 		f.expect("stagnation", 41, tool, "")
 	}
 	f.expect("stagnation", 41, "batch_probe", "tier 25")

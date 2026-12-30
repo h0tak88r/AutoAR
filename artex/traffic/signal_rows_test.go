@@ -19,7 +19,7 @@ func TestPartialFoldLeavesOutWhatIsReadFromAbsence(t *testing.T) {
 		rows[i] = r.row
 	}
 	decoys := func(partial bool) (bool, int) {
-		fold := foldSignalRows(rows, "", "", partial, nil)
+		fold := foldSignalRows(rows, "", "", partial, nil, nil)
 		return slices.ContainsFunc(fold.signals, func(s PassiveSignal) bool { return s.Kind == "SUSPECTED_DECOY_TRAP" }), len(fold.deception.Marks)
 	}
 	if signal, marks := decoys(false); !signal || marks != len(rows) {

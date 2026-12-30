@@ -161,7 +161,7 @@ func (s *slot) reachable(answer []byte) []netip.Addr {
 		default:
 			continue
 		}
-		if policy.AddrAllowed(a) {
+		if policy.AddrAllowed(a, sandbox.AnyPort) {
 			out = append(out, a)
 		}
 	}

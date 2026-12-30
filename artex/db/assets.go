@@ -527,9 +527,11 @@ ON CONFLICT (ip) WHERE type = 'ip' DO UPDATE SET
         ELSE (
             SELECT ARRAY(
                 SELECT DISTINCT ON ((elem->>'port')::int) elem
-                FROM unnest(assets.open_ports || EXCLUDED.open_ports) AS elem
+                -- The newest name wins, unless it does not identify the service.
+                FROM unnest(assets.open_ports || EXCLUDED.open_ports) WITH ORDINALITY AS t(elem, n)
                 ORDER BY (elem->>'port')::int,
-                         CASE WHEN elem->>'service' IS NOT NULL AND elem->>'service' <> '' THEN 0 ELSE 1 END
+                         CASE lower(btrim(COALESCE(elem->>'service', ''), E' \t\r\n')) WHEN '' THEN 2 WHEN 'unknown' THEN 1 WHEN 'tcpwrapped' THEN 1 ELSE 0 END,
+                         n DESC
             )
         ) END,
     c_segment  = CASE WHEN `+observationStale+` THEN assets.c_segment

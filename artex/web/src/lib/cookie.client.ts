@@ -16,7 +16,7 @@ export function getClientCookie(key: string) {
   return document.cookie
     .split("; ")
     .find((row) => row.startsWith(`${key}=`))
-    ?.split("=")[1];
+    ?.slice(key.length + 1);
 }
 
 export function deleteClientCookie(key: string) {

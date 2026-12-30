@@ -198,6 +198,10 @@ type upstreamRoute struct {
 	// bashCallToken attributes a connection to one active Bash tool call when
 	// set by BashCallProxyURL or a sandbox egress proxy capture marker.
 	bashCallToken string
+	// directToken is the capture token of a chained connection. The recording
+	// proxy puts it in the credentials of every request it sends back through
+	// the sandbox egress proxy's direct leg, which refuses a request without it.
+	directToken string
 	// redaction masks secret-bearing custom HTTP tool request headers/body
 	// before persistence while forwarding the unmodified request on the wire.
 	redaction customToolRedaction
@@ -274,25 +278,25 @@ func (t *Traffic) CaptureToken() string { return t.captureToken }
 // value is not the marker with this proxy's token. A task id or call token
 // that does not parse drops attribution only; the token is what authenticates
 // the chain.
-func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, string, string) {
+func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, string, string, string) {
 	user, pass, ok := basicCredentials(proxyAuthorization)
 	if !ok || user != CaptureMarkerUser {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	portStr, rest, _ := strings.Cut(pass, ":")
 	token, rest, _ := strings.Cut(rest, ":")
 	taskID, callToken, _ := strings.Cut(rest, ":")
 	callToken, _, _ = strings.Cut(callToken, ":") // the host after it: markerHost
 	if t.captureToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(t.captureToken)) != 1 {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	ap, err := netip.ParseAddrPort(peer)
 	if err != nil || ap.Addr().IsUnspecified() {
-		return nil, "", ""
+		return nil, "", "", ""
 	}
 	if taskID != "" && !validCaptureTaskID(taskID) {
 		taskID = ""
@@ -301,7 +305,11 @@ func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, s
 	if taskID == "" || (callToken != "" && !validBashCallToken(callToken)) {
 		callToken = ""
 	}
-	return &url.URL{Scheme: "http", Host: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(port))}, taskID, callToken
+	// The leg carries no credentials of its own; legFor adds the capture token
+	// (and any Host override) to every request the recording proxy sends to the
+	// direct leg, which refuses a request without the token.
+	leg := &url.URL{Scheme: "http", Host: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(port))}
+	return leg, taskID, callToken, token
 }
 
 // markerHost returns the Host that a capture marker says the client sent with a
@@ -334,13 +342,25 @@ func hostOverride(req *http.Request) string {
 // legFor is the leg req goes through, with the Host the leg must send when it is
 // not the host of the URL.
 func (r *upstreamRoute) legFor(req *http.Request) *url.URL {
-	host := hostOverride(req)
-	if !r.chained || host == "" {
+	if !r.chained || r.leg == nil {
 		return r.leg
 	}
+	// Every request to the direct leg carries the capture token (and the Host
+	// override when the request names a different authority). The direct leg
+	// refuses a request without the token.
 	leg := *r.leg
-	leg.User = url.UserPassword(HostOverrideUser, host)
+	leg.User = url.UserPassword(HostOverrideUser, directLegPass(hostOverride(req), r.directToken))
 	return &leg
+}
+
+// directLegPass is the password the recording proxy sends to the sandbox egress
+// proxy's direct leg: base64url(host) "." base64url(token). Both parts and the
+// separator are URL-unreserved, so they survive url.Userinfo.String(), which the
+// recording proxy uses when it sends the capture token on the CONNECT it opens
+// to the direct leg for an HTTPS target. sandbox.(*EgressProxy).recorderCredential
+// parses the same shape.
+func directLegPass(host, token string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(host)) + "." + base64.RawURLEncoding.EncodeToString([]byte(token))
 }
 
 // validCaptureTaskID mirrors sandbox.ValidateTaskID without importing the
@@ -610,11 +630,11 @@ func (t *Traffic) admit(w http.ResponseWriter, req *http.Request) (bool, error) 
 		if route == nil {
 			switch {
 			case isCaptureMarker(auth):
-				leg, taskID, callToken := t.captureDirectLeg(auth, req.RemoteAddr)
+				leg, taskID, callToken, directToken := t.captureDirectLeg(auth, req.RemoteAddr)
 				if leg == nil {
 					return false, errors.New("capture marker refused from " + key)
 				}
-				route = &upstreamRoute{leg: leg, chained: true, taskID: taskID, bashCallToken: callToken}
+				route = &upstreamRoute{leg: leg, chained: true, taskID: taskID, bashCallToken: callToken, directToken: directToken}
 			case !loopback:
 				// Non-loopback peers may connect only as an authenticated sandbox
 				// egress proxy capture chain.

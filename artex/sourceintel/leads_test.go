@@ -872,6 +872,25 @@ func TestLeadOrder(t *testing.T) {
 	}
 }
 
+// Not each name on a line is the variable of that name.
+func TestNamesOfVariables(t *testing.T) {
+	for _, tc := range []struct{ lang, line, want string }{
+		{"python", "run(id)", "id"}, {"python", "run(user.id)", ""}, {"python", `run(user["id"])`, ""}, {"python", "run(user['id'])", ""}, {"python", "run(1id)", "id"},
+		{"python", `run(cfg["x-id"])`, ""}, {"python", `run(cfg.get("x-id"), id)`, "id"}, {"python", "run(cfg[id])", "id"}, {"javascript", "run(cfg['a.id'])", ""},
+		{"php", "run($id);", "id"}, {"php", "run($user->id);", ""}, {"php", "run(row()->id);", ""}, {"php", "run($$id);", ""},
+		{"ruby", "run(id)", "id"}, {"ruby", "run(:id)", ""}, {"ruby", "run(id: 1)", ""}, {"ruby", "run(user.id)", ""},
+	} {
+		f := &flowReader{lang: tc.lang, stack: []*codeBlock{{vars: map[string]input{"id": {name: "id"}}}}}
+		plain := ""
+		if tc.lang == "ruby" {
+			plain = Mask(tc.lang, tc.line, true)
+		}
+		if got := f.param(tc.line, plain).name; got != tc.want {
+			t.Errorf("%s: %s: %q, want %q", tc.lang, tc.line, got, tc.want)
+		}
+	}
+}
+
 // The function and the parameter travel with a surface but are no part of its hash:
 // a source ingested before they existed is still the same source.
 func TestSinkFunctionAndParam(t *testing.T) {

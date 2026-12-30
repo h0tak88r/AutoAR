@@ -2,10 +2,14 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
+	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -134,5 +138,169 @@ func TestDeferredBuiltinToolsReplaceToolRAGForTheWorker(t *testing.T) {
 		if projected := !slices.Contains(names, "filler_07"); projected != tc.projected {
 			t.Errorf("%s with %q, %d tools: projected = %v, want %v", tc.agentKey, tc.env, len(tc.base), projected, tc.projected)
 		}
+	}
+}
+
+type stubDeferredWireRecorder struct{}
+
+func (stubDeferredWireRecorder) RecordWireExchange(traffic.WireExchange) (string, error) {
+	return "ex-1", nil
+}
+
+// Target-bearing specialised verifiers (verify_graphql, verify_jwt_oidc,
+// AuthMatrix, verify_sqli, verify_timing, batch_probe, probe_body_contract) are
+// withheld when ARTEX_DEFERRED_BUILTIN_TOOLS=on, stay visible when off, and an
+// operator custom tool sharing a built-in name is never deferred by this flag.
+func TestDeferredBuiltinTargetBearingVerifiersAndOperatorSpoof(t *testing.T) {
+	oldResolve, oldAugment := ToolResolve(), ToolAugment()
+	t.Cleanup(func() { SetToolResolve(oldResolve); SetToolAugment(oldAugment) })
+	SetToolResolve(nil)
+	SetToolAugment(nil)
+
+	verifiers := []string{
+		"AuthMatrix", "batch_probe", "probe_body_contract",
+		"verify_graphql", "verify_jwt_oidc", "verify_sqli", "verify_timing",
+	}
+	base := []actool.CoreTool{
+		ragTool("Bash", "run shell"),
+		ragTool("RawHTTP", "raw wire"),
+		ragTool("RaceHTTP", "race wire"),
+		ragTool("verify_graphql", "gql"),
+		ragTool("verify_jwt_oidc", "jwt"),
+		ragTool("AuthMatrix", "access"),
+		ragTool("verify_sqli", "sqli"),
+		ragTool("verify_timing", "timing"),
+		ragTool("batch_probe", "batch"),
+		ragTool("probe_body_contract", "contract"),
+		OperatorTool(ragTool("verify_custom", "operator custom")),
+		OperatorTool(ragTool("ghidra_acme", "operator ghidra")),
+	}
+
+	t.Setenv(deferredBuiltinEnv, "off")
+	_, defOff, cleanupOff := AugmentTools(t.Context(), "worker", base)
+	cleanupOff()
+	if len(defOff.Deferred) != 0 || len(defOff.GlobalNames) != 0 {
+		t.Fatalf("off: deferred=%v global=%v, want empty", defOff.Deferred, defOff.GlobalNames)
+	}
+
+	t.Setenv(deferredBuiltinEnv, "on")
+	_, defOn, cleanupOn := AugmentTools(t.Context(), "worker", base)
+	cleanupOn()
+	if !slices.Equal(defOn.Deferred, verifiers) || !slices.Equal(defOn.GlobalNames, verifiers) {
+		t.Fatalf("on: deferred=%v global=%v, want %v", defOn.Deferred, defOn.GlobalNames, verifiers)
+	}
+	if !strings.Contains(defOn.BuiltinNote, "GraphQL/JWT-OIDC") {
+		t.Errorf("deferredBuiltinNote = %q, want mention of GraphQL/JWT-OIDC verifiers", defOn.BuiltinNote)
+	}
+	if !strings.Contains(defOn.BuiltinNote, "an export of a directory, a cloud or a cluster") {
+		t.Errorf("deferredBuiltinNote = %q, want mention of the exports", defOn.BuiltinNote)
+	}
+
+	// An operator custom tool with a built-in verifier's exact name must NEVER be
+	// moved into the deferred list by ARTEX_DEFERRED_BUILTIN_TOOLS.
+	spoofBase := []actool.CoreTool{
+		ragTool("Bash", "run shell"),
+		OperatorTool(ragTool("verify_graphql", "operator custom verifier")),
+		OperatorTool(ragTool("verify_jwt_oidc", "operator custom jwt")),
+	}
+	_, defSpoof, cleanupSpoof := AugmentTools(t.Context(), "worker", spoofBase)
+	cleanupSpoof()
+	if len(defSpoof.Deferred) != 0 {
+		t.Fatalf("operator custom tools sharing verifier names were deferred: %v", defSpoof.Deferred)
+	}
+}
+
+// Deterministic regression test verifying exact serialized worker tool schema
+// byte reduction under ARTEX_DEFERRED_BUILTIN_TOOLS=on, coverage of all Wave C
+// tools and specialised protocol verifiers, and preservation of core daily-driver
+// tools in the immediate schema list.
+func TestDeferredBuiltinSchemaByteReduction(t *testing.T) {
+	ctx := WithWireRecorder(t.Context(), stubDeferredWireRecorder{})
+	tsx := NewToolSet(nil, "worker")
+	tsx.SetCoverageEnabled(true)
+	workDir := t.TempDir()
+
+	waveCTools := []string{
+		"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
+		"ingest_openapi_surface", "ingest_binary_surface",
+		"traffic_state_twin",
+		"verify_graphql", "verify_jwt_oidc",
+	}
+	coreDailyDrivers := []string{
+		"Bash", "RawHTTP", "RaceHTTP", "WebFetch", "Read", "Write", "Edit", "LS", "Grep",
+		"record_fact", "report_finding", "insert_assets", "record_coverage",
+		"traffic_signals", "traffic_search", "traffic_get",
+	}
+
+	for _, tc := range []struct {
+		name         string
+		ghidraURL    string
+		minSavedByte int
+	}{
+		{"without_ghidra", "", 30 * 1024},
+		{"with_ghidra", "http://127.0.0.1:9", 40 * 1024},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ARTEX_GHIDRA_URL", tc.ghidraURL)
+			base := append(tsx.DropUnconfiguredGhidraTools(tsx.DropCoverageTools(tsx.WorkerTools())), traffic.SeedToolMetas()...)
+			base = withWireTools(ctx, tsx, base)
+			base = withProtocolVerifiers(ctx, tsx, base)
+			base = append(base, workerDefaultTools(workDir)...)
+			base = withWebFetch(ctx, base, "", "")
+
+			var offSchemas, onSchemas []llm.ToolSchema
+			var deferredNames []string
+			reg := actool.NewRegistry()
+			for _, tool := range base {
+				ts := llm.ToolSchema{Name: tool.Name(), Description: tool.Description(), InputSchema: tool.InputSchema()}
+				offSchemas = append(offSchemas, ts)
+				reg.Add(tool)
+				if intercept.DeferrableBuiltin(tool.Name()) {
+					deferredNames = append(deferredNames, tool.Name())
+				} else {
+					onSchemas = append(onSchemas, ts)
+				}
+			}
+			unlock := actool.NewUnlockSet(deferredNames...)
+			for _, extra := range []actool.CoreTool{
+				actool.NewSearchExtraTools(reg, deferredNames),
+				actool.NewExecuteExtraTool(reg, unlock),
+			} {
+				onSchemas = append(onSchemas, llm.ToolSchema{Name: extra.Name(), Description: extra.Description(), InputSchema: extra.InputSchema()})
+			}
+
+			for _, name := range waveCTools {
+				if !slices.Contains(deferredNames, name) {
+					t.Errorf("Wave C tool %s was not deferred", name)
+				}
+			}
+			onNames := make([]string, len(onSchemas))
+			for i, s := range onSchemas {
+				onNames[i] = s.Name
+			}
+			for _, name := range coreDailyDrivers {
+				if !slices.Contains(onNames, name) {
+					t.Errorf("core daily-driver tool %s was unexpectedly deferred", name)
+				}
+			}
+
+			offRaw, err := json.Marshal(offSchemas)
+			if err != nil {
+				t.Fatal(err)
+			}
+			onRaw, err := json.Marshal(onSchemas)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := len(offRaw) - len(onRaw)
+			promptAdd := len(actool.RenderDeferredToolsBlock(deferredNames)) + len(deferredBuiltinNote)
+			t.Logf("%s: off=%d tools (%d B / %.2f KB), on=%d tools (%d B / %.2f KB), saved=%d B (%.2f KB), prompt_add=%d B, net_saved=%d B (%.2f KB)",
+				tc.name, len(offSchemas), len(offRaw), float64(len(offRaw))/1024,
+				len(onSchemas), len(onRaw), float64(len(onRaw))/1024,
+				saved, float64(saved)/1024, promptAdd, saved-promptAdd, float64(saved-promptAdd)/1024)
+			if saved < tc.minSavedByte {
+				t.Errorf("%s: saved %d bytes, want at least %d bytes", tc.name, saved, tc.minSavedByte)
+			}
+		})
 	}
 }

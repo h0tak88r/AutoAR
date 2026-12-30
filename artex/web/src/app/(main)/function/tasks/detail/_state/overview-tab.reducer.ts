@@ -7,6 +7,7 @@ import {
 } from "@/lib/reducers/request";
 import { selectionReducer } from "@/lib/reducers/selection";
 import { setSlice } from "@/lib/reducers/slice";
+import { scopeKindSupportsPort } from "@/lib/scope-approval";
 import type {
   CoverageFrontierReport,
   Finding,
@@ -47,7 +48,7 @@ export type FrontierWaiveEditor = {
   reason: string;
 };
 
-export type ScopeForm = { kind: TaskScopeRow["kind"]; value: string };
+export type ScopeForm = { kind: TaskScopeRow["kind"]; value: string; port: string };
 
 export type ScopeSection = {
   rows: TaskScopeRow[];
@@ -131,7 +132,7 @@ const closedFrontierWaive: FrontierWaiveEditor = { cell: null, reason: "" };
 export const initialOverviewTabState: OverviewTabState = {
   data: { task: null, stats: null, intents: [], findings: [], coverage: null, frontier: null },
   rerunning: new Set(),
-  scope: { rows: [], form: { kind: "root_domain", value: "" } },
+  scope: { rows: [], form: { kind: "root_domain", value: "", port: "" } },
   modelTokens: [],
   goals: { items: [], form: { text: "", vulnclass: "" }, editor: closedGoalEditor },
   constraints: { items: [], form: { text: "", kind: "deny" }, editor: closedConstraintEditor },
@@ -205,10 +206,13 @@ export function overviewTabReducer(state: OverviewTabState, action: OverviewTabA
       };
     case "scopeLoaded":
       return { ...state, scope: { ...state.scope, rows: action.rows } };
-    case "scopeFormChanged":
-      return { ...state, scope: { ...state.scope, form: { ...state.scope.form, ...action.patch } } };
+    case "scopeFormChanged": {
+      const next = { ...state.scope.form, ...action.patch };
+      if (!scopeKindSupportsPort(next.kind)) next.port = "";
+      return { ...state, scope: { ...state.scope, form: next } };
+    }
     case "scopeAdded":
-      return { ...state, scope: { ...state.scope, form: { ...state.scope.form, value: "" } } };
+      return { ...state, scope: { ...state.scope, form: { ...state.scope.form, value: "", port: "" } } };
     case "scopeRemoved":
       return { ...state, scope: { ...state.scope, rows: state.scope.rows.filter((s) => s.id !== action.id) } };
 

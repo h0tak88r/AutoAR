@@ -78,7 +78,7 @@ func canonicalInterceptDomainPerLabel(s string) string {
 }
 
 func domainSuffixPatternPerLabel(s string) string {
-	return canonicalInterceptDomainPerLabel(domainSuffixDomain(s))
+	return canonicalInterceptDomainPerLabel(DomainOfSuffix(s))
 }
 
 // ValidInterceptDomain checks an exact_domain pattern (and the domain of a
@@ -107,6 +107,33 @@ func domainSuffixPatternPerLabel(s string) string {
 // positions) is kept lower-cased as written, as before: lower-casing is all the
 // profile would do to it, so the rule and the target spell it the same way.
 func ValidInterceptDomain(s string) (string, error) {
+	return validInterceptDomain(s, func(string) bool { return false })
+}
+
+// reservedNames are the single labels that name no public domain: special-use names
+// (RFC 2606, 6761, 6762, 7686) and "internal", which ICANN keeps for private use.
+var reservedNames = map[string]bool{"example": true, "internal": true, "invalid": true,
+	"local": true, "localhost": true, "onion": true, "test": true}
+
+// ValidBlockDomain is ValidInterceptDomain for the domain of a new block rule. It also
+// takes a reserved name such as "localhost" or "test". Any other single label is a whole
+// TLD, which is more likely a typing error.
+func ValidBlockDomain(s string) (string, error) {
+	return validInterceptDomain(s, func(label string) bool { return reservedNames[label] })
+}
+
+// StoredBlockDomain is ValidInterceptDomain for the domain of a block rule that is
+// already stored, maybe from before the names were checked. It takes every single label:
+// the target gate and the egress policy both enforce one, and enforcing it only denies more.
+// A hexadecimal number is refused as a decimal one is: the gate reads it as an IP address.
+func StoredBlockDomain(s string) (string, error) {
+	return validInterceptDomain(s, func(label string) bool {
+		digits, hex := strings.CutPrefix(label, "0x")
+		return !hex || strings.Trim(digits, "0123456789abcdef") != ""
+	})
+}
+
+func validInterceptDomain(s string, singleLabel func(string) bool) (string, error) {
 	for _, r := range strings.TrimSpace(s) {
 		if unicode.IsSpace(r) || unicode.IsControl(r) {
 			return "", fmt.Errorf("contains whitespace or a control character")
@@ -125,7 +152,7 @@ func ValidInterceptDomain(s string) (string, error) {
 			return "", fmt.Errorf("has an empty label (leading, doubled or extra trailing dot)")
 		}
 	}
-	if len(labels) < 2 {
+	if len(labels) < 2 && !singleLabel(d) {
 		return "", fmt.Errorf("is a single label, not a domain (e.g. example.com)")
 	}
 	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
@@ -180,18 +207,18 @@ func ValidFuzzyDomainPattern(s string) (string, error) {
 // with one leading "*." or "." dropped, so "*.Example.com" and ".example.com"
 // both mean example.com and its subdomains. Empty when nothing is left.
 func DomainSuffixPattern(s string) string {
-	return CanonicalInterceptDomain(domainSuffixDomain(s))
+	return CanonicalInterceptDomain(DomainOfSuffix(s))
 }
 
 // ValidDomainSuffixPattern is DomainSuffixPattern for a pattern about to be
 // stored: the domain left once the prefix is dropped must pass
 // ValidInterceptDomain.
 func ValidDomainSuffixPattern(s string) (string, error) {
-	return ValidInterceptDomain(domainSuffixDomain(s))
+	return ValidInterceptDomain(DomainOfSuffix(s))
 }
 
-// domainSuffixDomain drops one leading "*." or "." from a domain_suffix pattern.
-func domainSuffixDomain(s string) string {
+// DomainOfSuffix drops one leading "*." or "." from a domain_suffix pattern.
+func DomainOfSuffix(s string) string {
 	d := strings.TrimSpace(s)
 	if rest, ok := strings.CutPrefix(d, "*."); ok {
 		return rest

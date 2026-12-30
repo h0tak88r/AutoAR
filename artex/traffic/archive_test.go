@@ -1145,7 +1145,7 @@ func TestTrafficArchiveUnknownVersionRefused(t *testing.T) {
 	}
 	defer tr.Close()
 
-	for _, ver := range []int{-1, 0, 3, 99} {
+	for _, ver := range []int{-1, 0, 4, 99} {
 		dir := filepath.Join(t.TempDir(), "traffic")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)

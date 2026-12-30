@@ -13,7 +13,7 @@ import (
 const deferredBuiltinEnv = "ARTEX_DEFERRED_BUILTIN_TOOLS"
 
 // Norma's own text beside the names tells the model to prefer its core tools.
-const deferredBuiltinNote = "\n\n**Specialised built-in tools**: the built-in tools named in <available-deferred-tools> belong to your normal toolset. When the work fits one (a scanner output file, an APK or a source tree, a native binary, recorded traffic to compare, a CVE or CWE id), use it instead of doing the same by hand: load what you need once with SearchExtraTools (query \"select:NAME_A,NAME_B\"), then call it with ExecuteExtraTool."
+const deferredBuiltinNote = "\n\n**Specialised built-in tools**: the built-in tools named in <available-deferred-tools> belong to your normal toolset. When the work fits one (a scanner output file, an APK/source tree/codegraph, a native binary, an OpenAPI spec, an export of a directory, a cloud or a cluster, GraphQL/JWT-OIDC/SQLi/timing/body-contract/batch/access-control verification, recorded traffic to compare, or a CVE/CWE id), use it instead of doing the same by hand: load what you need once with SearchExtraTools (query \"select:NAME_A,NAME_B\"), then call it with ExecuteExtraTool."
 
 // deferBuiltinTools withholds the schemas of the specialised built-in tools from
 // the worker's tool list. It runs on the bound list, so a disabled tool is never

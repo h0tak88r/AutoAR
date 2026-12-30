@@ -255,7 +255,7 @@ func responseStructureHash(body []byte, contentType string) string {
 	ct := strings.ToLower(contentType)
 	text := string(body)
 	if strings.Contains(ct, "html") || strings.Contains(strings.ToLower(text), "<html") || strings.Contains(strings.ToLower(text), "<body") {
-		tags := htmlTagRe.FindAllString(text, 256)
+		tags := htmlTagRe.FindAllString(text, -1)
 		var norm []string
 		for _, tag := range tags {
 			fields := strings.Fields(strings.Trim(tag, "<>"))
@@ -294,12 +294,11 @@ func collectJSONShape(v any, prefix string, depth int, out *[]string) {
 	}
 }
 
+// bodyTokenSet covers the whole body, which is limited when it is read: a long
+// menu can come before the part that a condition changes.
 func bodyTokenSet(s string) map[string]struct{} {
-	fields := strings.Fields(strings.ToLower(s))
-	lim := min(len(fields), 1500)
-	set := make(map[string]struct{}, lim)
-	for i := range lim {
-		tok := fields[i]
+	set := map[string]struct{}{}
+	for tok := range strings.FieldsSeq(strings.ToLower(s)) {
 		if len(tok) > 64 {
 			tok = tok[:64]
 		}

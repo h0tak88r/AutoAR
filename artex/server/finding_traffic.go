@@ -70,8 +70,21 @@ func (r scopedFindingRecorder) FindingCallbacks(ctx context.Context, taskID int6
 		return 0, errors.New("callbacks need the task")
 	}
 	n := 0
-	// A request to the listener itself is no request to a target.
-	if origin := traffic.AccessOrigin(r.oob.PublicBaseURL()); origin == "" || origin != traffic.AccessOrigin(x.URL) {
+	// A request to the listener itself (HTTP base or DNS zone) is no request to a target.
+	isSelfOOB := false
+	if origin := traffic.AccessOrigin(r.oob.PublicBaseURL()); origin != "" && origin == traffic.AccessOrigin(x.URL) {
+		isSelfOOB = true
+	}
+	if !isSelfOOB {
+		if dnsDomain := r.oob.DNSDomain(); dnsDomain != "" {
+			if u, err := url.Parse(x.URL); err == nil {
+				if host := strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")); host == dnsDomain || strings.HasSuffix(host, "."+dnsDomain) {
+					isSelfOOB = true
+				}
+			}
+		}
+	}
+	if !isSelfOOB {
 		for _, ev := range r.oob.Interactions(strconv.FormatInt(taskID, 10)) {
 			if ev.OriginExchangeID == x.ID && !ev.OriginAmbiguous {
 				n++

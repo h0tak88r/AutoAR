@@ -874,6 +874,10 @@ func (c *checker) variations(reqs []recorded) {
 	px("exact host scope marker", true, func(p *corev1.Pod) {
 		setEnv(p, "ARTEX_SCOPE_DOMAINS", "=app.example.com")
 	})
+	px("port-scoped domain and CIDR entries", true, func(p *corev1.Pod) {
+		setEnv(p, "ARTEX_SCOPE_DOMAINS", "example.com:8443,=app.example.com:8443")
+		setEnv(p, "ARTEX_SCOPE_CIDRS", "198.51.100.2/32:19321,[2001:db8::1]/128:8443")
+	})
 	px("largest scope values (120 KB each)", true, func(p *corev1.Pod) {
 		var d, cs []string
 		for i := 0; len(strings.Join(d, ",")) < 120000; i++ {
@@ -1557,7 +1561,11 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	// 3129 when recordingProxy is enabled).
 	dns := dnsRule(c.object("networkpolicies", created(reqs, "task-none", "networkpolicies", "egress-proxy")).(*netv1.NetworkPolicy))
 	want = []string{rule(ports(dns.Ports), dns.To), rule("", vn.PanelEgressTo),
-		rule("TCP/8789", []netv1.NetworkPolicyPeer{{PodSelector: find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Selector}})}
+		rule("TCP/8789", []netv1.NetworkPolicyPeer{{PodSelector: find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Selector}}),
+		rule("TCP/3130", []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+			"artex.managed_by": "artex-runner",
+			"artex.component":  "egress-proxy",
+		}}}})}
 	if c.values.Panel.RecordingProxy.Enabled {
 		want = append(want, rule("TCP/3129", []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
 			"artex.managed_by": "artex-runner",

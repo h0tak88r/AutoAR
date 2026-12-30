@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func archiveSource(t *testing.T, data []byte) (string, string) {
@@ -122,7 +123,13 @@ func TestS3CancelledMultipartAbortsWithFreshContext(t *testing.T) {
 				case r.Method == "PUT" && q.Has("partNumber"):
 					cancel()
 					_, _ = io.Copy(io.Discard, r.Body)
-					w.WriteHeader(403)
+					// Let cancellation end the PUT. An HTTP error here can
+					// outrun cancellation and become the upload's cause.
+					select {
+					case <-r.Context().Done():
+					case <-time.After(5 * time.Second):
+						t.Error("upload request stayed open after cancellation")
+					}
 				case r.Method == "DELETE" && q.Get("uploadId") == "cancelled-upload":
 					aborted.Store(true)
 					if denyAbort {
@@ -141,7 +148,7 @@ func TestS3CancelledMultipartAbortsWithFreshContext(t *testing.T) {
 			store := testRangeStore(t, srv.URL)
 			err := store.Upload(ctx, store.URI(1, 2, sum), source, sum)
 			if !errors.Is(err, context.Canceled) || !aborted.Load() {
-				t.Fatalf("cancelled upload not aborted: %v", err)
+				t.Fatalf("canceled=%t aborted=%t: %v", errors.Is(err, context.Canceled), aborted.Load(), err)
 			}
 			if denyAbort && !strings.Contains(err.Error(), "AbortMultipartUpload") {
 				t.Fatalf("cleanup failure lost: %v", err)

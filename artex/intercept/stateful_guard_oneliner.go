@@ -35,6 +35,10 @@ var mutatingOneLinerRe = regexp.MustCompile(`(?i)(?:CURLOPT_POSTFIELDS\s*(?:,|=>
 // apostrophe in one literal and a real call after it, and Ruby's #{...}
 // interpolation is code that sits inside double quotes.
 func oneLinerNamesMutatingCall(text string) bool {
+	return oneLinerNamesMutatingCallWithIndex(text, newStatementIndex(text))
+}
+
+func oneLinerNamesMutatingCallWithIndex(text string, idx *statementIndex) bool {
 	locs := mutatingOneLinerRe.FindAllStringIndex(text, -1)
 	if len(locs) == 0 {
 		return false
@@ -42,7 +46,6 @@ func oneLinerNamesMutatingCall(text string) bool {
 	// One statement index serves every match: restarting the
 	// statement-start search from offset 0 per match is quadratic on
 	// repeated notes.
-	idx := newStatementIndex(text)
 	for _, loc := range locs {
 		if oneLinerMatchIsPrinted(text, loc, idx) {
 			continue
@@ -114,7 +117,9 @@ func (idx *statementIndex) regexMatchInInterpolation(text string, span [2]int, m
 		scan = &regexInterpScan{span: span, pos: span[0] + 1}
 		idx.interp = scan
 	}
+	steps := 0
 	for scan.pos < matchStart {
+		steps++
 		i := scan.pos
 		b := text[i]
 		if i+1 == matchStart && (b == '\\' || b == '#') {
@@ -170,6 +175,7 @@ func (idx *statementIndex) regexMatchInInterpolation(text string, span [2]int, m
 			}
 		}
 	}
+	idx.interpSteps += steps
 	return len(scan.stack) > 0 && scan.stack[len(scan.stack)-1].kind == 'i'
 }
 
@@ -203,10 +209,14 @@ type statementIndex struct {
 	// as [start, end) offsets including both slashes, so the printed
 	// check judges a match against the full regex extent the build
 	// saw instead of rescanning the prefix before the match.
-	regexSpans [][2]int
-	built      bool
-	scan       *stmtScan
-	interp     *regexInterpScan
+	regexSpans  [][2]int
+	built       bool
+	scan        *stmtScan
+	interp      *regexInterpScan
+	buildSteps  int
+	scanSteps   int
+	interpSteps int
+	regexSteps  int
 }
 
 // stmtScan is the incremental scan state of one statement, advanced
@@ -320,7 +330,9 @@ func (scan *stmtScan) readKeyword(text string) {
 // interpolation counts past the keyword.
 func (scan *stmtScan) advance(idx *statementIndex, upto int) {
 	text := idx.text
+	steps := 0
 	for scan.scannedTo < upto {
+		steps++
 		for scan.spanIdx < len(idx.regexSpans) && idx.regexSpans[scan.spanIdx][1] <= scan.scannedTo {
 			scan.spanIdx++
 		}
@@ -347,11 +359,13 @@ func (scan *stmtScan) advance(idx *statementIndex, upto int) {
 			scan.escapeNext = false
 		} else {
 			for i := scan.scannedTo; i < segEnd; i++ {
+				steps++
 				scan.feedByte(text[i], i)
 			}
 		}
 		scan.scannedTo = segEnd
 	}
+	idx.scanSteps += steps
 }
 
 // feedCurl records whether the raw statement text names curl_setopt,
@@ -419,7 +433,9 @@ func (idx *statementIndex) build() {
 	depth := 0
 	var open byte
 	cache := newRegexScanCache()
+	steps := 0
 	for i := 0; i < end; i++ {
+		steps++
 		b := text[i]
 		switch {
 		case open != 0 && b == '\\':
@@ -441,6 +457,7 @@ func (idx *statementIndex) build() {
 			}
 		case b == '#' && hashStartsComment(text, i):
 			for i < end && text[i] != '\n' {
+				steps++
 				i++
 			}
 			i--
@@ -463,6 +480,7 @@ func (idx *statementIndex) build() {
 			j := i + 1
 			lastNewline := i
 			for j < end {
+				steps++
 				switch text[j] {
 				case '\n':
 					lastNewline = j
@@ -479,6 +497,8 @@ func (idx *statementIndex) build() {
 			i = j - 1
 		}
 	}
+	idx.buildSteps += steps
+	idx.regexSteps += cache.steps
 }
 
 // regexLiteralEnd reports whether the slash at text[i] opens a regex
@@ -533,6 +553,7 @@ func regexLiteralEnd(text string, i, end int, cache *regexScanCache) (int, bool)
 // the text however many slashes fail.
 type regexScanCache struct {
 	closing map[int]int
+	steps   int
 }
 
 const (
@@ -556,7 +577,9 @@ func (c *regexScanCache) closingSlash(text string, pos, end int) int {
 	state := regexStateNormal
 	boundary := 0
 	result := -1
+	steps := 0
 	for j := pos; ; {
+		steps++
 		if j >= end {
 			result = -1
 			break
@@ -615,6 +638,7 @@ func (c *regexScanCache) closingSlash(text string, pos, end int) int {
 		}
 		j, state = regexScanStep(text, j, state)
 	}
+	c.steps += steps
 	for _, key := range path {
 		c.closing[key] = result
 	}

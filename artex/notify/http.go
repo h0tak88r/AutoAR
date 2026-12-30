@@ -583,6 +583,17 @@ func NewGuardedClient(timeout time.Duration) *http.Client {
 	}
 }
 
+// NewSameOriginGuardedClient returns a client with the delivery dial guard,
+// its own timeout, and sameOriginRedirect so same-host HTTPS->HTTP downgrades
+// are rejected for channels that place credentials in the URL path.
+func NewSameOriginGuardedClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     notifyTransport,
+		CheckRedirect: sameOriginRedirect,
+	}
+}
+
 // RedactTransportError returns the text of a transport error with any URL
 // reduced to scheme and host, so a credential carried in the URL never
 // reaches a log line or an API response.

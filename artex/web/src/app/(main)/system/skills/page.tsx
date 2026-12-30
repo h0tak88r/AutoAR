@@ -528,15 +528,16 @@ export default function SkillsPage() {
         toast.success(t("Folder created: {path}", { path: fullPath }));
         dispatch({ type: "pathExpanded", skill: c.skill, dirPath: fullPath });
       } else {
-        await api.writeSkillFile(c.skill, fullPath, "");
+        await api.createSkillFile(c.skill, fullPath);
         toast.success(t("File created: {path}", { path: fullPath }));
         dispatch({ type: "selected", selected: { skill: c.skill, path: fullPath } });
         dispatch({ type: "pathExpanded", skill: c.skill, dirPath: c.inDir });
       }
-      reload();
     } catch (e) {
       toast.error(t("Create failed: {error}", { error: (e as Error).message }));
     }
+    // Also after a failure: a name that is taken may be missing in an outdated tree.
+    reload();
   }
 
   function cancelCreate() {

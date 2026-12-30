@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +22,9 @@ import (
 const (
 	archiveVersionV1 = 1
 	archiveVersionV2 = 2
+	// archiveVersionV3 adds stream messages. Only an archive that has some uses
+	// it, so an older build refuses that archive instead of losing them.
+	archiveVersionV3 = 3
 	// maxIndexCompressedInput leaves room for framing overhead and incompressible data.
 	maxIndexCompressedInput = 2 * maxIndexBody
 )
@@ -53,6 +58,27 @@ type ArchiveExchange struct {
 	TaskID         string  `json:"task_id,omitempty"`
 	Rewritten      bool    `json:"rewritten,omitempty"`
 	RewriteRuleIDs []int64 `json:"rewrite_rule_ids,omitempty"`
+	// StreamMessages are the WebSocket messages or SSE events in seq order.
+	StreamMessages []ArchiveStreamMessage `json:"stream_messages,omitempty"`
+}
+
+// ArchiveStreamMessage is one stream_messages row, including the "meta" row that
+// counts messages dropped at the recording limit. Payload is the inline payload,
+// or the preview of one that is stored in PayloadBlob. Event and EventID are
+// bytes because a server can send any, and a JSON string would replace the ones
+// that are not UTF-8.
+type ArchiveStreamMessage struct {
+	Seq         int64  `json:"seq"`
+	TS          int64  `json:"ts"`
+	Direction   string `json:"direction"`
+	Kind        int    `json:"kind"`
+	Event       []byte `json:"event,omitempty"`
+	EventID     []byte `json:"event_id,omitempty"`
+	Retry       int    `json:"retry,omitempty"`
+	Size        int    `json:"size"`
+	Payload     []byte `json:"payload,omitempty"`
+	PayloadBlob string `json:"payload_blob,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
 }
 
 // ExportHosts writes an exact-host snapshot to dir. It holds the traffic writer
@@ -141,20 +167,35 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 		}
 		return a.ID < b.ID
 	})
+	bodyBlobs := maps.Clone(blobs)
+	found, err := t.exportStreamMessages(&snapshot, blobs, strings.Join(placeholders, ","), args)
+	if err != nil {
+		return 0, err
+	}
+	if found {
+		snapshot.Version = archiveVersionV3
+	}
 	if len(blobs) > 0 {
 		snapshot.Blobs = make([]string, 0, len(blobs))
-		for hash := range blobs {
-			snapshot.Blobs = append(snapshot.Blobs, hash)
-		}
-		sort.Strings(snapshot.Blobs)
-		for _, hash := range snapshot.Blobs {
+		lost := map[string]struct{}{}
+		for _, hash := range slices.Sorted(maps.Keys(blobs)) {
 			source, err := t.blobPath(hash)
+			if err == nil {
+				err = exportArchiveBlob(source, filepath.Join(dir, "blobs"), hash)
+			}
+			if _, body := bodyBlobs[hash]; !body && (errors.Is(err, errBlobMissing) || errors.Is(err, errBlobDamaged)) {
+				// One lost stream message must not keep the task from being archived.
+				slog.Warn("[traffic] archiving a stream message without its full payload", "blob", hash, "err", err)
+				lost[hash] = struct{}{}
+				continue
+			}
 			if err != nil {
 				return 0, err
 			}
-			if err := exportArchiveBlob(source, filepath.Join(dir, "blobs"), hash); err != nil {
-				return 0, err
-			}
+			snapshot.Blobs = append(snapshot.Blobs, hash)
+		}
+		if len(lost) > 0 {
+			dropLostStreamPayloads(&snapshot, lost)
 		}
 	}
 	raw, err := json.Marshal(snapshot)
@@ -166,6 +207,62 @@ WHERE e.host IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	}
 	return int64(len(snapshot.Exchanges)), nil
 }
+
+// exportStreamMessages adds the recorded messages of the exported hosts to their
+// exchanges and the blobs they use to blobs. It reports whether there were any.
+// Caller holds t.wmu and has closed every other cursor.
+func (t *Traffic) exportStreamMessages(snapshot *ArchiveSnapshot, blobs map[string]struct{}, placeholders string, hosts []any) (bool, error) {
+	byID := make(map[string]*ArchiveExchange, len(snapshot.Exchanges))
+	for i := range snapshot.Exchanges {
+		byID[snapshot.Exchanges[i].ID] = &snapshot.Exchanges[i]
+	}
+	rows, err := t.db.Query(`SELECT exchange_id,seq,ts,direction,kind,event,event_id,retry,size,payload,COALESCE(payload_blob,''),truncated
+FROM stream_messages WHERE exchange_id IN (SELECT id FROM exchanges WHERE host IN (`+placeholders+`)) ORDER BY exchange_id,seq`, hosts...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var id string
+		var m ArchiveStreamMessage
+		if err := rows.Scan(&id, &m.Seq, &m.TS, &m.Direction, &m.Kind, &m.Event, &m.EventID, &m.Retry,
+			&m.Size, &m.Payload, &m.PayloadBlob, &m.Truncated); err != nil {
+			return false, err
+		}
+		item := byID[id]
+		if item == nil {
+			continue
+		}
+		if m.PayloadBlob != "" {
+			blobs[m.PayloadBlob] = struct{}{}
+		}
+		item.StreamMessages = append(item.StreamMessages, m)
+		found = true
+	}
+	return found, rows.Err()
+}
+
+// dropLostStreamPayloads keeps the inline preview of messages whose blob is gone
+// and marks them as truncated. A binary message has no preview, only a line that
+// describes it (binaryTag). Without the blob that line would pass for the payload,
+// so the message is left empty. The preview of a text is never that short.
+func dropLostStreamPayloads(snapshot *ArchiveSnapshot, lost map[string]struct{}) {
+	for i := range snapshot.Exchanges {
+		messages := snapshot.Exchanges[i].StreamMessages
+		for j := range messages {
+			if _, ok := lost[messages[j].PayloadBlob]; ok {
+				messages[j].PayloadBlob = ""
+				messages[j].Truncated = true
+				if len(messages[j].Payload) < maxStreamInline {
+					messages[j].Payload = nil
+				}
+			}
+		}
+	}
+}
+
+var errBlobDamaged = errors.New("traffic blob checksum mismatch")
 
 // Check the bytes as they are copied, before the task archive can replace hot
 // storage. A valid checksum for the outer package cannot detect a damaged
@@ -187,7 +284,7 @@ func exportArchiveBlob(source, dir, hash string) error {
 		return err
 	}
 	if hex.EncodeToString(h.Sum(nil)) != hash {
-		return fmt.Errorf("traffic blob checksum mismatch: %s", hash)
+		return fmt.Errorf("%w: %s", errBlobDamaged, hash)
 	}
 	return os.Rename(dst.Name(), filepath.Join(dir, hash+".bin"))
 }
@@ -215,7 +312,8 @@ func splitLegacyArchiveHTTP(raw []byte) (string, []byte) {
 // Version 2 archives carry per-exchange rewritten + rewrite_rule_ids and
 // reconstruct minimal applied rows in exchange_rewrites (phase='archived',
 // outcome='applied', rule_snapshot=NULL) so RewriteInfo and the rewritten list
-// filter return the same provenance without inventing a rule snapshot. An
+// filter return the same provenance without inventing a rule snapshot.
+// Version 3 archives also carry the messages of WebSocket and SSE exchanges. An
 // archive entry without a recorded task_id stays unowned; the restoring task
 // is never inferred from host membership.
 func (t *Traffic) ImportArchive(dir string) (int64, error) {
@@ -233,8 +331,11 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 	if err := json.Unmarshal(raw, &snapshot); err != nil {
 		return 0, err
 	}
-	if snapshot.Version != archiveVersionV1 && snapshot.Version != archiveVersionV2 {
+	if snapshot.Version < archiveVersionV1 || snapshot.Version > archiveVersionV3 {
 		return 0, fmt.Errorf("unsupported traffic archive version %d", snapshot.Version)
+	}
+	if err := checkArchivedStreamBlobs(snapshot); err != nil {
+		return 0, err
 	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
@@ -262,8 +363,13 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 			return 0, fmt.Errorf("traffic blob checksum mismatch: %s", hash)
 		}
 		destination := filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin")
-		if _, err := os.Stat(destination); os.IsNotExist(err) {
-			createdBlobs[destination] = struct{}{}
+		_, statErr := os.Stat(destination)
+		// A local file can be damaged. The archived copy has just been checked, so
+		// it replaces that file, and stays even if the import fails later.
+		if os.IsNotExist(statErr) || !blobMatches(destination, data) {
+			if os.IsNotExist(statErr) {
+				createdBlobs[destination] = struct{}{}
+			}
 			if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 				return 0, err
 			}
@@ -312,6 +418,9 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, reqB.inline, nullIfEmpty(reqB.has
 				}
 			}
 		}
+		if err := insertArchivedStreamMessages(tx, item.ID, item.StreamMessages); err != nil {
+			return imported, err
+		}
 		if snapshot.Version >= archiveVersionV2 && item.Rewritten {
 			if err := insertArchivedRewriteProvenance(tx, item.ID, item.RewriteRuleIDs); err != nil {
 				return imported, err
@@ -342,6 +451,28 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, reqB.inline, nullIfEmpty(reqB.has
 	}
 	committed = true
 	return imported, nil
+}
+
+// checkArchivedStreamBlobs refuses an archive with a message whose blob is not in
+// its blob list. The import checks only the listed blobs, and one missing payload
+// makes the whole transcript unreadable. A copy in the local store does not count,
+// because the archive has to be complete on its own.
+func checkArchivedStreamBlobs(snapshot ArchiveSnapshot) error {
+	listed := make(map[string]struct{}, len(snapshot.Blobs))
+	for _, hash := range snapshot.Blobs {
+		listed[hash] = struct{}{}
+	}
+	for _, item := range snapshot.Exchanges {
+		for _, m := range item.StreamMessages {
+			if m.PayloadBlob == "" {
+				continue
+			}
+			if _, ok := listed[m.PayloadBlob]; !ok {
+				return fmt.Errorf("stream message %d of archived exchange %q refers to blob %q, which the archive does not list", m.Seq, item.ID, m.PayloadBlob)
+			}
+		}
+	}
+	return nil
 }
 
 func archiveBodyHeaders(item ArchiveExchange) (http.Header, http.Header) {
@@ -490,6 +621,28 @@ VALUES(?,0,'archived',NULL,'applied','archived')`, exchangeID)
 		if _, err := tx.Exec(`INSERT INTO exchange_rewrites(exchange_id,seq,phase,rule_id,outcome,reason)
 VALUES(?,?,'archived',?,'applied','archived')`, exchangeID, seq, rid); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// insertArchivedStreamMessages writes the messages back exactly as recorded. A
+// spilled payload keeps its preview and hash; its blob is already in place.
+func insertArchivedStreamMessages(tx *sql.Tx, exchangeID string, messages []ArchiveStreamMessage) error {
+	for _, m := range messages {
+		payload := m.Payload
+		if payload == nil {
+			payload = []byte{} // an empty message is stored as empty, not as NULL
+		}
+		if _, err := tx.Exec(`INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,event,event_id,retry,size,payload,payload_blob,truncated)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, exchangeID, m.Seq, m.TS, m.Direction, m.Kind, string(m.Event), string(m.EventID), m.Retry, m.Size,
+			payload, nullIfEmpty(m.PayloadBlob), boolInt(m.Truncated)); err != nil {
+			return err
+		}
+		if m.PayloadBlob != "" {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, m.PayloadBlob, exchangeID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -14,7 +14,7 @@ the same origin and extracts:
 
 Stdlib only. Same-origin, bounded, polite. Provide --cookie for an authed crawl.
 """
-import sys, os, re, ssl, argparse, urllib.request, urllib.parse, time
+import sys, os, re, ssl, argparse, urllib.error, urllib.request, urllib.parse, time
 from html.parser import HTMLParser
 from collections import deque
 
@@ -23,14 +23,39 @@ UA = "Mozilla/5.0 (spa-api-recon spider)"
 SKIP_EXT = re.compile(r'\.(css|png|jpe?g|gif|svg|ico|woff2?|ttf|pdf|zip|mp4|webp|js)(\?|$)', re.I)
 API_HINT = re.compile(r'/(?:api|rest|service|ajax|action|do|rpc|graphql|v\d|admin|backend)\b', re.I)
 
+def http_origin(url):
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname.lower(), port
+
+class SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        origin = http_origin(req.full_url)
+        if origin is None or http_origin(newurl) != origin:
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
 def fetch(url, cookie):
     h = {"User-Agent": UA}
     if cookie: h["Cookie"] = cookie
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=h), context=CTX, timeout=20) as r:
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=CTX), SameOriginRedirectHandler()
+        )
+        with opener.open(urllib.request.Request(url, headers=h), timeout=20) as r:
             ct = r.headers.get("Content-Type", "")
             if "html" not in ct and "xml" not in ct: return "", ct
             return r.read().decode("utf-8", "ignore"), ct
+    except urllib.error.HTTPError as err:
+        err.close()
+        return "", ""
     except Exception:
         return "", ""
 
@@ -71,7 +96,10 @@ def main():
     ap.add_argument("--depth", type=int, default=4); ap.add_argument("--delay", type=float, default=0.1)
     ap.add_argument("--include", default=""); ap.add_argument("--exclude", default="logout|signout|delete|remove|destroy")
     args = ap.parse_args()
-    base = args.base if args.base.startswith("http") else "https://" + args.base
+    base = args.base if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", args.base) else "https://" + args.base
+    allowed_origin = http_origin(base)
+    if allowed_origin is None:
+        ap.error("base must be an HTTP or HTTPS URL with a valid host and port")
     os.makedirs(args.outdir, exist_ok=True)
     origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlparse(base))
     inc = re.compile(args.include) if args.include else None
@@ -97,8 +125,11 @@ def main():
         if d < args.depth:
             for href in p.links:
                 if href.startswith(("mailto:", "tel:", "javascript:", "#")): continue
-                nxt = urllib.parse.urljoin(url, href).split("#")[0]
-                if not nxt.startswith(origin): continue
+                try:
+                    nxt = urllib.parse.urljoin(url, href).split("#")[0]
+                except ValueError:
+                    continue
+                if http_origin(nxt) != allowed_origin: continue
                 if SKIP_EXT.search(nxt): continue
                 if exc and exc.search(nxt): continue
                 if inc and not inc.search(nxt): continue

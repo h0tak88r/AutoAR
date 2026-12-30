@@ -294,6 +294,9 @@ func dexULEB128(data []byte, off uint64) (uint32, uint64, bool) {
 		}
 		b := data[off]
 		off++
+		if i == 4 && b > 0x0f {
+			return 0, off, false
+		}
 		v |= uint32(b&0x7f) << (7 * i)
 		if b&0x80 == 0 {
 			return v, off, true
@@ -446,7 +449,8 @@ func dexClassName(desc string) string {
 // openDex checks the header and the tables the pass reads. The reason is empty
 // on success.
 func openDex(data []byte) (*dexFile, string) {
-	if len(data) < dexHeaderSize || string(data[:4]) != "dex\n" || data[7] != 0 {
+	if len(data) < dexHeaderSize || string(data[:4]) != "dex\n" || data[7] != 0 ||
+		data[4] < '0' || data[4] > '9' || data[5] < '0' || data[5] > '9' || data[6] < '0' || data[6] > '9' {
 		return nil, "not a DEX file"
 	}
 	d := &dexFile{data: data}
@@ -457,16 +461,22 @@ func openDex(data []byte) (*dexFile, string) {
 	if uint64(size) > uint64(len(data)) {
 		return nil, "larger than the read limit"
 	}
+	headerSize, _ := d.u32(0x24)
+	if size < dexHeaderSize || headerSize < dexHeaderSize || headerSize > size {
+		return nil, "not a DEX file"
+	}
 	// From version 041 a file can be a container of several DEX files that
 	// share one data section. Only a container that holds a single file reads
 	// like a plain DEX file; any other is refused rather than read in part.
 	if string(data[4:7]) >= "041" {
-		headerSize, _ := d.u32(0x24)
-		containerSize, ok := d.u32(0x70)
-		if headerSize < dexContainerHeaderSize || !ok || containerSize != size {
+		containerSize, okSize := d.u32(0x70)
+		headerOffset, okOff := d.u32(0x74)
+		if headerSize < dexContainerHeaderSize || !okSize || !okOff ||
+			headerOffset != 0 || containerSize != size || uint64(containerSize) != uint64(len(data)) {
 			return nil, "DEX container with several files is not supported"
 		}
 	}
+	d.data = data[:size]
 	d.stringN, _ = d.u32(0x38)
 	d.stringOff, _ = d.u32(0x3c)
 	d.typeN, _ = d.u32(0x40)
@@ -484,7 +494,7 @@ func openDex(data []byte) (*dexFile, string) {
 		{d.methodOff, d.methodN, 8}, {d.classDefsOff, d.classDefsN, 32},
 	}
 	for _, t := range tables {
-		if uint64(t.off)+uint64(t.n)*uint64(t.item) > uint64(len(data)) {
+		if uint64(t.off)+uint64(t.n)*uint64(t.item) > uint64(len(d.data)) {
 			return nil, "table outside the file"
 		}
 	}
@@ -541,7 +551,8 @@ func (st *codeAnchorScan) scan(name string, data []byte) {
 	for i := uint32(0); i < d.methodN; i++ {
 		targets[i] = -1
 		if st.work <= 0 {
-			continue
+			st.res.Truncated = true
+			return
 		}
 		st.work--
 		base := uint64(d.methodOff) + uint64(i)*8
@@ -566,6 +577,7 @@ func (st *codeAnchorScan) scan(name string, data []byte) {
 		}
 	}
 
+	seenClassData := map[uint32]struct{}{}
 	for i := uint32(0); i < d.classDefsN; i++ {
 		if st.work <= 0 {
 			st.res.Truncated = true
@@ -580,6 +592,11 @@ func (st *codeAnchorScan) scan(name string, data []byte) {
 		if classDataOff == 0 {
 			continue
 		}
+		if _, dup := seenClassData[classDataOff]; dup {
+			st.res.ClassesUnread++
+			continue
+		}
+		seenClassData[classDataOff] = struct{}{}
 		if !st.scanClass(d, name, targets, hasTarget, classIdx, sourceIdx, uint64(classDataOff)) && st.work > 0 {
 			st.res.ClassesUnread++
 		}
@@ -627,7 +644,11 @@ func (st *codeAnchorScan) scanClass(d *dexFile, dex string, targets []int16, has
 			if codeOff, off, ok = dexULEB128(d.data, off); !ok {
 				return false
 			}
-			methodIdx += diff
+			nextIdx := uint64(methodIdx) + uint64(diff)
+			if (m > 0 && diff == 0) || nextIdx >= uint64(d.methodN) {
+				return false
+			}
+			methodIdx = uint32(nextIdx)
 			st.res.MethodsScanned++
 			if codeOff == 0 || !hasTarget {
 				continue
@@ -707,11 +728,16 @@ func (st *codeAnchorScan) scanCode(d *dexFile, targets []int16, off uint64) ([]a
 			case 0x0300: // fill-array-data-payload
 				if pc+3 < n {
 					elem := uint64(unit(pc + 1))
-					size := uint64(unit(pc+2)) | uint64(unit(pc+3))<<16
-					if w := (size*elem+1)/2 + 4; w <= uint64(n) {
-						width = int(w)
+					if elem == 1 || elem == 2 || elem == 4 || elem == 8 {
+						size := uint64(unit(pc+2)) | uint64(unit(pc+3))<<16
+						if w := (size*elem+1)/2 + 4; w <= uint64(n) {
+							width = int(w)
+						}
 					}
 				}
+			}
+			if width > 0 {
+				loads = loads[:0]
 			}
 		}
 		if width == 0 || pc+width > n {
@@ -722,6 +748,10 @@ func (st *codeAnchorScan) scanCode(d *dexFile, targets []int16, off uint64) ([]a
 			loads = dexNoteLoad(loads, dexConstLoad{step: step, reg: u >> 8, idx: uint32(unit(pc + 1))})
 		case op == 0x1b: // const-string/jumbo vAA, string@BBBBBBBB
 			loads = dexNoteLoad(loads, dexConstLoad{step: step, reg: u >> 8, idx: uint32(unit(pc+1)) | uint32(unit(pc+2))<<16})
+		case (op >= 0x0e && op <= 0x11) || (op >= 0x27 && op <= 0x2a):
+			// Unconditional control-flow terminators (return*, throw, goto*) do
+			// not fall through, so prior string loads cannot reach subsequent code.
+			loads = loads[:0]
 		case (op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78):
 			idx := int(unit(pc + 1))
 			if idx >= len(targets) || targets[idx] < 0 {
@@ -757,6 +787,9 @@ func (st *codeAnchorScan) scanCode(d *dexFile, targets []int16, off uint64) ([]a
 			}
 			if reg, ok := dexDestRegister(op, u, u1); ok {
 				loads = dexForgetRegister(loads, reg)
+				if dexIsWideDest(op) && reg < 0xffff {
+					loads = dexForgetRegister(loads, reg+1)
+				}
 			}
 		}
 		pc += width
@@ -792,10 +825,10 @@ func dexForgetRegister(loads []dexConstLoad, reg uint16) []dexConstLoad {
 	return kept
 }
 
-// dexDestRegister returns the register an instruction writes, for the
-// instructions whose first operand is a destination. u0 and u1 are the first
-// two code units. The second register of a wide value is not reported: valid
-// bytecode cannot pass half of a wide value where an object is expected.
+// dexDestRegister returns the first destination register an instruction writes,
+// for the instructions whose first operand is a destination. u0 and u1 are the
+// first two code units. Callers pair this with dexIsWideDest to also clear
+// reg+1 for 64-bit wide operations.
 func dexDestRegister(op byte, u0, u1 uint16) (uint16, bool) {
 	switch {
 	case op == 0x03 || op == 0x06 || op == 0x09: // move*/16 vAAAA, vBBBB
@@ -823,6 +856,24 @@ func dexDestRegister(op byte, u0, u1 uint16) (uint16, bool) {
 	return 0, false
 }
 
+// dexIsWideDest reports whether op writes a 64-bit register pair (reg, reg+1).
+func dexIsWideDest(op byte) bool {
+	switch {
+	case op >= 0x04 && op <= 0x06, // move-wide*
+		op == 0x0b,                             // move-result-wide
+		op >= 0x16 && op <= 0x19,               // const-wide*
+		op == 0x45 || op == 0x53 || op == 0x61, // aget-wide, iget-wide, sget-wide
+		op == 0x7d || op == 0x7e || op == 0x80 || op == 0x81 || op == 0x83 ||
+			op == 0x86 || op == 0x88 || op == 0x89 || op == 0x8b, // wide unary/conversion ops
+		op >= 0x9b && op <= 0xa5, // binary *-long
+		op >= 0xab && op <= 0xaf, // binary *-double
+		op >= 0xbb && op <= 0xc5, // binary *-long/2addr
+		op >= 0xcb && op <= 0xcf: // binary *-double/2addr
+		return true
+	}
+	return false
+}
+
 // dexInvokeRegister returns the register an invoke instruction passes in the
 // argument position arg: the nth register for n > 0, the last one for -1.
 // u0 and u2 are the first and third code units of the instruction. The
@@ -837,7 +888,7 @@ func dexInvokeRegister(op byte, u0, u2 uint16, arg int) (uint16, bool) {
 		if arg < 0 {
 			arg = count
 		}
-		if arg < 1 || arg > count {
+		if arg < 1 || arg > count || int(u2)+count > 0x10000 {
 			return 0, false
 		}
 		return u2 + uint16(arg-1), true

@@ -1461,8 +1461,8 @@ func (m *Manager) Close() error {
 	if m.stagnation != nil {
 		m.stagnation.stop()
 	}
-	if m.oob != nil && m.oob.listener != nil {
-		_ = m.oob.listener.Close()
+	if m.oob != nil {
+		m.oob.close()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

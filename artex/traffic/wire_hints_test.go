@@ -386,6 +386,11 @@ func TestSignalNextSteps(t *testing.T) {
 	if len(steps) != 2 || !strings.Contains(steps[0], "RaceHTTP") || !strings.Contains(steps[1], "desync_probe") {
 		t.Fatalf("%q", steps)
 	}
+	for _, kind := range []string{"js_chunk_manifest", "browser_only_routes", "postmessage_no_origin_check", "postmessage_wildcard_target"} {
+		if steps := signalNextSteps([]PassiveSignal{{Kind: kind}, {Kind: kind}}); len(steps) != 1 || !strings.HasPrefix(steps[0], kind+": ") {
+			t.Errorf("%s: %q", kind, steps)
+		}
+	}
 	r := newHintRunner(t)
 	for name, header := range map[string][]string{"with": {"Server", "nginx", "Via", "1.1 varnish"}, "without": nil} {
 		r.bash("curl", func() { r.send("GET", "/?q=reflected-value", "", 200, "reflected-value", header...) })

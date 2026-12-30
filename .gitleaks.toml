@@ -170,6 +170,34 @@ regexes = [
   '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.sig1234567890$''',
 ]
 
+[[allowlists]]
+description = "First lines of key files around filler text, which ARTEX's reading of a binary must find"
+condition = "AND"
+targetRules = ["private-key"]
+paths = [ '''^artex/binaryintel/strings_test\.go$''' ]
+regexTarget = "match"
+regexes = [
+  '''^-----BEGIN RSA PRIVATE KEY-----"\},\s''',
+  '''^-----BEGIN RSA PRIVATE KEY-----\\x00-----END RSA PRIVATE KEY''',
+  '''^-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY''',
+  '''^-----BEGIN RSA PRIVATE KEY-----\\n" \+\s+"QUJD" \+ strings\.Repeat\("x", 60\)''',
+  '''^-----BEGIN RSA PRIVATE KEY-----\\n"\)\s+quotaPEM\.WriteString''',
+]
+
+[[allowlists]]
+description = "Made-up tokens that ARTEX's tests must hide in a proof and in compared requests"
+condition = "AND"
+targetRules = ["jwt", "stripe-access-token"]
+paths = [ '''^artex/traffic/state_twin(_v2)?_test\.go$''', '''^artex/evidence/poc_bundle_test\.go$''' ]
+regexes = [
+  '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c$''',
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NSJ9\.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c$''',
+  '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiJhbGljZSJ9\.aliceSigSecret123456$''',
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.SecretSignature999$''',
+  '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiJhZG1pbiJ9\.SUPER_SECRET_SIG_999(\\r\\n)?$''',
+  '''^sk_live_51Abcdefgh1234567890$''',
+]
+
 [[rules]]
 id = "discord-webhook"
 regex = '''https://discord\.com/api/webhooks/[0-9A-Za-z_-]+/[0-9A-Za-z_-]+'''

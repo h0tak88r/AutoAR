@@ -466,7 +466,8 @@ ensure_private_output_dir() {
   fi
   if [ ! -e "$dir" ]; then
     mkdir -p -- "$dir"
-    chmod 700 -- "$dir"
+    # The -- comes before the mode: BSD chmod (macOS) takes a later one for a file.
+    chmod -- 700 "$dir"
   fi
   if [ -L "$dir" ] || [ ! -d "$dir" ]; then
     echo "output path is not a regular directory: $dir" >&2

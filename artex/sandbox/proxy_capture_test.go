@@ -31,6 +31,7 @@ import (
 type fakeRecorder struct {
 	t      *testing.T
 	direct string // host:port of the egress proxy's direct leg
+	token  string // capture token presented to the direct leg on every request
 	mu     sync.Mutex
 	seen   []string
 	auth   []string
@@ -49,6 +50,15 @@ func (f *fakeRecorder) requests() ([]string, []string) {
 	return append([]string(nil), f.seen...), append([]string(nil), f.auth...)
 }
 
+// directLegAuth is the Proxy-Authorization the real recording proxy puts on
+// every request it sends to the direct leg: HostOverrideUser with the password
+// base64url(host) ":" token (host empty when there is no override). The direct
+// leg refuses a request without it.
+func directLegAuth(host, token string) string {
+	pass := base64.RawURLEncoding.EncodeToString([]byte(host)) + "." + base64.RawURLEncoding.EncodeToString([]byte(token))
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(HostOverrideUser+":"+pass))
+}
+
 func (f *fakeRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
 		f.log("CONNECT "+r.Host, r.Header.Get("Proxy-Authorization"))
@@ -58,7 +68,7 @@ func (f *fakeRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer up.Close()
-		fmt.Fprintf(up, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", r.Host, r.Host)
+		fmt.Fprintf(up, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n", r.Host, r.Host, directLegAuth("", f.token))
 		br := bufio.NewReader(up)
 		resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 		if err != nil || resp.StatusCode != http.StatusOK {
@@ -79,7 +89,12 @@ func (f *fakeRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.log(r.Method+" "+r.URL.Host+r.URL.RequestURI(), r.Header.Get("Proxy-Authorization"))
+	host := ""
+	if r.Host != "" && r.Host != r.URL.Host {
+		host = r.Host
+	}
 	du, _ := url.Parse("http://" + f.direct)
+	du.User = url.UserPassword(HostOverrideUser, base64.RawURLEncoding.EncodeToString([]byte(host))+"."+base64.RawURLEncoding.EncodeToString([]byte(f.token)))
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
 	out.Header.Del("Proxy-Authorization")
@@ -116,11 +131,13 @@ func captureChain(t *testing.T, pol *EgressPolicy) (*http.Client, *fakeRecorder,
 	}
 	direct := NewEgressProxy(pol)
 	direct.LogPrefix = "capture-"
+	direct.CaptureDirectToken = testCaptureToken
+	direct.FromRecorder = true
 	directLn := serve(direct)
 	_, directPort, _ := net.SplitHostPort(directLn.Addr().String())
 	port, _ := strconv.Atoi(directPort)
 
-	rec := &fakeRecorder{t: t, direct: directLn.Addr().String()}
+	rec := &fakeRecorder{t: t, direct: directLn.Addr().String(), token: testCaptureToken}
 	recLn := serve(rec)
 
 	leg1 := NewEgressProxy(pol)
@@ -356,6 +373,8 @@ func TestEgressProxyCaptureDirectLegEnforcesPolicy(t *testing.T) {
 	pol, logFile := captureTestPolicy(t)
 	direct := NewEgressProxy(pol)
 	direct.LogPrefix = "capture-"
+	direct.CaptureDirectToken = testCaptureToken
+	direct.FromRecorder = true
 	srv := httptest.NewServer(direct)
 	defer srv.Close()
 	addr := strings.TrimPrefix(srv.URL, "http://")
@@ -364,7 +383,9 @@ func TestEgressProxyCaptureDirectLegEnforcesPolicy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+		// Present the capture token, as the recording proxy does; the policy check
+		// still refuses the out-of-scope target.
+		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n", target, target, directLegAuth("", testCaptureToken))
 		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
 		c.Close()
 		if err != nil || resp.StatusCode != http.StatusForbidden {
@@ -480,6 +501,59 @@ func TestEgressProxyCapturePlainCloseAfterDialLogsCaptureError(t *testing.T) {
 	}
 }
 
+// The direct leg serves only the recording proxy, which holds the capture
+// token. The full chain records and reaches the target; a client that goes
+// straight to the direct leg, with no token or a wrong one, is refused and the
+// target is never reached.
+func TestEgressProxyDirectLegRequiresCaptureToken(t *testing.T) {
+	pol, _ := captureTestPolicy(t)
+	client, rec, directPort := captureChain(t, pol)
+	var hits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer target.Close()
+	_, port, _ := net.SplitHostPort(strings.TrimPrefix(target.URL, "http://"))
+
+	// The full loop reaches the target and is recorded.
+	resp, err := client.Get("http://allowed.example:" + port + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || hits.Load() != 1 {
+		t.Fatalf("full loop: status %d hits %d, want 200 and 1", resp.StatusCode, hits.Load())
+	}
+	if seen, _ := rec.requests(); len(seen) == 0 {
+		t.Fatal("the recording proxy saw nothing")
+	}
+
+	direct := "127.0.0.1:" + strconv.Itoa(directPort)
+	for _, tc := range []struct{ name, auth string }{
+		{"no token", ""},
+		{"wrong token", directLegAuth("", "WRONGTOKEN0000000")},
+	} {
+		c, err := net.Dial("tcp", direct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := fmt.Sprintf("CONNECT allowed.example:%s HTTP/1.1\r\nHost: allowed.example:%s\r\n", port, port)
+		if tc.auth != "" {
+			line += "Proxy-Authorization: " + tc.auth + "\r\n"
+		}
+		_, _ = io.WriteString(c, line+"\r\n")
+		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
+		c.Close()
+		if err != nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s straight to the direct leg: %v %v, want 403", tc.name, resp, err)
+		}
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("target reached %d times, want 1 (only the recorded loop); the direct leg served an untokened client", n)
+	}
+}
+
 func TestCaptureMarkerPasswordTaskID(t *testing.T) {
 	c := &CaptureChain{DirectPort: 3129, Token: "tok", TaskID: "42"}
 	if got := c.markerPassword(); got != "3129:tok:42" {
@@ -515,11 +589,13 @@ func TestEgressProxyForwardsCallTokenAndStripsProxyAuth(t *testing.T) {
 	}
 	direct := NewEgressProxy(pol)
 	direct.LogPrefix = "capture-"
+	direct.CaptureDirectToken = testCaptureToken
+	direct.FromRecorder = true
 	directLn := serve(direct)
 	_, directPortStr, _ := net.SplitHostPort(directLn.Addr().String())
 	directPort, _ := strconv.Atoi(directPortStr)
 
-	rec := &fakeRecorder{t: t, direct: directLn.Addr().String()}
+	rec := &fakeRecorder{t: t, direct: directLn.Addr().String(), token: testCaptureToken}
 	recLn := serve(rec)
 
 	leg1 := NewEgressProxy(pol)

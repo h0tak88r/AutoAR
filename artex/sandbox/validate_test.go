@@ -43,19 +43,21 @@ func TestValidateProfileEnvAllowsWgetRCOnly(t *testing.T) {
 func TestValidateExecRequestFiltersScopeEntries(t *testing.T) {
 	req := ExecRequest{Argv: []string{"true"},
 		ScopeDomains: []string{"example.com", "a.example,evil.example", "*.example.org", "a.example evil", "",
-			"example.com:8443", "https://x", "api-*.example.com", "xn--bcher-kva.example", "bücher.example", "host_1.lab.", strings.Repeat("a", 254)},
+			"example.com:8443", "=api.example.com:8443", "example.com:0", "example.com:65536", "example.com:abc",
+			"https://x", "api-*.example.com", "xn--bcher-kva.example", "bücher.example", "host_1.lab.", strings.Repeat("a", 254)},
 		ScopeCIDRs: []string{"203.0.113.0/24", "1.2.3.4/32,10.0.0.0/8", "10.0.0.0/33", " 10.0.0.1", "198.51.100.7", "2001:db8::/32",
+			"10.0.0.2:19321", "[2001:db8::1]:8443", "10.0.0.2/32:0", "10.0.0.2/32:99999",
 			"fe80::1%eth0,10.0.0.0/8", "::1%a,0.0.0.0/0", "fe80::1%eth0", "203.0.113.9/24", "::ffff:10.1.0.0/112", "::ffff:198.51.100.8"}}
 	if err := ValidateExecRequest(&req); err != nil {
 		t.Fatalf("invalid entries failed the request: %v", err)
 	}
 	// Invalid entries are dropped whole (never split at the comma); valid ones stay.
-	if got := strings.Join(req.ScopeDomains, " "); got != "example.com *.example.org xn--bcher-kva.example bücher.example host_1.lab." {
+	if got := strings.Join(req.ScopeDomains, " "); got != "example.com *.example.org example.com:8443 =api.example.com:8443 xn--bcher-kva.example bücher.example host_1.lab." {
 		t.Errorf("domains = %q", got)
 	}
 	// An IPv6 zone may hold any text, commas included, so zoned addresses are
 	// dropped; entries are passed on in canonical form, mapped ones as IPv4.
-	if got := strings.Join(req.ScopeCIDRs, " "); got != "203.0.113.0/24 198.51.100.7 2001:db8::/32 203.0.113.0/24 10.1.0.0/16 198.51.100.8" {
+	if got := strings.Join(req.ScopeCIDRs, " "); got != "203.0.113.0/24 198.51.100.7 2001:db8::/32 10.0.0.2/32:19321 [2001:db8::1]/128:8443 203.0.113.0/24 10.1.0.0/16 198.51.100.8" {
 		t.Errorf("CIDRs = %q", got)
 	}
 	long := make([]string, MaxScopeBytes/200)

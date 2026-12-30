@@ -526,14 +526,19 @@ func networkDestinationArgs(words []callWord) ([]string, bool, bool, bool) {
 }
 
 var networkClientWrappers = map[string]bool{
-	"command": true,
-	"env":     true,
-	"exec":    true,
-	"nice":    true,
-	"nohup":   true,
-	"stdbuf":  true,
-	"sudo":    true,
-	"timeout": true,
+	"chronic":          true,
+	"command":          true,
+	"dbus-run-session": true,
+	"eatmydata":        true,
+	"env":              true,
+	"exec":             true,
+	"faketime":         true,
+	"nice":             true,
+	"nohup":            true,
+	"stdbuf":           true,
+	"sudo":             true,
+	"timeout":          true,
+	"xvfb-run":         true,
 }
 
 // unwrapNetworkClient skips simple command wrappers using the argv matcher's
@@ -588,6 +593,11 @@ func networkWrapperOptionsSupported(program string, args []callWord) bool {
 		}
 		value := args[i].Value
 		if value == "--" || value == "-" || !strings.HasPrefix(value, "-") {
+			return true
+		}
+		// A faketime relative timestamp (-1, -2d, -.5) is the
+		// positional before the command, not an option cluster.
+		if program == "faketime" && isFaketimeRelativeTimestamp(value) {
 			return true
 		}
 		if strings.HasPrefix(value, "--") {

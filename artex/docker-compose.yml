@@ -90,6 +90,7 @@ services:
       ARTEX_LLM_API_KEY: ${ARTEX_LLM_API_KEY:-}
       ARTEX_LLM_CUSTOM_HEADERS: ${ARTEX_LLM_CUSTOM_HEADERS:-}
       ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
+      ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE: ${ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE:-}
       # LLM stall-protection timeouts (empty = code defaults 5m header / 3m idle;
       # REQUEST_TIMEOUT, when set, replaces both). See .env.example.
       ARTEX_LLM_REQUEST_TIMEOUT: ${ARTEX_LLM_REQUEST_TIMEOUT:-}
@@ -178,6 +179,8 @@ services:
       # reachable from the panel (host start or an X-socket override).
       ARTEX_BROWSER_HEADED: ${ARTEX_BROWSER_HEADED:-}
       ARTEX_SHARED_BROWSER_LOCK_TIMEOUT: ${ARTEX_SHARED_BROWSER_LOCK_TIMEOUT:-}
+      # Note the routes that pages in the shared browser ask for (empty = on; off removes it). See docs/OPS.md.
+      ARTEX_CDP_HARVEST: ${ARTEX_CDP_HARVEST:-}
       # Persistent Python interpreter of the workers, the py_exec tool (empty = on; off removes it).
       ARTEX_PY_EXEC: ${ARTEX_PY_EXEC:-}
       # Hierarchical run budgets: unset or 0 = unlimited (no change). See README.
@@ -208,6 +211,7 @@ services:
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
       ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
       ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}
+      ARTEX_EXPGRAPH: ${ARTEX_EXPGRAPH:-on}
       # Opt-in tmux-backed interactive PTY sessions inside worker containers (off by default).
       # Note: container isolation, egress proxy, and target gate remain active, but Bash-only
       # argv rules and the built-in "Pipe into a shell" rule do not inspect shell_send input.

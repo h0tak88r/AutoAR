@@ -31,10 +31,11 @@ const (
 	signalMaxDetailLen    = 200
 	signalCacheMaxEntries = 64
 	// A script longer than signalMaxBodyParse is also read at its end, where
-	// bundlers write the source-map directive. A compressed one has to be decoded
-	// up to there: signalJSDecodeMax bounds one script, signalJSDecodeBudget a
-	// scan. The planner gives a host as little as 350 ms, and a scan that runs out
-	// of time loses the leads of its older exchanges and is not cached.
+	// bundlers write the source-map directive, and on the way there, which a
+	// compressed one needs: signalJSDecodeMax bounds one script, signalJSDecodeBudget
+	// the compressed ones of a scan and again the plain ones. The planner gives a host
+	// as little as 350 ms, and a scan that runs out of time loses the leads of its
+	// older exchanges and is not cached.
 	signalJSTailBytes    = 8 << 10
 	signalJSDecodeMax    = 8 << 20
 	signalJSDecodeBudget = 16 << 20
@@ -183,6 +184,11 @@ func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs [
 	if st := t.oob.Load(); st != nil {
 		cacheKey += "|oob:" + strconv.FormatUint(st.Generation(), 10)
 	}
+	if v := t.Sessions(); v != nil {
+		if gen := v.Generation(); gen != 0 {
+			cacheKey += "|sess:" + strconv.FormatUint(gen, 10)
+		}
+	}
 
 	t.sigCacheMu.Lock()
 	cacheGen := t.sigCacheGen
@@ -221,7 +227,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	scanTruncated := false
 	timedOut := false
 	parsed := make([]*signalRow, 0, 128)
-	jsDecodeBudget := signalJSDecodeBudget
+	jsBudget := signalJSBudget{compressed: signalJSDecodeBudget, plain: signalJSDecodeBudget}
 	for rows.Next() {
 		if ctx.Err() != nil {
 			scanTruncated = true
@@ -241,7 +247,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			}
 			return SignalReport{}, decoyScan{}, err
 		}
-		row := t.parseSignalRow(ctx, x, signalHostLabel(x.host, displayHost, port), false, &jsDecodeBudget)
+		row := t.parseSignalRow(ctx, x, signalHostLabel(x.host, displayHost, port), false, &jsBudget)
 		blobFallback = blobFallback || row.blobMissing
 		parsed = append(parsed, row)
 	}
@@ -267,7 +273,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	if st := t.oob.Load(); st != nil {
 		oobSignals = oobPassiveSignals(st, taskIDs, hostName, port, includeSub, displayHost)
 	}
-	fold := foldSignalRows(parsed, displayHost, port, timedOut, oobSignals)
+	fold := foldSignalRows(parsed, displayHost, port, timedOut, oobSignals, t.Sessions())
 	signals := fold.signals
 	var marks map[string]string
 	var baselineHosts map[string]bool
@@ -498,22 +504,15 @@ func signalDecoder(body io.Reader, enc string) io.Reader {
 	return nil
 }
 
-// tailWriter keeps the last signalJSTailBytes written to it.
-type tailWriter []byte
-
-func (w *tailWriter) Write(p []byte) (int, error) {
-	*w = append(*w, p...)
-	if over := len(*w) - signalJSTailBytes; over > 0 {
-		*w = append((*w)[:0], (*w)[over:]...)
-	}
-	return len(p), nil
-}
+// signalJSBudget is what a scan may still read of long scripts. The end of a plain
+// one can be had without it, so plain ones take nothing from the compressed ones.
+type signalJSBudget struct{ compressed, plain int }
 
 // signalJSTail returns the last signalJSTailBytes of a script that goes on after
 // respText, the prefix that the scan read, and "" for every other response or
-// when the end cannot be read. inline is the stored body as the scan read it.
-// budget is what the scan may still decode.
-func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, status int, respText, blob, encoding string, inline []byte, budget *int) string {
+// when the end cannot be read. text is the script from its start as far as it was
+// read, "" when it was not. inline is the stored body as the scan read it.
+func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, status int, respText, blob, encoding string, inline []byte, left *signalJSBudget) (tail, text string) {
 	enc := strings.ToLower(strings.TrimSpace(encoding))
 	compressed := enc != "" && enc != "identity"
 	// An inline compressed body that hit signalMaxBodyParse was truncated by the
@@ -523,43 +522,53 @@ func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, statu
 	// longer, so still fetch the full inline body in that case.
 	inlineCut := compressed && blob == "" && len(inline) == signalMaxBodyParse
 	if status >= 400 || !isSignalScript(mime, tmpl) || respText == "" || (len(respText) < signalMaxBodyParse && !inlineCut) {
-		return ""
+		return "", ""
 	}
 	var src io.ReadSeeker
 	if blob != "" {
 		f, _, err := t.Blob(blob)
 		if err != nil {
-			return ""
+			return "", ""
 		}
 		defer f.Close()
 		src = f
 	} else {
 		if len(inline) == signalMaxBodyParse { // cut by the query of the scan
 			if err := t.db.QueryRowContext(ctx, `SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&inline); err != nil {
-				return ""
+				return "", ""
 			}
 		}
 		src = bytes.NewReader(inline)
 	}
-	if !compressed {
+	var r io.Reader = src
+	budget := &left.compressed
+	if compressed {
+		if r = signalDecoder(src, enc); r == nil {
+			return "", ""
+		}
+	} else { // the end can be had without the budget
 		if _, err := src.Seek(-signalJSTailBytes, io.SeekEnd); err != nil {
-			return ""
+			return "", ""
 		}
 		out, _ := io.ReadAll(src)
-		return string(out)
-	}
-	r := signalDecoder(src, enc)
-	if r == nil {
-		return ""
+		tail = string(out)
+		if _, err := src.Seek(0, io.SeekStart); err != nil {
+			return tail, ""
+		}
+		budget = &left.plain
 	}
 	limit := int64(min(signalJSDecodeMax, *budget))
-	var tail tailWriter
-	n, err := io.Copy(&tail, io.LimitReader(r, limit+1))
+	var out strings.Builder
+	n, err := io.Copy(&out, io.LimitReader(r, limit+1))
 	*budget -= int(n)
-	if err != nil || n > limit {
-		return "" // not the end of the script
+	text = out.String()
+	switch {
+	case !compressed:
+		return tail, text
+	case err != nil || n > limit:
+		return "", text // not the end of the script
 	}
-	return string(tail)
+	return text[max(0, len(text)-signalJSTailBytes):], text
 }
 
 func severityRank(sev string) int {
@@ -2274,8 +2283,8 @@ func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 		Name: "traffic_signals",
 		Description: "Run deterministic passive vulnerability detectors over already-recorded HTTP traffic for a host. " +
 			"Surfaces deduplicated high-signal leads (reflected parameters and context, SQL/template/stack-trace error disclosures, " +
-			"served JS source maps, CORS with credentials misconfigurations, accepted/issued weak JWTs, missing session cookie flags, " +
-			"redacted secret leaks, causal dirty-state mutations, timing anomalies, passive proxy-stack topology, suspected decoy routes and generated (LLM honeypot) hosts, and access gaps: " +
+			"served JS source maps, page and chunk lists of JS builds, window message listeners without an origin check, CORS with credentials misconfigurations, accepted/issued weak JWTs, missing session cookie flags, " +
+			"redacted secret leaks, causal dirty-state mutations, timing anomalies, passive proxy-stack topology, suspected decoy routes and generated (LLM honeypot) hosts, routes that only the shared browser requested, and access gaps: " +
 			"routes refused to one identity that other recorded identities never requested, " +
 			"object routes answered to a single identity) with sample exchange IDs for direct inspection via traffic_get. " +
 			"Read-only: sends no network requests and never exposes cookie, JWT, or secret values.",
@@ -2318,7 +2327,11 @@ func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			includeSub := args.IncludeSubdomains && net.ParseIP(hostName) == nil && port == ""
-			rep = mergeCausalSignalReport(rep, t.causalSignalsForSignalTool(taskIDs, hostName, port, includeSub), args.Limit)
+			browserOnly, err := t.browserOnlySignals(ctx, hostName, port, includeSub, taskIDs)
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			rep = mergeCausalSignalReport(rep, append(t.causalSignalsForSignalTool(taskIDs, hostName, port, includeSub), browserOnly...), args.Limit)
 			if len(rep.Signals) == 0 {
 				return actool.Text(fmt.Sprintf("No passive signals detected in recorded traffic for host %s (%d exchange(s) scanned).", rep.Host, rep.Scanned)), nil
 			}

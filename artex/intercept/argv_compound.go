@@ -2357,6 +2357,8 @@ type wrapperSpec struct {
 	stopLong     map[string]bool // --flag indicating a non-executing mode (skip unwrapping)
 	allowBareMin bool            // treat bare "-" as a no-arg option
 	allowNumFlag bool            // treat -<digits> as a no-arg option (nice -10)
+	noOptions    bool            // takes no options: the first argument is positional, even dash-led
+	stopExact    map[string]bool // with noOptions, exact first arguments that run nothing (gosu -h, -v)
 	skipAssigns  bool            // skip NAME=VALUE tokens after options (env, sudo)
 	posBeforeCmd int             // required positional arguments before the wrapped command
 }
@@ -2367,6 +2369,21 @@ func strSet(names ...string) map[string]bool {
 		m[n] = true
 	}
 	return m
+}
+
+// isFaketimeRelativeTimestamp reports whether tok is a faketime relative
+// offset that starts with a dash: -1, -2d, or a fractional offset with no
+// leading zero such as -.5. libfaketime parses the offset with strtod, so
+// -.5 is the same number as -0.5. Such a token is the timestamp positional,
+// not an option cluster.
+func isFaketimeRelativeTimestamp(tok string) bool {
+	if len(tok) < 2 || tok[0] != '-' {
+		return false
+	}
+	if tok[1] >= '0' && tok[1] <= '9' {
+		return true
+	}
+	return len(tok) >= 3 && tok[1] == '.' && tok[2] >= '0' && tok[2] <= '9'
 }
 
 var wrapperSpecs = map[string]wrapperSpec{
@@ -2650,6 +2667,156 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortArg:   "BEIOTmo",
 		longArg:    strSet("log-in", "log-out", "log-io", "log-timing", "logging-format", "echo", "output-limit"),
 	},
+	// numactl runs the rest of its argv under a NUMA policy. The
+	// --show and --hardware modes only report the policy and topology,
+	// and the shared-memory modes operate on a segment, so none of
+	// them runs a command.
+	"numactl": {
+		shortNoArg: "lab",
+		shortArg:   "ipmNCPcw",
+		stopShort:  "sH",
+		longNoArg: strSet("localalloc", "all", "balancing", "strict", "touch", "huge",
+			"verify", "dump", "dumpshm"),
+		longArg: strSet("interleave", "preferred", "preferred-many", "membind",
+			"cpunodebind", "physcpubind", "offset", "length", "shmmode", "shmid"),
+		// --file and --shm select a shared-memory segment: that
+		// path returns without executing any trailing words.
+		stopLong: strSet("show", "hardware", "file", "shm"),
+	},
+	// runcon runs the rest of its argv in a SELinux context, given
+	// either by the -u/-r/-t/-l options or as a leading CONTEXT
+	// positional; stripOneWrapperCandidates adds the second reading
+	// for the positional form.
+	"runcon": {
+		shortNoArg: "c",
+		shortArg:   "urtl",
+		longNoArg:  strSet("compute"),
+		longArg:    strSet("user", "role", "type", "range"),
+	},
+	// aa-exec runs the rest of its argv under an AppArmor profile.
+	"aa-exec": {
+		shortNoArg: "div",
+		shortArg:   "pn",
+		stopShort:  "h",
+		longNoArg:  strSet("debug", "immediate", "verbose"),
+		longArg:    strSet("profile", "namespace"),
+	},
+	// chpst (runit) runs the rest of its argv with a changed process
+	// state: user, environment directory, resource limits, root.
+	"chpst": {
+		shortNoArg: "vP012",
+		shortArg:   "uUemdopfcrslt/nbCL",
+		stopShort:  "h",
+	},
+	// xvfb-run runs the rest of its argv in a virtual X server.
+	"xvfb-run": {
+		shortNoArg: "al",
+		shortArg:   "efnpsw",
+		stopShort:  "h",
+		longNoArg:  strSet("auto-servernum", "listen-tcp"),
+		longArg: strSet("error-file", "auth-file", "server-num",
+			"xauth-protocol", "server-args", "wait"),
+	},
+	// dbus-run-session runs the rest of its argv with a private
+	// session bus.
+	"dbus-run-session": {
+		longArg: strSet("dbus-daemon", "config-file"),
+	},
+	// eatmydata runs the rest of its argv with fsync disabled; it
+	// takes no options of its own.
+	"eatmydata": {},
+	// chronic (moreutils) runs the rest of its argv and only shows
+	// the output when the command fails.
+	"chronic": {
+		shortNoArg: "ve",
+		stopShort:  "h",
+	},
+	// faketime runs the command after its timestamp positional under
+	// a faked clock. -f selects the advanced timestamp format and -m
+	// the multithreaded library; neither takes a value, so the next
+	// word is still the timestamp.
+	"faketime": {
+		shortNoArg:   "fmx",
+		longNoArg:    strSet("exclude-monotonic", "freeze", "disable-shm"),
+		longArg:      strSet("date-prog"),
+		posBeforeCmd: 1, // TIMESTAMP
+	},
+	// gosu and su-exec drop to the user (and group) named by their
+	// user-spec positional and exec the command after it. Neither
+	// parses options: the user-spec is the first argument however
+	// it is spelled, so a dash-led numeric spec such as -0 is uid
+	// 0, not an option. gosu alone answers an exact leading -h,
+	// -? or --help by printing usage, and -v or --version by
+	// printing its version, running nothing either way.
+	"gosu": {
+		noOptions:    true,
+		stopExact:    strSet("-h", "-?", "--help", "-v", "--version"),
+		posBeforeCmd: 1, // user-spec
+	},
+	"su-exec": {
+		noOptions:    true,
+		posBeforeCmd: 1, // user-spec
+	},
+	// The daemontools chain utilities run the rest of their argv
+	// after changing the process state, the counterparts of the
+	// chpst modes above: setuidgid and envuidgid take an account
+	// positional, envdir a directory positional, softlimit only
+	// limit options, setlock a lock file positional after its
+	// mode flags, and pgrphack nothing at all. setuidgid and
+	// envuidgid parse no options either: the account is the first
+	// argument however it is spelled, and pgrphack runs its first
+	// argument as the command.
+	"setuidgid": {
+		noOptions:    true,
+		posBeforeCmd: 1, // account
+	},
+	"envuidgid": {
+		noOptions:    true,
+		posBeforeCmd: 1, // account
+	},
+	"envdir": {
+		// envdir takes its directory from its first argument
+		// and parses no options, so a directory named -- or
+		// -x is still the directory and the next word is the
+		// command.
+		noOptions:    true,
+		posBeforeCmd: 1, // directory
+	},
+	"softlimit": {
+		shortArg: "acdflmoprst",
+	},
+	"setlock": {
+		shortNoArg:   "nNxX",
+		posBeforeCmd: 1, // lock file
+	},
+	"pgrphack": {
+		noOptions: true,
+	},
+}
+
+// runconContextOption resolves a runcon long-option name to the
+// context option it names. GNU getopt_long accepts any unique prefix
+// (--ty for --type), so matching exact names only would miss the
+// abbreviated forms. An ambiguous prefix such as --r (role or range)
+// resolves to nothing and falls through to the unknown-option
+// handling, which keeps both readings.
+func runconContextOption(base string) (string, bool) {
+	if base == "" {
+		return "", false
+	}
+	match := ""
+	for _, opt := range []string{"compute", "user", "role", "type", "range"} {
+		if opt == base {
+			return opt, true
+		}
+		if strings.HasPrefix(opt, base) {
+			if match != "" {
+				return "", false
+			}
+			match = opt
+		}
+	}
+	return match, match != ""
 }
 
 // stripOneWrapperCandidates returns the possible wrapped-command slices after
@@ -2665,6 +2832,22 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 	if !ok {
 		return nil, false
 	}
+	if spec.noOptions {
+		// The wrapper parses no options, so its positional
+		// arguments come first however they are spelled: a
+		// leading -- is the positional itself, not an option
+		// terminator, and a dash-led word is not an option.
+		// Only an exact stopExact first argument (gosu -h or
+		// -v) runs nothing; every other first argument is
+		// positional.
+		if len(args) > 0 && args[0].Literal && spec.stopExact[args[0].Value] {
+			return nil, false
+		}
+		if len(args) <= spec.posBeforeCmd {
+			return nil, false
+		}
+		return [][]callWord{args[spec.posBeforeCmd:]}, false
+	}
 	seenIdx := map[int]bool{}
 	// A walk is identified by its start position and, for screen, the
 	// remote-control mode and session-selector state in force there:
@@ -2673,9 +2856,10 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 	// so the same position can be reached with different state on
 	// ambiguous branches.
 	type walkKey struct {
-		i        int
-		remote   byte
-		selector bool
+		i          int
+		remote     byte
+		selector   bool
+		contextOpt bool
 	}
 	visited := map[walkKey]bool{}
 	// addCandidateKey records a wrapped-command candidate,
@@ -2700,12 +2884,12 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 	addCandidate := func(cand []callWord) {
 		addCandidateKey(cand, len(args)-len(cand))
 	}
-	var walk func(i int, remote byte, selector bool)
-	walk = func(i int, remote byte, selector bool) {
-		if visited[walkKey{i, remote, selector}] {
+	var walk func(i int, remote byte, selector, contextOpt bool)
+	walk = func(i int, remote byte, selector, contextOpt bool) {
+		if visited[walkKey{i, remote, selector, contextOpt}] {
 			return
 		}
-		visited[walkKey{i, remote, selector}] = true
+		visited[walkKey{i, remote, selector, contextOpt}] = true
 		if len(out) >= argvMaxWrapperCandidates {
 			truncated = true
 			return
@@ -2733,6 +2917,29 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			}
 			if strings.HasPrefix(tok, "--") {
 				name := tok[2:]
+				if prog == "runcon" {
+					// A context option suppresses the positional
+					// CONTEXT reading at the end of the walk:
+					// the first positional word is then the
+					// command itself, however many colons its
+					// name carries. Abbreviated forms count
+					// too, and their value is consumed here so
+					// the separate form (--ty httpd_t) does not
+					// fall into the unknown-option fallback.
+					base, _, hasValue := strings.Cut(name, "=")
+					if opt, ok := runconContextOption(base); ok {
+						contextOpt = true
+						if opt == "compute" || hasValue {
+							i++
+							continue
+						}
+						if i+1 >= len(args) {
+							return
+						}
+						i += 2
+						continue
+					}
+				}
 				if flagName, _, ok := strings.Cut(name, "="); ok {
 					if spec.stopLong[flagName] {
 						return
@@ -2756,11 +2963,17 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 					continue
 				}
 				// Unknown long option without "=": try both 0-arg and 1-arg.
-				walk(i+1, remote, selector)
+				walk(i+1, remote, selector, contextOpt)
 				if i+1 < len(args) {
-					walk(i+2, remote, selector)
+					walk(i+2, remote, selector, contextOpt)
 				}
 				return
+			}
+
+			// A faketime relative timestamp (-1, -2d, -.5) is the
+			// positional, not an option cluster.
+			if prog == "faketime" && isFaketimeRelativeTimestamp(tok) {
+				break
 			}
 
 			if prog == "screen" {
@@ -2801,6 +3014,9 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			unknownNext := false
 			for j := 0; j < len(flags); j++ {
 				ch := flags[j]
+				if prog == "runcon" && strings.IndexByte("curtl", ch) >= 0 {
+					contextOpt = true
+				}
 				switch {
 				case prog == "screen" && (ch == 'X' || ch == 'Q'):
 					// Remote control is a mode, not a value: -X
@@ -2897,21 +3113,21 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				}
 			}
 			if unknownNext {
-				walk(i+1+consumed, remote, selector)
+				walk(i+1+consumed, remote, selector, contextOpt)
 				if i+1+consumed < len(args) {
-					walk(i+2+consumed, remote, selector)
+					walk(i+2+consumed, remote, selector, contextOpt)
 				}
 				return
 			}
 			if ambiguousNext {
 				// Interpretation 1: no-arg.
-				walk(i+1+consumed, remote, selector)
+				walk(i+1+consumed, remote, selector, contextOpt)
 				// Interpretation 2: consumes next token as optional value
 				// (e.g. xargs -l 5 nmap, watch -d permanent nmap).
 				// Screen never reaches here: its r and x operands are
 				// read in cluster order above.
 				if i+1+consumed < len(args) && optAmbMayConsume(prog, args[i+1+consumed]) {
-					walk(i+2+consumed, remote, selector)
+					walk(i+2+consumed, remote, selector, contextOpt)
 				}
 				return
 			}
@@ -2968,8 +3184,20 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			return
 		}
 		addCandidate(args[i:])
+		// runcon also takes the context as a leading positional in
+		// user:role:type[:range] form, with the command after it,
+		// but only when no context option was given: with -c, -u,
+		// -r, -t or -l (or their long forms) the first positional
+		// word is the command itself, so a colon-named command
+		// must not spawn a second reading starting at its first
+		// argument. A bare "--" sets no context, so the positional
+		// reading survives it.
+		if prog == "runcon" && !contextOpt && i+1 < len(args) && args[i].Literal &&
+			strings.Count(args[i].Value, ":") >= 2 {
+			addCandidate(args[i+1:])
+		}
 	}
-	walk(0, 0, false)
+	walk(0, 0, false, false)
 	return out, truncated
 }
 

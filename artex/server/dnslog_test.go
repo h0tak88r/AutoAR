@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/oob"
 )
 
 func TestDNSLogSettingsAndTools(t *testing.T) {
@@ -154,9 +157,51 @@ func TestDNSLogSettingsAndTools(t *testing.T) {
 	}
 }
 
+func TestDNSLogHostToolAvailability(t *testing.T) {
+	// No listeners or tool calls. The standalone context skips the custom tool DB.
+	sandboxRequired(t)
+	s := &Server{m: &Manager{oob: &oobLink{store: &oob.Store{}}}}
+	var cfg dnslogConfigValue
+	var readErr error
+	s.dnslogCfgFn = func() (dnslogConfigValue, error) { return cfg, readErr }
+	for _, tc := range []struct {
+		name string
+		cfg  dnslogConfigValue
+		err  error
+		want bool
+	}{
+		{"missing", dnslogConfigValue{}, nil, false},
+		{"enabled", dnslogConfigValue{Enabled: true}, nil, true},
+		{"disabled again", dnslogConfigValue{Enabled: false, Domain: "example.invalid"}, nil, false},
+		{"read failed", dnslogConfigValue{Enabled: true}, errors.New("unreadable"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, readErr = tc.cfg, tc.err
+			tools, deferred := s.hostTools(context.Background())
+			got := names(tools)
+			tool, ok := got["dnslog"]
+			if ok != tc.want {
+				t.Fatalf("dnslog present = %v, want %v", ok, tc.want)
+			}
+			if _, advertised := deferred["dnslog"]; advertised {
+				t.Error("unexpected deferred dnslog entry")
+			}
+			if ok && !reflect.DeepEqual(tool.InputSchema(), s.dnslogTool().InputSchema()) {
+				t.Error("enabled dnslog schema changed")
+			}
+			if got["oob_probe"] == nil || got["oob_check"] == nil {
+				t.Error("external DNSLog setting hid self-hosted tools")
+			}
+		})
+	}
+}
+
 func TestDNSLogToolBinding(t *testing.T) {
-	t.Setenv("ARTEX_DNSLOG_ALLOW_LOCAL", "1")
 	s, _, _ := trafficEvidenceServer(t)
+	// The fixture has a cancelled context. Let its watcher exit before
+	// supplying the opt-in in memory, independently of any stored setting.
+	s.dnslogWG.Wait()
+	s.dnslogCfgFn = func() (dnslogConfigValue, error) { return dnslogConfigValue{Enabled: true}, nil }
 	oldAugment, oldResolve := agent.ToolAugment(), agent.ToolResolve()
 	t.Cleanup(func() { agent.SetToolAugment(oldAugment); agent.SetToolResolve(oldResolve) })
 	for _, role := range []string{"worker", "planner", "pentest", "auto"} {

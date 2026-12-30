@@ -1,7 +1,7 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `80e73dab` of 29 December 2026, changed on
-2026-12-29 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `df49b7e4` of 30 December 2026, changed on
+2026-12-30 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 
 **The agents are the original's.** Their number, names, roles, goals, prompts, tools, skills, triggers and order of work are not
@@ -132,7 +132,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   once with the checks and the pin of a click. The records show it as decided by `automatic`, and the activity of the task notes who switched it. What is
   excluded, blocked, private, always closed or AutoAR itself stays closed, and so does what a person refused; what a person closed again waits for a
   click. Whoever may approve a host may switch it on, and only while the scope guard runs.
-- **What cannot work here** (`server/autoar_offer.go`): an agent is not offered `path_access` without the sandbox, and seven skills
+- **What cannot work here** (`server/autoar_offer.go`): an agent is not offered `path_access` and the tools that record a tunnel
+  (`register_pivot`, `list_pivots`, `remove_pivot`) without the sandbox, whose proxy alone sends connections into one, and seven skills
   that lack a program, an MCP server or a private network. An MCP server that waits for its skill (`server/mcp_lazy.go`) counts as there.
   This is decided for each run; the tables and the skills stay the original's. `ghidra_*` without Ghidra the original leaves out itself. `GET /api/skills` says the reason in
   `not_offered`, and the page Skill shows it. The places in ARTEX's files: `server/assembly.go` and `server/server_mgmt.go`.
@@ -322,8 +323,20 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Recording proxy**: an answer without a body reaches the client before its connection ends (`traffic/last_answer.go`), and the proxy keeps
   `Connection: close` to itself (`traffic/pace.go`).
 
-- **AuthMatrix and the probe tools** (`agent/wireguard.go`): `AuthMatrix`, `verify_sqli`, `verify_timing`, `batch_probe` and
-  `probe_body_contract` dial past the recording proxy, like RawHTTP. Before each request the delete guard, the scope, the identity and the pace are asked for it,
+- **One port of a host** (`sandbox/policy.go`, `scopeguard/`): a scope row of the original can open one port only. The scope guard holds to it for
+  every connection, also for an address that a request names beside another host. A question that names no port, such as a DNS lookup or which
+  sites a linked browser may send, is answered with yes when some port is open.
+- **Replay of a proof** (`server/finding_poc.go`, `server/autoar_replay.go`): a person can send the recorded requests of a finding again, without a
+  model. Behind the scope guard the scope of the hunt counts, also when the hunt is over, and each request is asked for like one of RawHTTP:
+  scope, delete guard, identity and pace. A reader gets the script and the answer masked.
+- **Secrets of a test account** (`db/task_credentials.go`, `db/task_secrets.go`): an account can hold a hash, a key or the path of a ticket beside its
+  password. The rules about who may replace what, the mark on an agent's note and the history for AutoAR stay as described here; the history that
+  AutoAR copies has passwords only, and a reader sees none of them (`AccountSecrets`).
+- **Files of the new tools**: those that read source code, binaries, API descriptions and exports of a directory or a cloud open them as the user of
+  their hunt (`RunAsRunIdentity`), where the original has one user for all.
+- **No bulk delete of findings**: the original's button and route for it are not included. One finding can be deleted as before.
+- **AuthMatrix and the probe tools** (`agent/wireguard.go`): `AuthMatrix`, `verify_sqli`, `verify_timing`, `batch_probe`,
+  `probe_body_contract`, `verify_graphql` and `verify_jwt_oidc` dial past the recording proxy, like RawHTTP. Before each request the delete guard, the scope, the identity and the pace are asked for it,
   and why they refused one stands below the result. The target gate reads only the address such a tool probes, not the payloads and
   headers it sends there (`intercept/autoar_probed.go`). The original's check whether a ban of this client is over
   (`server/target_ban.go`) carries what the program demands, too.

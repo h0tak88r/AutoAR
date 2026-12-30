@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -358,7 +358,7 @@ export default function WorkspacePage() {
                     {edit.file.path}
                   </span>
                 </SheetTitle>
-                <span className="text-muted-foreground text-xs">{formatBytes(edit.file.size)}</span>
+                <SheetDescription className="text-xs">{formatBytes(edit.file.size)}</SheetDescription>
               </SheetHeader>
 
               {view === "image" && (
@@ -400,6 +400,7 @@ export default function WorkspacePage() {
                     </TabsContent>
                     <TabsContent value="edit" className="min-h-0 p-3">
                       <Textarea
+                        aria-label={edit.file.path}
                         value={edit.content}
                         onChange={(ev) => dispatch({ type: "editorContentChanged", content: ev.target.value })}
                         spellCheck={false}
@@ -429,12 +430,13 @@ export default function WorkspacePage() {
 
       {/* New folder */}
       <Dialog open={mkdir.open} onOpenChange={(open) => dispatch({ type: "mkdirOpenChanged", open })}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-sm" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>{t("New folder")}</DialogTitle>
           </DialogHeader>
           <Input
             autoFocus
+            aria-label={t("Folder name")}
             value={mkdir.name}
             onChange={(e) => dispatch({ type: "mkdirNameChanged", name: e.target.value })}
             onKeyDown={(e) => e.key === "Enter" && doMkdir()}

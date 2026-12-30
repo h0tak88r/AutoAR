@@ -358,12 +358,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		dec, ok := g.interceptor.Match(ev.ToolName, ev.Input)
 		d.consider(dec, ev.ToolName, ev.Input, ok)
 	}
-	judged := rules
-	if innerRules && intercept.DeferrableBuiltin(innerTool) {
-		// A built-in tool is judged when the operator put it under the rules, no
-		// matter whether its schema is deferred.
-		judged = g.interceptor.IsToolEnabled(innerTool)
-	}
+	judged := shouldJudgeFallback(rules, innerRules, innerTool, g.interceptor.IsToolEnabled)
 	if judged && !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
 		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
 		// or unwired, keep current behavior and allow. Tools that own their
@@ -417,6 +412,21 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		}
 	}
 	return hook.Result{}
+}
+
+// shouldJudgeFallback reports whether an unmatched call in applyIntercept runs
+// the LLM fallback judge. No-target deferrable built-ins follow their own
+// enabled-tools setting (preserving direct-call parity); target-bearing
+// deferrable built-ins keep the wrapper's fallback judge and also run when the
+// inner tool itself is enabled under the rules.
+func shouldJudgeFallback(rules, innerRules bool, innerTool string, isEnabled func(string) bool) bool {
+	if innerRules && intercept.DeferrableNoTargetBuiltin(innerTool) {
+		return isEnabled(innerTool)
+	}
+	if innerRules && intercept.DeferrableBuiltin(innerTool) {
+		return rules || isEnabled(innerTool)
+	}
+	return rules
 }
 
 // actionRank orders a rule action by how restrictive it is.

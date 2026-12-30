@@ -122,7 +122,7 @@ func (c *banConn) QueryContext(_ context.Context, q string, args []driver.NamedV
 			return nil, c.d.scopeErr
 		}
 		for _, r := range c.d.scope {
-			out = append(out, []driver.Value{int64(1), r.Kind, int64(0), "", r.Domain, r.Net, "", r.Source, "", false, true})
+			out = append(out, []driver.Value{int64(1), r.Kind, int64(0), "", r.Domain, r.Net, "", int64(r.Port), r.Source, "", false, true})
 		}
 	case strings.Contains(q, "FROM assets WHERE id IN"):
 		for _, a := range args {

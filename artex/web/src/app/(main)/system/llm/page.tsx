@@ -70,19 +70,23 @@ function rich(s: string): React.ReactNode[] {
 
 // The thinking switch (thinking.type) and the thinking effort (reasoning_effort) are two [independent] fields,
 // each set on its own — some APIs have no thinking field and activate thinking via the effort parameter alone, hence the decoupling.
-// An empty string in storage = the field is [not sent]; Radix Select rejects an empty value, so the UI uses "none"
-// as the sentinel for not sent, converted to and from "" on load and save (NONE / fromStore / toStore).
-const NONE = "none";
-const fromStore = (v?: string) => (v ? v : NONE);
-const toStore = (v: string) => (v === NONE ? "" : v);
+// An empty string in storage = the field is [not sent]; Radix Select rejects an empty value, so the UI uses a
+// sentinel that cannot be confused with a real value such as reasoning_effort "none", converted to and from ""
+// on load and save (UNSET / fromStore / toStore).
+const UNSET = "__unset__";
+// Mirrors agent.DefaultOpenAIModel: with this model selected, unset effort and
+// cap-field values resolve to reasoning_effort=none and max_completion_tokens.
+const DEFAULT_OPENAI_MODEL = "gpt-6-luna";
+const fromStore = (v?: string) => (v ? v : UNSET);
+const toStore = (v: string) => (v === UNSET ? "" : v);
 const THINKING_TYPES: { value: string; label: string }[] = [
-  { value: NONE, label: t("Not sent (default)") },
+  { value: UNSET, label: t("Not sent (default)") },
   { value: "disabled", label: t("Disabled") },
   { value: "enabled", label: t("Enabled") },
 ];
-// Which request field name carries the output cap (only meaningful for the openai format). NONE ↔ "" shares the same sentinel conversion.
+// Which request field name carries the output cap (only meaningful for the openai format). UNSET ↔ "" shares the same sentinel conversion.
 const MAX_TOKENS_FIELDS: { value: string; label: string }[] = [
-  { value: NONE, label: t("max_tokens (default)") },
+  { value: UNSET, label: t("max_tokens (default)") },
   { value: "max_completion_tokens", label: "max_completion_tokens" },
 ];
 // The other formats hard-code their field names, so the option is meaningless for them; the hint texts spell this out.
@@ -98,7 +102,8 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
 };
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
 const EFFORT_LEVELS: { value: string; label: string }[] = [
-  { value: NONE, label: t("Not sent (default)") },
+  { value: UNSET, label: t("Not sent (default)") },
+  { value: "none", label: "none" },
   { value: "low", label: "low" },
   { value: "medium", label: "medium" },
   { value: "high", label: "high" },
@@ -466,6 +471,7 @@ function ProfileSheet({
     retry,
   } = form;
   const { items: models, open: modelsOpen, query: modelQuery } = state.models;
+  const usesOpenAIDefaultModel = format === "openai" && model.trim() === DEFAULT_OPENAI_MODEL;
   const windowInfo = profileWindow(form);
   const { cw } = windowInfo;
   const needsBaseUrl = compatPreset || catalogNeedsBaseUrl(form);
@@ -1094,10 +1100,16 @@ function ProfileSheet({
             <div className="flex items-center justify-between gap-4 border-t pt-3">
               <div className="grid gap-0.5">
                 <Label className="text-sm">{t("Cap field name")}</Label>
-                <p className="text-muted-foreground text-xs">{MAX_TOKENS_FIELD_HINTS[format]}</p>
+                <p className="text-muted-foreground text-xs">
+                  {usesOpenAIDefaultModel
+                    ? t(
+                        "Which key carries the cap. gpt-6-luna only accepts max_completion_tokens and rejects max_tokens with unsupported_parameter, so an unset value resolves to max_completion_tokens.",
+                      )
+                    : MAX_TOKENS_FIELD_HINTS[format]}
+                </p>
               </div>
               <Select
-                value={format === "openai" ? maxTokensField : NONE}
+                value={format === "openai" ? maxTokensField : UNSET}
                 onValueChange={(v) => dispatch({ type: "formFieldChanged", patch: { maxTokensField: v } })}
                 disabled={format !== "openai"}
               >
@@ -1107,7 +1119,9 @@ function ProfileSheet({
                 <SelectContent>
                   {MAX_TOKENS_FIELDS.map((o) => (
                     <SelectItem key={o.value} value={o.value}>
-                      {o.label}
+                      {o.value === UNSET && usesOpenAIDefaultModel
+                        ? t("max_completion_tokens (default for gpt-6-luna)")
+                        : o.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1149,6 +1163,13 @@ function ProfileSheet({
                     "A separate effort knob (OpenAI reasoning_effort / Anthropic output_config.effort). Some APIs have no thinking field and activate thinking via effort alone, so it can be set on its own without sending the thinking switch.",
                   )}
                 </p>
+                {usesOpenAIDefaultModel && (
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "For gpt-6-luna, leaving this unset sends reasoning_effort=none: the model otherwise defaults to medium, which /v1/chat/completions rejects with function tools. Pick a value to override it.",
+                    )}
+                  </p>
+                )}
               </div>
               <Select
                 value={effort}
@@ -1160,7 +1181,7 @@ function ProfileSheet({
                 <SelectContent>
                   {EFFORT_LEVELS.map((o) => (
                     <SelectItem key={o.value} value={o.value}>
-                      {o.label}
+                      {o.value === UNSET && usesOpenAIDefaultModel ? t("Default (none for gpt-6-luna)") : o.label}
                     </SelectItem>
                   ))}
                 </SelectContent>

@@ -89,6 +89,9 @@ type LLMProfile struct {
 	RequestTimeoutSeconds int `json:"request_timeout_seconds"`
 	// KeepRequestTimeout preserves the current database value on partial updates.
 	KeepRequestTimeout bool `json:"-"`
+	// RequireKeyOnRouteChange rejects a blank-key edit instead of clearing a
+	// stored key when the route changed after the caller read this profile.
+	RequireKeyOnRouteChange bool `json:"-"`
 }
 
 // MaxLLMRequestTimeoutSeconds bounds the per-profile LLM HTTP request timeout
@@ -222,6 +225,16 @@ func (d *DB) ProfileByID(id int64) (*LLMProfile, error) {
 	return &p, err
 }
 
+// ProfileByName returns the named profile with its key, even when it isn't active.
+func (d *DB) ProfileByName(name string) (*LLMProfile, error) {
+	var p LLMProfile
+	err := scanProfile(d.QueryRow(`SELECT `+profileColsKey+` FROM llm_profiles WHERE name=$1`, name), &p.APIKey, &p)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return &p, err
+}
+
 // PoolProfiles returns the failover chain in run order, api keys included: the
 // active profile first, then every other usable profile that isn't excluded, by
 // priority DESC (id ASC to stay stable). Profiles without an api key can't serve
@@ -247,7 +260,9 @@ ORDER BY is_default DESC, priority DESC, id ASC`)
 	return out, rows.Err()
 }
 
-// SaveProfile inserts (id==0) or updates a profile. Empty apiKey on update keeps existing.
+// SaveProfile inserts (id==0) or updates a profile. An omitted key is cleared
+// on a provider, endpoint or proxy change unless RequireKeyOnRouteChange
+// requests rejection of the entire edit.
 func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
 	{
 		opts, err := p.Options.Normalize(p.SessionHeaderKey)
@@ -265,7 +280,7 @@ func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
 	// through ConfigFrom trims, so store the trimmed form or the raw value
 	// leaks into paths that assign it directly (the llm/test fallback).
 	p.APIKey = strings.TrimSpace(p.APIKey)
-	hint := p.APIKeyHint
+	hint := ""
 	if len(p.APIKey) >= 4 {
 		hint = "…" + p.APIKey[len(p.APIKey)-4:]
 	}
@@ -304,14 +319,43 @@ func (d *DB) SaveProfile(p *LLMProfile) (int64, error) {
 VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30) RETURNING id`,
 			p.Name, p.Format, p.BaseURL, proxy, p.Model, key, hint, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey,
 			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.UserAgent, headerValue, p.SessionHeaderMode, p.SessionRecoveryMode, p.PromptCacheKeyMode, p.ExtraBody).Scan(&id)
-	} else if p.APIKey == "" {
-		_, err = tx.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,api_key=CASE WHEN $2='bedrock-gateway' AND (format <> $2 OR COALESCE(base_url,'') <> $3) THEN '' ELSE api_key END,api_key_hint=CASE WHEN $2='bedrock-gateway' AND (format <> $2 OR COALESCE(base_url,'') <> $3) THEN '' ELSE api_key_hint END,rate_per_second=$6,rate_per_minute=$7,context_window_k=$8,reasoning_effort=$9,priority=$10,pool_exclude=$11,thinking_type=$12,streaming=$13,max_tokens=$14,max_tokens_field=$15,session_header_key=$16,retry_connect_attempts=$17,retry_connect_interval_ms=$18,retry_empty_attempts=$19,retry_empty_interval_ms=$20,retry_stream_attempts=$21,retry_stream_interval_ms=$22,user_agent=$23,custom_headers=CASE WHEN $25 THEN $26 WHEN format <> $2 OR COALESCE(base_url,'') <> $3 THEN '' ELSE custom_headers END,session_header_mode=$27,session_recovery_mode=$28,prompt_cache_key_mode=$29,extra_body=$30 WHERE id=$24`,
-			p.Name, p.Format, p.BaseURL, proxy, p.Model, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey,
-			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.UserAgent, p.ID, replaceHeaders, headerValue, p.SessionHeaderMode, p.SessionRecoveryMode, p.PromptCacheKeyMode, p.ExtraBody)
 	} else {
-		_, err = tx.Exec(`UPDATE llm_profiles SET name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,api_key=$6,api_key_hint=$7,rate_per_second=$8,rate_per_minute=$9,context_window_k=$10,reasoning_effort=$11,priority=$12,pool_exclude=$13,thinking_type=$14,streaming=$15,max_tokens=$16,max_tokens_field=$17,session_header_key=$18,retry_connect_attempts=$19,retry_connect_interval_ms=$20,retry_empty_attempts=$21,retry_empty_interval_ms=$22,retry_stream_attempts=$23,retry_stream_interval_ms=$24,user_agent=$25,custom_headers=CASE WHEN $27 THEN $28 WHEN format <> $2 OR COALESCE(base_url,'') <> $3 THEN '' ELSE custom_headers END,session_header_mode=$29,session_recovery_mode=$30,prompt_cache_key_mode=$31,extra_body=$32 WHERE id=$26`,
+		// Each encryption of the same proxy produces different ciphertext. Compare
+		// plaintext under the update lock so a concurrent edit cannot change the
+		// route between the proxy check and the SQL credential checks.
+		sameRoute := false
+		if p.APIKey == "" || !replaceHeaders {
+			var saved string
+			var sameEndpoint, hasKey bool
+			if err := tx.QueryRow(`SELECT format=$2 AND COALESCE(base_url,'')=$3,
+				COALESCE(proxy,''), COALESCE(api_key,'') <> ''
+				FROM llm_profiles WHERE id=$1 FOR NO KEY UPDATE`,
+				id, p.Format, p.BaseURL).Scan(&sameEndpoint, &saved, &hasKey); err != nil {
+				return 0, err
+			}
+			oldProxy, err := openSecret(colLLMProxy, saved)
+			if err != nil {
+				return 0, err
+			}
+			sameRoute = sameEndpoint && strings.TrimSpace(oldProxy) == strings.TrimSpace(p.Proxy)
+			if p.RequireKeyOnRouteChange && !sameRoute && hasKey && p.APIKey == "" {
+				return 0, ErrLLMProfileRouteKeyRequired
+			}
+		}
+		_, err = tx.Exec(`UPDATE llm_profiles SET
+			name=$1,format=$2,base_url=NULLIF($3,''),proxy=NULLIF($4,''),model=$5,
+			api_key=CASE WHEN $6 <> '' THEN $6 WHEN $33 THEN api_key ELSE '' END,
+			api_key_hint=CASE WHEN $6 <> '' THEN $7 WHEN $33 THEN api_key_hint ELSE '' END,
+			rate_per_second=$8,rate_per_minute=$9,context_window_k=$10,reasoning_effort=$11,
+			priority=$12,pool_exclude=$13,thinking_type=$14,streaming=$15,max_tokens=$16,
+			max_tokens_field=$17,session_header_key=$18,retry_connect_attempts=$19,
+			retry_connect_interval_ms=$20,retry_empty_attempts=$21,retry_empty_interval_ms=$22,
+			retry_stream_attempts=$23,retry_stream_interval_ms=$24,user_agent=$25,
+			custom_headers=CASE WHEN $27 THEN $28 WHEN $33 THEN custom_headers ELSE '' END,
+			session_header_mode=$29,session_recovery_mode=$30,prompt_cache_key_mode=$31,extra_body=$32
+			WHERE id=$26`,
 			p.Name, p.Format, p.BaseURL, proxy, p.Model, key, hint, p.RatePerSecond, p.RatePerMinute, p.ContextWindowK, p.ReasoningEffort, p.Priority, p.PoolExclude, p.ThinkingType, p.Streaming, p.MaxTokens, p.MaxTokensField, p.SessionHeaderKey,
-			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.UserAgent, p.ID, replaceHeaders, headerValue, p.SessionHeaderMode, p.SessionRecoveryMode, p.PromptCacheKeyMode, p.ExtraBody)
+			r.Connect.Attempts, r.Connect.IntervalMS, r.Empty.Attempts, r.Empty.IntervalMS, r.Stream.Attempts, r.Stream.IntervalMS, p.UserAgent, p.ID, replaceHeaders, headerValue, p.SessionHeaderMode, p.SessionRecoveryMode, p.PromptCacheKeyMode, p.ExtraBody, sameRoute)
 	}
 	if err != nil {
 		return 0, err
@@ -337,6 +381,7 @@ VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),NULLIF($7,''),$8,$9,$
 }
 
 var (
+	ErrLLMProfileRouteKeyRequired  = errors.New("enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
 	ErrActiveLLMProfileDelete      = errors.New("cannot delete the active LLM profile; activate another profile first")
 	ErrLLMProfileReferencesChanged = errors.New("LLM profile references changed while deleting; retry the request")
 	ErrLLMProfileNotFound          = errors.New("LLM profile not found")

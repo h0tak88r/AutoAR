@@ -20,6 +20,7 @@ This skill reviews how a cluster, its workloads and the cloud account around the
 |---|---|---|
 | curl, jq | Kubernetes API and exported JSON | both images |
 | python3 with PyYAML | manifests in YAML | panel image only; in the worker, ask for JSON |
+| `ingest_cloud_surface`, `cloud_attack_paths` | read exports offline, in JSON or YAML: IAM of AWS and Google Cloud, Azure RBAC and Entra ID, Kubernetes RBAC and workloads. Only exports that the operator supplied or that the supplied identity was allowed to make. Nothing is sent | task worker |
 | nuclei | known exposures of control plane services, see `nuclei-scan` | panel image only |
 | kubectl, cloud CLIs, trivy, kube-bench | the same checks with less typing | not shipped; verify with `command -v` |
 
@@ -43,6 +44,8 @@ If `.status.incomplete` is true, the list is partial: ask about one verb and res
 
 ### Phase 2: RBAC and least privilege
 
+- [ ] with exports of the cluster or the account: `ingest_cloud_surface` first, then `cloud_attack_paths` for single identities and workloads, before you read rules by hand. No export of Kubernetes names its cluster, so give `cluster`. Read `not_assessed`: the exports do not show everything below.
+- [ ] each step of a way checked read-only before it is reported. A way with the status `conditional` is no finding; an access review or a policy simulation that you ingest as well confirms a step. The `fix` that the tool names goes into the report.
 - [ ] rights of the supplied identity, per namespace and at cluster level.
 - [ ] `ClusterRoleBinding` to `cluster-admin`, and roles with `*` in verbs, resources or API groups.
 - [ ] bindings to `system:anonymous`, `system:unauthenticated` or `system:authenticated`. The default discovery and version roles are expected; anything else needs a reason.
@@ -72,7 +75,7 @@ If `.status.incomplete` is true, the list is partial: ask about one verb and res
 
 - [ ] AWS: `HttpTokens` is `required` (IMDSv2 only) and `HttpPutResponseHopLimit` is 1 where containers must not reach it. Prefer the instance or launch template settings to a live request.
 - [ ] Azure and Google Cloud ask for a request header and have no v1 or v2 switch: check who can reach the service and which identity is attached.
-- [ ] workloads use their own identity (IRSA, EKS Pod Identity, Workload Identity) and not the role of the node, and that role is limited to what the node needs.
+- [ ] workloads use their own identity (IRSA, EKS Pod Identity, Workload Identity) and not the role of the node, and that role is limited to what the node needs. With exports of both sides, `cloud_attack_paths` with the provider `cross-boundary` lists the ways between the cluster and the account.
 - [ ] when the engagement allows a live check from a workload, one GET of `/latest/meta-data/` without a token is enough: 200 means IMDSv1 is accepted, 401 means it is refused. Never request the credentials path.
 - [ ] public buckets, snapshots and registries, and IAM policies with wildcard actions or resources, from the exports supplied.
 

@@ -2,10 +2,13 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -14,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,10 +43,30 @@ type sandboxHealthRunner interface {
 	Health(ctx context.Context) (sandbox.HealthResponse, error)
 }
 
+// sandboxEgressDialRunner is an optional EnsureEgressDial extension implemented
+// by *sandbox.Client (and test stubs) so panel-executed target dialers route
+// through the task's per-task egress proxy (artex-egress-<id>) instead of
+// dialling target hosts directly from the panel network namespace.
+type sandboxEgressDialRunner interface {
+	EnsureEgressDial(ctx context.Context, taskID string, req sandbox.EgressDialRequest) (sandbox.EgressDialResponse, error)
+}
+
 const (
-	sandboxNeverCacheTTL     = time.Minute
-	sandboxNeverRetryBackoff = 5 * time.Second
+	sandboxNeverCacheTTL             = time.Minute
+	sandboxNeverRetryBackoff         = 5 * time.Second
+	sandboxEgressDialCacheTTL        = 10 * time.Second
+	sandboxEgressDialCacheMaxEntries = 256
 )
+
+type egressDialCacheEntry struct {
+	fingerprint string
+	addr        string
+	token       string
+	fetchedAt   time.Time
+	fetching    bool
+	wait        chan struct{}
+	lastErr     error
+}
 
 // sandboxNeverHealthTimeout bounds each detached runner Health probe used to
 // discover infrastructure NeverCIDRs. Var so unit tests can exercise timeouts
@@ -79,6 +103,9 @@ type SandboxExecutor struct {
 	neverVersion    uint64
 	neverFetching   bool
 	neverWait       chan struct{}
+
+	egressDialMu    sync.Mutex
+	egressDialCache map[string]*egressDialCacheEntry
 }
 
 // UpdateNeverCIDRs replaces the cached runner infrastructure hard-deny prefixes
@@ -117,6 +144,352 @@ func (ex *SandboxExecutor) hasHealthRunner() bool {
 	}
 	_, ok := ex.Runner.(sandboxHealthRunner)
 	return ok
+}
+
+func (ex *SandboxExecutor) hasEgressDialRunner() bool {
+	if ex == nil || ex.Mode != sandbox.ModeRequired {
+		return false
+	}
+	_, ok := ex.Runner.(sandboxEgressDialRunner)
+	return ok
+}
+
+// SandboxTaskDialEnabled reports whether panel-executed target dialers must
+// route through the per-task egress proxy (ARTEX_SANDBOX=required with a
+// runner implementing EnsureEgressDial).
+func SandboxTaskDialEnabled() bool {
+	return activeSandboxExecutor.Load().hasEgressDialRunner()
+}
+
+func egressDialPolicyFingerprint(req sandbox.EgressDialRequest) string {
+	domains := slices.Clone(req.ScopeDomains)
+	cidrs := slices.Clone(req.ScopeCIDRs)
+	sort.Strings(domains)
+	sort.Strings(cidrs)
+	deny := slices.Clone(req.DenyRules)
+	sort.Slice(deny, func(i, j int) bool {
+		if deny[i].Kind != deny[j].Kind {
+			return deny[i].Kind < deny[j].Kind
+		}
+		return deny[i].Pattern < deny[j].Pattern
+	})
+	var b strings.Builder
+	writeList := func(items []string) {
+		b.WriteString(strconv.Itoa(len(items)))
+		b.WriteByte(';')
+		for _, it := range items {
+			b.WriteString(strconv.Itoa(len(it)))
+			b.WriteByte(':')
+			b.WriteString(it)
+		}
+	}
+	writeList(domains)
+	writeList(cidrs)
+	b.WriteString(strconv.Itoa(len(deny)))
+	b.WriteByte(';')
+	for _, r := range deny {
+		b.WriteString(strconv.Itoa(len(r.Kind)))
+		b.WriteByte(':')
+		b.WriteString(r.Kind)
+		b.WriteString(strconv.Itoa(len(r.Pattern)))
+		b.WriteByte(':')
+		b.WriteString(r.Pattern)
+	}
+	if req.Capture != nil {
+		b.WriteString("|cap=1|")
+		b.WriteString(strconv.Itoa(len(req.Capture.Token)))
+		b.WriteByte(':')
+		b.WriteString(req.Capture.Token)
+		sum := sha256.Sum256([]byte(req.Capture.CACertPEM))
+		b.WriteByte('|')
+		b.WriteString(hex.EncodeToString(sum[:]))
+	}
+	return b.String()
+}
+
+func (ex *SandboxExecutor) invalidateEgressDial(taskID, addr, token string) {
+	if ex == nil || taskID == "" {
+		return
+	}
+	ex.egressDialMu.Lock()
+	if cur := ex.egressDialCache[taskID]; cur != nil && !cur.fetching && cur.addr == addr && cur.token == token {
+		delete(ex.egressDialCache, taskID)
+	}
+	ex.egressDialMu.Unlock()
+}
+
+func (ex *SandboxExecutor) resolveEgressDial(ctx context.Context, info SandboxRunInfo, forceRefresh bool) (sandbox.EgressDialResponse, error) {
+	if ex == nil || ex.Mode != sandbox.ModeRequired {
+		return sandbox.EgressDialResponse{}, errors.New("sandbox executor not in required mode")
+	}
+	dr, ok := ex.Runner.(sandboxEgressDialRunner)
+	if !ok {
+		return sandbox.EgressDialResponse{}, fmt.Errorf("%w: runner does not support panel egress dial", sandbox.ErrRunnerUnavailable)
+	}
+	if strings.TrimSpace(info.TaskID) == "" {
+		return sandbox.EgressDialResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no direct panel fallback)", sandbox.ErrMissingSandboxContext)
+	}
+	req := sandbox.EgressDialRequest{
+		ScopeDomains: info.ScopeDomains,
+		ScopeCIDRs:   info.ScopeCIDRs,
+		DenyRules:    info.DenyRules,
+		Capture:      sandboxCapture(ex),
+	}
+	fp := egressDialPolicyFingerprint(req)
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return sandbox.EgressDialResponse{}, err
+		}
+		ex.egressDialMu.Lock()
+		if ex.egressDialCache == nil {
+			ex.egressDialCache = make(map[string]*egressDialCacheEntry)
+		}
+		cur := ex.egressDialCache[info.TaskID]
+		if !forceRefresh && cur != nil && !cur.fetching && cur.fingerprint == fp &&
+			cur.addr != "" && sandbox.IsValidPanelDialToken(cur.token) &&
+			time.Since(cur.fetchedAt) < sandboxEgressDialCacheTTL {
+			out := sandbox.EgressDialResponse{Addr: cur.addr, Token: cur.token}
+			ex.egressDialMu.Unlock()
+			return out, nil
+		}
+		if !forceRefresh && cur != nil && cur.fetching && cur.fingerprint == fp {
+			wait := cur.wait
+			ex.egressDialMu.Unlock()
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return sandbox.EgressDialResponse{}, ctx.Err()
+			}
+			ex.egressDialMu.Lock()
+			if cur.lastErr == nil && cur.addr != "" && sandbox.IsValidPanelDialToken(cur.token) {
+				out := sandbox.EgressDialResponse{Addr: cur.addr, Token: cur.token}
+				ex.egressDialMu.Unlock()
+				return out, nil
+			}
+			err := cur.lastErr
+			ex.egressDialMu.Unlock()
+			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				return sandbox.EgressDialResponse{}, err
+			}
+			// Initiating caller was cancelled or entry was cleared; try ourselves.
+			continue
+		}
+		if len(ex.egressDialCache) >= sandboxEgressDialCacheMaxEntries {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range ex.egressDialCache {
+				if v.fetching {
+					continue
+				}
+				if oldestKey == "" || v.fetchedAt.Before(oldestTime) {
+					oldestKey, oldestTime = k, v.fetchedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(ex.egressDialCache, oldestKey)
+			}
+		}
+		entry := &egressDialCacheEntry{
+			fingerprint: fp,
+			fetching:    true,
+			wait:        make(chan struct{}),
+		}
+		ex.egressDialCache[info.TaskID] = entry
+		ex.egressDialMu.Unlock()
+
+		resp, err := dr.EnsureEgressDial(ctx, info.TaskID, req)
+		if err == nil {
+			resp.Addr = strings.TrimSpace(resp.Addr)
+			resp.Token = strings.TrimSpace(resp.Token)
+			if _, _, splitErr := net.SplitHostPort(resp.Addr); splitErr != nil || !sandbox.IsValidPanelDialToken(resp.Token) {
+				err = fmt.Errorf("%w: runner returned invalid egress-dial endpoint metadata", sandbox.ErrRunnerUnavailable)
+			}
+		}
+
+		ex.egressDialMu.Lock()
+		entry.fetching = false
+		if err == nil {
+			entry.addr = resp.Addr
+			entry.token = resp.Token
+			entry.fetchedAt = time.Now()
+			entry.lastErr = nil
+		} else {
+			entry.lastErr = err
+			if ex.egressDialCache[info.TaskID] == entry {
+				delete(ex.egressDialCache, info.TaskID)
+			}
+		}
+		close(entry.wait)
+		ex.egressDialMu.Unlock()
+
+		if err != nil && ctx.Err() == nil && sandbox.IsUnavailable(err) && ex.OnUnavailable != nil {
+			ex.OnUnavailable(info.TaskID, err)
+		}
+		return resp, err
+	}
+}
+
+// panelDialToolName normalizes a panel tool name into the strict lowercase
+// X-Artex-Tool token sent to the task's egress proxy (and recorded in
+// egress.jsonl as "panel-<tool>").
+func panelDialToolName(toolName string) string {
+	switch strings.TrimSpace(toolName) {
+	case "RawHTTP", "rawhttp":
+		return "rawhttp"
+	case "RaceHTTP", "racehttp":
+		return "racehttp"
+	case "DesyncProbe", "desync_probe":
+		return "desync_probe"
+	case "WAFDifferential", "waf_differential":
+		return "waf_differential"
+	case "AuthMatrix", "auth_matrix":
+		return "auth_matrix"
+	case "WebFetch", "webfetch":
+		return "webfetch"
+	}
+	s := strings.ToLower(strings.TrimSpace(toolName))
+	s = strings.ReplaceAll(s, " ", "_")
+	return sandbox.SanitizePanelDialTool(s)
+}
+
+func panelDialProtocol(toolName string) string {
+	return sandbox.PanelDialProtocol(panelDialToolName(toolName))
+}
+
+func inheritSandboxRunInfo(ctx, fallback context.Context) context.Context {
+	if _, ok := SandboxRunInfoFromContext(ctx); ok {
+		return ctx
+	}
+	if info, ok := SandboxRunInfoFromContext(fallback); ok {
+		return context.WithValue(ctx, sandboxCtxKey{}, info)
+	}
+	return ctx
+}
+
+func sandboxCheckURL(ctx context.Context, pol *sandbox.EgressPolicy, rawURL, auditTool string) error {
+	proto := panelDialProtocol(auditTool)
+	if SandboxTaskDialEnabled() && !intercept.GateOn(ctx) {
+		return pol.CheckURLDeferDNS(ctx, rawURL, proto)
+	}
+	return pol.CheckURLProtocol(ctx, rawURL, proto)
+}
+
+var panelDialStartupBackoffs = []time.Duration{
+	50 * time.Millisecond,
+	150 * time.Millisecond,
+	300 * time.Millisecond,
+	400 * time.Millisecond,
+}
+
+func extractPinnedIP(addr string) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return ""
+	}
+	parsed, err := netip.ParseAddr(host)
+	if err != nil || parsed.Zone() != "" {
+		return ""
+	}
+	return parsed.Unmap().String()
+}
+
+// SandboxTaskDial opens a raw TCP connection to addr ("host:port") through the
+// task's per-task egress proxy (artex-egress-<id>:3130) via authenticated HTTP
+// CONNECT. In ARTEX_SANDBOX=required mode it fails closed and never falls back
+// to dialling target hosts directly from the panel network namespace.
+func SandboxTaskDial(ctx context.Context, toolName, network, addr string) (net.Conn, error) {
+	return SandboxTaskDialPinned(ctx, toolName, network, addr, "")
+}
+
+// SandboxTaskDialPinned is SandboxTaskDial carrying an optional panel-checked
+// pinned IP (sent in X-Artex-Pinned-IP) so artex-egress-<id> dials the exact
+// address approved by the target gate (or fails closed with 403 if DNS drifted
+// or the IP is not approved).
+func SandboxTaskDialPinned(ctx context.Context, toolName, network, addr, pinnedIP string) (net.Conn, error) {
+	switch network {
+	case "tcp", "tcp4", "tcp6":
+	default:
+		return nil, fmt.Errorf("sandbox %s blocked: unsupported network %q (want tcp)", toolName, network)
+	}
+	ex := activeSandboxExecutor.Load()
+	if !ex.hasEgressDialRunner() {
+		return nil, fmt.Errorf("%w: sandbox egress dial is not active", sandbox.ErrRunnerUnavailable)
+	}
+	info, err := CurrentSandboxRunInfo(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox %s blocked: %w", toolName, err)
+	}
+	ep, err := ex.resolveEgressDial(ctx, info, false)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox %s egress proxy unavailable: %w", toolName, err)
+	}
+	tool := panelDialToolName(toolName)
+	refreshed := false
+	refreshEndpoint := func() error {
+		refreshed = true
+		ex.invalidateEgressDial(info.TaskID, ep.Addr, ep.Token)
+		ep2, rerr := ex.resolveEgressDial(ctx, info, true)
+		if rerr != nil {
+			return fmt.Errorf("sandbox %s egress proxy unavailable: %w", toolName, rerr)
+		}
+		ep = ep2
+		return nil
+	}
+
+	conn, err := sandbox.DialPanelProxyPinned(ctx, ep.Addr, ep.Token, tool, addr, pinnedIP)
+	if err == nil {
+		return conn, nil
+	}
+	// Policy denials, DNS failures, upstream target errors, and context
+	// cancellation must NEVER be retried.
+	if ctx.Err() != nil || (!errors.Is(err, sandbox.ErrPanelDialAuth) && !errors.Is(err, sandbox.ErrPanelDialUnavailable)) {
+		return nil, err
+	}
+
+	// Token rotation or proxy container replacement: refresh once from the
+	// runner and retry immediately.
+	if err := refreshEndpoint(); err != nil {
+		return nil, err
+	}
+	conn, err = sandbox.DialPanelProxyPinned(ctx, ep.Addr, ep.Token, tool, addr, pinnedIP)
+	if err == nil {
+		return conn, nil
+	}
+	if ctx.Err() != nil || !errors.Is(err, sandbox.ErrPanelDialUnavailable) {
+		return nil, err
+	}
+
+	// Bounded startup readiness retry for a freshly started artex-egress-<id>
+	// container still binding :3130 (e.g. while resolving an upstream proxy).
+	// Total wait stays <= 1s and stops immediately on ctx.Done() or any
+	// non-unavailable error such as HTTP 403 policy denial.
+	for _, wait := range panelDialStartupBackoffs {
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		}
+		conn, err = sandbox.DialPanelProxyPinned(ctx, ep.Addr, ep.Token, tool, addr, pinnedIP)
+		if err == nil {
+			return conn, nil
+		}
+		if errors.Is(err, sandbox.ErrPanelDialAuth) && !refreshed && ctx.Err() == nil {
+			if rerr := refreshEndpoint(); rerr != nil {
+				return nil, rerr
+			}
+			conn, err = sandbox.DialPanelProxyPinned(ctx, ep.Addr, ep.Token, tool, addr, pinnedIP)
+			if err == nil {
+				return conn, nil
+			}
+		}
+		if ctx.Err() != nil || !errors.Is(err, sandbox.ErrPanelDialUnavailable) {
+			return nil, err
+		}
+	}
+	return nil, err
 }
 
 // neverPrefixesState returns the effective infrastructure hard-deny prefixes on
@@ -280,6 +653,7 @@ func SandboxContextMissing(ctx context.Context) bool {
 type SandboxRunInfo struct {
 	TaskID       string
 	TaskDir      string // panel host path for /app/data/tasks/<id>
+	AuditLogPath string // optional explicit path for egress.jsonl (defaults to ARTEX_AUDIT_ROOT/<id>/egress.jsonl or <dataDir>/egress-audit/<id>/egress.jsonl)
 	ScopeDomains []string
 	ScopeCIDRs   []string
 	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
@@ -408,6 +782,9 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	if !ok || info.TaskID == "" {
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no local fallback)", sandbox.ErrMissingSandboxContext)
 	}
+	if notifyUnavailable && bashSandboxExecMetaFrom(ctx).tunnels == nil {
+		repairPivots(ctx, info.TaskID)
+	}
 	var scopeErr error
 	info, scopeErr = CurrentSandboxRunInfo(ctx)
 	if scopeErr != nil {
@@ -434,6 +811,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		ScopeDomains:        info.ScopeDomains,
 		ScopeCIDRs:          info.ScopeCIDRs,
 		DenyRules:           info.DenyRules,
+		Tunnels:             meta.tunnels,
 		Capture:             capCfg,
 		WorkerMemoryProfile: sandbox.WireWorkerMemoryProfile(info.WorkerMemoryProfile),
 	}
@@ -849,6 +1227,138 @@ func sandboxNeverPrefixes(ctx context.Context, info SandboxRunInfo) ([]netip.Pre
 	return out, ready
 }
 
+// panelAuditLogCache caches shared per-task append-mode *sandbox.EgressLogger
+// instances so concurrent panel dials serialize writes to the same task's
+// egress.jsonl while holding zero file descriptors at rest and bounding cache
+// memory strictly to panelAuditCacheMax entries.
+const panelAuditCacheMax = 64
+
+type panelAuditCacheEntry struct {
+	logger   *sandbox.EgressLogger
+	lastUsed time.Time
+}
+
+var (
+	panelAuditCacheMu sync.Mutex
+	panelAuditCache   = make(map[string]*panelAuditCacheEntry)
+)
+
+func panelAuditLogPath(info SandboxRunInfo) string {
+	taskID := strings.TrimSpace(info.TaskID)
+	if taskID == "" || sandbox.ValidateTaskID(taskID) != nil {
+		return ""
+	}
+	if p := strings.TrimSpace(info.AuditLogPath); p != "" {
+		return filepath.Clean(p)
+	}
+	if sandbox.ValidateTaskID(taskID) != nil {
+		return ""
+	}
+	if root := strings.TrimSpace(os.Getenv(sandbox.EnvAuditRoot)); root != "" {
+		return filepath.Join(filepath.Clean(root), taskID, "egress.jsonl")
+	}
+	if taskDir := strings.TrimSpace(info.TaskDir); taskDir != "" {
+		clean := filepath.Clean(taskDir)
+		parent := filepath.Dir(clean)
+		if filepath.Base(parent) == "tasks" {
+			dataDir := filepath.Dir(parent)
+			if fi, err := os.Stat(dataDir); err == nil && fi.IsDir() {
+				return filepath.Join(dataDir, "egress-audit", taskID, "egress.jsonl")
+			}
+		}
+	}
+	return ""
+}
+
+func panelAuditLoggerFor(info SandboxRunInfo) *sandbox.EgressLogger {
+	logPath := panelAuditLogPath(info)
+	if logPath == "" {
+		return nil
+	}
+	taskID := strings.TrimSpace(info.TaskID)
+	key := taskID + "\x00" + logPath
+	now := time.Now()
+	panelAuditCacheMu.Lock()
+	defer panelAuditCacheMu.Unlock()
+	if e, ok := panelAuditCache[key]; ok {
+		e.lastUsed = now
+		return e.logger
+	}
+	if len(panelAuditCache) >= panelAuditCacheMax {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, v := range panelAuditCache {
+			if oldestKey == "" || v.lastUsed.Before(oldestTime) {
+				oldestKey, oldestTime = k, v.lastUsed
+			}
+		}
+		if oldestKey != "" {
+			panelAuditCache[oldestKey].logger.Close()
+			delete(panelAuditCache, oldestKey)
+		}
+	}
+	l := sandbox.NewAppendEgressLogger(taskID, logPath, io.Discard)
+	panelAuditCache[key] = &panelAuditCacheEntry{logger: l, lastUsed: now}
+	return l
+}
+
+// auditedPanelConn counts bytes read and written on a direct/local panel dial
+// and logs one structured allow entry to the task's egress.jsonl upon Close.
+type auditedPanelConn struct {
+	net.Conn
+	bytes     atomic.Int64
+	closeOnce sync.Once
+	onClose   func(totalBytes int64)
+}
+
+func wrapAuditedPanelConn(conn net.Conn, pol *sandbox.EgressPolicy, host string, port int, resolvedIP, protocol string) net.Conn {
+	if conn == nil || pol == nil || pol.Logger == nil {
+		return conn
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	return &auditedPanelConn{
+		Conn: conn,
+		onClose: func(n int64) {
+			pol.LogDecision(host, port, resolvedIP, protocol, "allow", n)
+		},
+	}
+}
+
+func (c *auditedPanelConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.bytes.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *auditedPanelConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.bytes.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *auditedPanelConn) Close() error {
+	err := c.Conn.Close()
+	c.closeOnce.Do(func() {
+		if c.onClose != nil {
+			c.onClose(c.bytes.Load())
+		}
+	})
+	return err
+}
+
+func (c *auditedPanelConn) CloseWrite() error {
+	if hc, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return hc.CloseWrite()
+	}
+	return nil
+}
+
 // SandboxEgressPolicy is the task's sandbox.EgressPolicy for ctx, the one
 // WebFetch enforces in ARTEX_SANDBOX=required mode: the scope domains and CIDRs
 // of the run, or, when they do not parse or the run carries none, a policy that
@@ -860,14 +1370,15 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 		return g.Policy(ctx)
 	}
 	info, _ := SandboxRunInfoFromContext(ctx)
-	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
+	logger := panelAuditLoggerFor(info)
+	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, logger)
 	if err != nil {
-		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, logger)
 	} else if err := pol.SetDeny(info.DenyRules); err != nil {
 		// A block rule that cannot be parsed must not widen egress: an empty
 		// policy allows nothing. Reload stays wired, so a corrected scope or
 		// rule set is picked up without a new run.
-		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, logger)
 	}
 	never, ready := sandboxNeverPrefixes(ctx, info)
 	pol.Never = never
@@ -889,19 +1400,20 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 					return nil, err
 				}
 			}
-			current, err := sandbox.NewEgressPolicy(fresh.TaskID, fresh.ScopeDomains, fresh.ScopeCIDRs, nil)
+			freshLogger := panelAuditLoggerFor(fresh)
+			current, err := sandbox.NewEgressPolicy(fresh.TaskID, fresh.ScopeDomains, fresh.ScopeCIDRs, freshLogger)
 			if err != nil {
 				if dynamicScope {
 					return nil, err
 				}
-				current, _ = sandbox.NewEgressPolicy(fresh.TaskID, nil, nil, nil)
+				current, _ = sandbox.NewEgressPolicy(fresh.TaskID, nil, nil, freshLogger)
 			} else if err := current.SetDeny(fresh.DenyRules); err != nil {
 				// A refresh must carry the block rules too: without this a policy
 				// rebuilt mid-task would silently drop every block rule it had.
 				if dynamicScope {
 					return nil, fmt.Errorf("refresh deny rules: %w", err)
 				}
-				current, _ = sandbox.NewEgressPolicy(fresh.TaskID, nil, nil, nil)
+				current, _ = sandbox.NewEgressPolicy(fresh.TaskID, nil, nil, freshLogger)
 			}
 			never, ready := sandboxNeverPrefixes(reloadCtx, fresh)
 			current.Never = never
@@ -1144,7 +1656,7 @@ func SandboxProxyHop(proxy string) string {
 // one place), under the values of the tool's own dial context. Without a
 // registered pin for hop the dial is refused, so a tool never reaches a proxy
 // that would dial unchecked.
-func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.EgressPolicy, policyFn func(context.Context) *sandbox.EgressPolicy, hop, network string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
+func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.EgressPolicy, policyFn func(context.Context) *sandbox.EgressPolicy, hop string, scoped bool, network string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) (net.Conn, error) {
 	reg := recordingProxy.Load()
 	if reg == nil || reg.pin == nil || reg.hop != hop {
 		return nil, fmt.Errorf("sandbox %s blocked: the recording proxy %s cannot pin its upstream connections", label, hop)
@@ -1162,7 +1674,7 @@ func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.Eg
 		dialCtx, cancel := context.WithCancel(values)
 		defer cancel()
 		defer context.AfterFunc(legCtx, cancel)()
-		return sandboxScopeDialContextDynamic(label, policyFn, "", open)(dialCtx, network, target)
+		return sandboxScopeDialContextDynamicScoped(label, policyFn, "", scoped, open)(dialCtx, network, target)
 	})
 	if err != nil {
 		conn.Close()
@@ -1221,6 +1733,10 @@ func SandboxScopeDialContextVia(label string, policy *sandbox.EgressPolicy, hop 
 }
 
 func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context) *sandbox.EgressPolicy, hop string, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return sandboxScopeDialContextDynamicScoped(label, policyFn, hop, false, baseDial)
+}
+
+func sandboxScopeDialContextDynamicScoped(label string, policyFn func(context.Context) *sandbox.EgressPolicy, hop string, scoped bool, baseDial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		var policy *sandbox.EgressPolicy
 		if policyFn != nil {
@@ -1232,7 +1748,7 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		if hop != "" && addr == hop {
 			// The recording proxy itself, not a target: the proxy connects to
 			// the target, and the pin makes that connection one of policy's.
-			return dialRecordingProxyHop(ctx, label, policy, policyFn, hop, network, baseDial)
+			return dialRecordingProxyHop(ctx, label, policy, policyFn, hop, scoped, network, baseDial)
 		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
@@ -1242,8 +1758,34 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		if err != nil || port <= 0 || port > 65535 {
 			return nil, fmt.Errorf("sandbox %s blocked invalid port %q", label, portStr)
 		}
-		pinnedIP, err := policy.ResolveAndCheck(ctx, host)
+		proto := panelDialProtocol(label)
+		targetHostPort := net.JoinHostPort(host, strconv.Itoa(port))
+		useSandboxProxy := SandboxTaskDialEnabled()
+		pinnedIP, err := policy.ResolveAndCheckPort(ctx, host, port)
 		if err != nil {
+			if useSandboxProxy && errors.Is(err, sandbox.ErrEgressDNS) {
+				if _, ctxScoped := intercept.TargetScopeFromContext(ctx); scoped && !ctxScoped {
+					// Fail closed with TARGET_GATE_UNAVAILABLE when a scoped
+					// tool is invoked without its session target scope.
+					_, gateErr := intercept.PinnedDialerVia(label, true, nil)(ctx, network, targetHostPort)
+					policy.LogDecision(host, port, "", proto, "deny", 0)
+					return nil, gateErr
+				}
+				if !intercept.GateOn(ctx) && policy.AllowsDomainPort(host, port) {
+					// Let artex-egress-<id> resolve using its own ARTEX_TASK_DNS /
+					// ARTEX_TASK_EXTRA_HOSTS and log the authoritative decision.
+					conn, derr := SandboxTaskDial(ctx, label, network, targetHostPort)
+					if derr != nil && errors.Is(derr, sandbox.ErrEgressDenied) {
+						return nil, fmt.Errorf("sandbox %s blocked: %w", label, derr)
+					}
+					return conn, derr
+				}
+			}
+			ipStr := ""
+			if pinnedIP.IsValid() {
+				ipStr = pinnedIP.String()
+			}
+			policy.LogDecision(host, port, ipStr, proto, sandbox.EgressDenyDecision(err), 0)
 			return nil, fmt.Errorf("sandbox %s blocked: %w", label, err)
 		}
 		pinnedAddr := net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
@@ -1254,11 +1796,41 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		// no second resolution and does not change what address is dialed: the
 		// policy-checked pinnedAddr below is unchanged from before.
 		ctx = intercept.WithSandboxIdentity(ctx, host, pinnedIP)
-		if baseDial != nil {
-			return baseDial(ctx, network, pinnedAddr)
+		if useSandboxProxy {
+			tunnelOpen := func(octx context.Context, netw, dialedAddr string) (net.Conn, error) {
+				return SandboxTaskDialPinned(octx, label, netw, targetHostPort, extractPinnedIP(dialedAddr))
+			}
+			conn, derr := intercept.PinnedDialerVia(label, scoped, tunnelOpen)(ctx, network, pinnedAddr)
+			if derr != nil {
+				if _, blocked := intercept.IsTargetBlocked(derr); blocked {
+					policy.LogDecision(host, port, pinnedIP.String(), proto, "deny", 0)
+					return nil, derr
+				}
+				if errors.Is(derr, sandbox.ErrEgressDenied) {
+					return nil, fmt.Errorf("sandbox %s blocked: %w", label, derr)
+				}
+				return nil, derr
+			}
+			return conn, nil
 		}
-		var d net.Dialer
-		return d.DialContext(ctx, network, pinnedAddr)
+		var conn net.Conn
+		if baseDial != nil {
+			conn, err = baseDial(ctx, network, pinnedAddr)
+		} else {
+			var d net.Dialer
+			conn, err = d.DialContext(ctx, network, pinnedAddr)
+		}
+		if err != nil {
+			decision := sandbox.EgressDecisionError
+			if _, blocked := intercept.IsTargetBlocked(err); blocked {
+				decision = "deny"
+			} else if ctx.Err() != nil {
+				decision = sandbox.EgressDecisionCancelled
+			}
+			policy.LogDecision(host, port, pinnedIP.String(), proto, decision, 0)
+			return nil, err
+		}
+		return wrapAuditedPanelConn(conn, policy, host, port, pinnedIP.String(), proto), nil
 	}
 }
 
@@ -1282,7 +1854,7 @@ func sandboxRedirectCheckDynamic(policyFn func(context.Context) *sandbox.EgressP
 		if policy == nil {
 			return errors.New("sandbox WebFetch blocked redirect: missing task egress policy")
 		}
-		if err := policy.CheckURL(req.Context(), req.URL.String()); err != nil {
+		if err := sandboxCheckURL(req.Context(), policy, req.URL.String(), "WebFetch"); err != nil {
 			return fmt.Errorf("sandbox WebFetch blocked redirect: %w", err)
 		}
 		return check(req, via)
@@ -1295,9 +1867,13 @@ type sandboxScopeWebFetchTool struct {
 	actool.CoreTool
 	policy   *sandbox.EgressPolicy
 	policyFn func(context.Context) *sandbox.EgressPolicy
+	outerCtx context.Context
 }
 
 func (t *sandboxScopeWebFetchTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	if t.outerCtx != nil {
+		ctx = inheritSandboxRunInfo(ctx, t.outerCtx)
+	}
 	if EgressEnforced() {
 		var in struct {
 			URL string `json:"url"`
@@ -1312,7 +1888,7 @@ func (t *sandboxScopeWebFetchTool) Call(ctx context.Context, input json.RawMessa
 		if pol == nil {
 			return actool.Errorf("Error: sandbox WebFetch blocked: missing task egress policy"), nil
 		}
-		if err := pol.CheckURL(ctx, in.URL); err != nil {
+		if err := sandboxCheckURL(ctx, pol, in.URL, "WebFetch"); err != nil {
 			return actool.Errorf(fmt.Sprintf("Error: sandbox WebFetch blocked: %v", err)), nil
 		}
 	}

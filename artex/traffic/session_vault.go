@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -133,6 +134,17 @@ type SessionVault struct {
 	shortTokenSecrets    map[string]struct{}
 	replacerDirty        bool
 	clock                func() time.Time
+	gen                  atomic.Uint64
+}
+
+// Generation returns a monotonically increasing counter bumped whenever the
+// vault's live sessions or redaction set change (Upsert, Delete, Clear, or
+// active/historical secret pin/release mutations).
+func (v *SessionVault) Generation() uint64 {
+	if v == nil {
+		return 0
+	}
+	return v.gen.Load()
 }
 
 type vaultRedactors struct {
@@ -552,6 +564,7 @@ func (v *SessionVault) Upsert(in SessionUpsert) (SessionSummary, error) {
 	if changed {
 		v.replacerDirty = true
 	}
+	v.gen.Add(1)
 
 	return sess.summary(), nil
 }
@@ -601,6 +614,7 @@ func (v *SessionVault) Delete(label string) bool {
 	if changed {
 		v.replacerDirty = true
 	}
+	v.gen.Add(1)
 	return true
 }
 
@@ -635,6 +649,7 @@ func (v *SessionVault) Clear() int {
 	if changed {
 		v.replacerDirty = true
 	}
+	v.gen.Add(1)
 	return n
 }
 
@@ -660,6 +675,14 @@ func (v *SessionVault) CredentialsForURL(label, rawURL string) ([]HARHeader, err
 	v.mu.RUnlock()
 
 	return matchSessionCredentialsForURL(sites, cookies, tokens, now, rawURL)
+}
+
+// HasCredentialsForURL reports whether the live session identified by label has
+// at least one non-expired cookie (matching scheme, domain, and path) or
+// host-exact token header usable for rawURL. It never returns secret values.
+func (v *SessionVault) HasCredentialsForURL(label, rawURL string) bool {
+	creds, err := v.CredentialsForURL(label, rawURL)
+	return err == nil && len(creds) > 0
 }
 
 // ResolveSessionCredentials resolves RFC 6265 matching cookies and host-matched
@@ -692,6 +715,7 @@ func (v *SessionVault) ResolveSessionCredentials(label string, rawURLs []string)
 	}
 	if changed {
 		v.replacerDirty = true
+		v.gen.Add(1)
 	}
 	v.mu.Unlock()
 
@@ -755,6 +779,7 @@ func (v *SessionVault) PinSessionSecrets(labels ...string) func() {
 	}
 	if changed {
 		v.replacerDirty = true
+		v.gen.Add(1)
 	}
 	v.mu.Unlock()
 	return v.releasePinnedFunc(pinned)
@@ -798,6 +823,7 @@ func (v *SessionVault) pinVariants(variants []string) func() {
 	}
 	if changed {
 		v.replacerDirty = true
+		v.gen.Add(1)
 	}
 	v.mu.Unlock()
 	return v.releasePinnedFunc(pinned)
@@ -819,6 +845,7 @@ func (v *SessionVault) releasePinnedFunc(pinned []string) func() {
 			}
 			if changed {
 				v.replacerDirty = true
+				v.gen.Add(1)
 			}
 			v.mu.Unlock()
 		})

@@ -155,8 +155,10 @@ func TestFindingsZipVerifiesOffline(t *testing.T) {
 	digest := fileSHA256(t, path)
 
 	res := exportverify.VerifyFile(path, "", exportverify.DefaultLimits())
+	// 2 Markdown reports + 3 PoC bundle files (poc/7/{poc.json,repro.py,repro.sh})
+	// for the finding with bound traffic.
 	if res.Outcome != exportverify.OutcomePass || res.Pin != exportverify.PinAbsent || res.BindingsChecked != 2 ||
-		res.BindingsConsistent != 2 || res.IdentityNotRecomputed != 0 || res.OtherEntries != 2 || res.SHA256 != digest {
+		res.BindingsConsistent != 2 || res.IdentityNotRecomputed != 0 || res.OtherEntries != 5 || res.SHA256 != digest {
 		t.Fatalf("writer-generated export: %+v", res)
 	}
 	if res = exportverify.VerifyFile(path, digest, exportverify.DefaultLimits()); res.Outcome != exportverify.OutcomePass || res.Pin != exportverify.PinMatched {

@@ -3,7 +3,17 @@ package chatbridge
 import (
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
 )
+
+func passwords(values ...string) []db.TaskSecret {
+	var out []db.TaskSecret
+	for _, value := range values {
+		out = append(out, db.TaskSecret{Kind: db.SecretPassword, Value: value})
+	}
+	return out
+}
 
 func TestSafeTextDropsCodeAndMasksSecrets(t *testing.T) {
 	in := strings.Join([]string{
@@ -21,7 +31,7 @@ func TestSafeTextDropsCodeAndMasksSecrets(t *testing.T) {
 		"-----END RSA PRIVATE KEY-----",
 		"Next: try the admin panel.",
 	}, "\n")
-	out := SafeText(in, []string{"s3cr3t-Value", "pin"}, 0)
+	out := SafeText(in, passwords("s3cr3t-Value", "pin"), 0)
 	for _, leak := range []string{"abc123def456", "POST /login", "Hunter2Hunter2", "s3cr3t-Value", "abcdefghijklmnop", "eyJhbGci", "AKIAABCDEFGHIJKLMNOP", "MIIEowIBAAKCAQEA"} {
 		if strings.Contains(out, leak) {
 			t.Errorf("leaked %q in:\n%s", leak, out)
@@ -33,7 +43,7 @@ func TestSafeTextDropsCodeAndMasksSecrets(t *testing.T) {
 		}
 	}
 	// A short known secret does not mask ordinary words.
-	if !strings.Contains(SafeText("ping the host", []string{"pin"}, 0), "ping") {
+	if !strings.Contains(SafeText("ping the host", passwords("pin"), 0), "ping") {
 		t.Error("a 3-letter secret masked an ordinary word")
 	}
 }
@@ -85,7 +95,7 @@ func TestSafeTextMasksOverlappingSecretsWhole(t *testing.T) {
 		{"hunter2-Prod!", "hunter2"},
 		{"  hunter2        ", "hunter2-Prod!"},
 	} {
-		if got, want := SafeText("login with hunter2-Prod! or hunter2", secrets, 0), "login with [redacted] or [redacted]"; got != want {
+		if got, want := SafeText("login with hunter2-Prod! or hunter2", passwords(secrets...), 0), "login with [redacted] or [redacted]"; got != want {
 			t.Errorf("SafeText with %q = %q, want %q", secrets, got, want)
 		}
 	}
@@ -103,9 +113,49 @@ func TestMaskSecretsOverlaps(t *testing.T) {
 		{"abcdabcd", []string{"abcd"}, "[redacted][redacted]"},
 		{"nothing", []string{"", "abcd"}, "nothing"},
 	} {
-		if got := MaskSecrets(tt.text, tt.secrets); got != tt.want {
+		if got := MaskSecrets(tt.text, passwords(tt.secrets...)); got != tt.want {
 			t.Errorf("MaskSecrets(%q, %q) = %q, want %q", tt.text, tt.secrets, got, tt.want)
 		}
+	}
+}
+
+// A key in hexadecimal is the same in any mix of upper and lower case, any other secret
+// only as it was saved, even with the digits of a key or with what a pattern would read.
+func TestMaskSecretsKnowsTheKind(t *testing.T) {
+	const key, mixed = "0123456789abcdef0123456789abcdef", "0123456789aBCdEf0123456789ABcDeF"
+	for _, tt := range []struct{ kind, value, text, want string }{
+		{db.SecretNTHash, key, "\u0130\u212a " + mixed + "/" + mixed + " x", "\u0130\u212a [redacted]/[redacted] x"},
+		{db.SecretAES256Key, key + key, "(" + mixed + mixed + ")", "([redacted])"},
+		{db.SecretNTHash, key, "\xffAB " + mixed[1:], "\xffAB " + mixed[1:]},
+		{db.SecretNTHash, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "x" + strings.Repeat("aA", 20) + "x", "x[redacted]x"},
+		// The first half of the pair LM:NT is of the same password.
+		{db.SecretNTHash, key, "svc:1103:" + strings.Repeat("9aB0", 8) + ":" + mixed + ":::", "svc:1103:[redacted]:::"},
+		{db.SecretNTHash, key, strings.Repeat("9a", 16) + ":" + key, "[redacted]"},
+		{db.SecretNTHash, key, "svc:" + strings.Repeat("9a", 15) + ":" + key + " :" + key, "svc:" + strings.Repeat("9a", 15) + ":[redacted] :[redacted]"},
+		{db.SecretNTHash, key, strings.Repeat("9a", 16) + "/" + key, strings.Repeat("9a", 16) + "/[redacted]"},
+		{db.SecretNTHash, key, strings.Repeat("9", 31) + ":" + key, strings.Repeat("9", 31) + ":[redacted]"},
+		{db.SecretPassword, key, strings.Repeat("9a", 16) + ":" + key, strings.Repeat("9a", 16) + ":[redacted]"},
+		{db.SecretPassword, key, key + " " + mixed, "[redacted] " + mixed},
+		{db.SecretPFXPath, "shared/abcd.pfx", "shared/ABCD.pfx shared/abcd.pfx", "shared/ABCD.pfx [redacted]"},
+		{db.SecretPassword, "(?i)a.c$[", "(?i)a.c$[ (?i)abc$[ A.C$[", "[redacted] (?i)abc$[ A.C$["},
+	} {
+		secrets := []db.TaskSecret{{Kind: tt.kind, Value: tt.value}}
+		if got := MaskSecrets(tt.text, secrets); got != tt.want {
+			t.Errorf("MaskSecrets(%q) with the %s %q = %q, want %q", tt.text, tt.kind, tt.value, got, tt.want)
+		}
+	}
+	// The same digits as a password of one account and as a key of another.
+	for _, secrets := range [][]db.TaskSecret{
+		{{Kind: db.SecretPassword, Value: key}, {Kind: db.SecretNTHash, Value: key}},
+		{{Kind: db.SecretNTHash, Value: key}, {Kind: db.SecretPassword, Value: key}},
+	} {
+		if got := SafeText("seen "+mixed+" there", secrets, 0); got != "seen [redacted] there" {
+			t.Errorf("SafeText with %+v = %q", secrets, got)
+		}
+	}
+	// A password that runs into a key leaves no part readable.
+	if got := MaskSecrets("Not-A-Real-"+mixed, []db.TaskSecret{{Kind: db.SecretNTHash, Value: key}, {Kind: db.SecretPassword, Value: "Not-A-Real-" + mixed[:12]}}); got != Redacted {
+		t.Errorf("a password in front of a key: %q", got)
 	}
 }
 
@@ -146,7 +196,7 @@ func TestSafeTextMasksJSONEscapedSecrets(t *testing.T) {
 		{"backslash 2-level", `pa\ss-word1`, `{"command":"curl -d '{\"p\":\"pa\\\\ss-word1\"}'"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ch := SafeTextCheck(tc.input, []string{tc.secret}, 0)
+			got, ch := SafeTextCheck(tc.input, passwords(tc.secret), 0)
 			if !ch {
 				t.Fatalf("SafeTextCheck reported unchanged for %s: %q", tc.name, got)
 			}
@@ -182,7 +232,7 @@ func TestSafeTextCheckDetectsAllTransformations(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out, changed := SafeTextCheck(tc.in, tc.secrets, tc.maxRunes)
+			out, changed := SafeTextCheck(tc.in, passwords(tc.secrets...), tc.maxRunes)
 			if !changed {
 				t.Fatalf("SafeTextCheck(%q) reported changed=false, out=%q", tc.in, out)
 			}

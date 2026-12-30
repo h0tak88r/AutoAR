@@ -115,3 +115,52 @@ func TestSandboxDNSNoteInChatPrompt(t *testing.T) {
 		})
 	}
 }
+
+// TestSandboxDNSDiagnosticGuidance guards #2644: a connectivity diagnostic must
+// keep local DNS, proxied HTTPS, and direct-origin certificate validation
+// separate; mandatory proxy routing leaves direct-origin TLS NOT TESTED; and the
+// agents must not cycle through external DNS resolvers or disable the proxy.
+func TestSandboxDNSDiagnosticGuidance(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	workerStatic, _ := workerSystemParts("", "", "/data", "/data/tasks/1/i1")
+	surfaces := map[string]string{
+		"worker":  workerStatic,
+		"planner": plannerSystem("goal", "/data", "/work"),
+	}
+	for name, body := range surfaces {
+		for _, want := range []string{
+			"Local DNS availability, proxied HTTP(S) reachability, and direct-origin certificate validation are separate results",
+			"when traffic capture is on, the proxy terminates TLS and presents its own certificate",
+			"validates only the proxy-presented certificate, not the origin's",
+			"direct-origin TLS is NOT TESTED",
+			"With traffic capture off, the egress proxy is a plain CONNECT tunnel that preserves the origin certificate",
+			"the client validates that origin certificate itself",
+			"close an accepted diagnostic with that limitation documented",
+			"Unless the operator explicitly requests external resolver testing, do not request external or alternate DNS resolver endpoints",
+			"dns.google or 8.8.8.8",
+			"pending, denied, or removed from scope, do not retry it or cycle through equivalent hosts or IPs",
+			"Never disable or bypass the configured proxy",
+			"--noproxy",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s prompt in sandbox mode missing diagnostic guidance %q", name, want)
+			}
+		}
+		if n := strings.Count(body, "for example dns.google or 8.8.8.8"); n != 1 {
+			t.Errorf("%s prompt carries resolver-cycle guidance %d times, want exactly 1", name, n)
+		}
+	}
+
+	SetSandboxExecutor(nil)
+	for name, body := range map[string]string{
+		"worker":  func() string { w, _ := workerSystemParts("", "", "/data", "/data/tasks/1/i1"); return w }(),
+		"planner": plannerSystem("goal", "/data", "/work"),
+	} {
+		if strings.Contains(body, "--noproxy") || strings.Contains(body, "external resolver testing") {
+			t.Errorf("%s prompt outside sandbox mode carries sandbox diagnostic guidance", name)
+		}
+	}
+}

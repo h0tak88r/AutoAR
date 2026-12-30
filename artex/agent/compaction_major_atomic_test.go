@@ -74,7 +74,21 @@ func (c *majorFakeConn) Prepare(string) (driver.Stmt, error) {
 }
 func (c *majorFakeConn) Close() error              { return nil }
 func (c *majorFakeConn) Begin() (driver.Tx, error) { return c.begin() }
-func (c *majorFakeConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+
+// Graph reads use a separate snapshot. Only the replacement transaction
+// should trigger the write cancellation hook and mutation assertions.
+type majorReadTx struct{}
+
+func (majorReadTx) Commit() error   { return nil }
+func (majorReadTx) Rollback() error { return nil }
+
+func (c *majorFakeConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if opts.ReadOnly {
+		if opts.Isolation != driver.IsolationLevel(sql.LevelRepeatableRead) {
+			return nil, errors.New("graph snapshot requires repeatable read")
+		}
+		return majorReadTx{}, nil
+	}
 	return c.begin()
 }
 func (c *majorFakeConn) begin() (driver.Tx, error) {

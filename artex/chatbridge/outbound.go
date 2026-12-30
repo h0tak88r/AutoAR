@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // A chat app is an external data surface: messages leave the deployment,
@@ -20,7 +22,8 @@ import (
 //     and indented blocks. Agents put requests, responses, tool output and
 //     payloads there, which is exactly the evidence that stays in ARTEX.
 //   - Known secrets passed by the caller (the task's stored credentials) are
-//     replaced wherever they appear.
+//     replaced wherever they appear, a key in hexadecimal in any mix of upper
+//     and lower case.
 //   - Common credential shapes are masked: private key blocks, credentials in
 //     URLs, Authorization and Cookie headers, bearer tokens, JWTs, well-known
 //     API key formats, curl -u, session cookies and key=value pairs whose key
@@ -216,23 +219,31 @@ func lineEnd(s string, p int) int {
 // MaskSecrets replaces every occurrence of the secrets in text. Occurrences are
 // found in the original text and those that overlap are masked as one, so a
 // secret that contains or runs into another one leaves no part readable.
-func MaskSecrets(text string, secrets []string) string {
+func MaskSecrets(text string, secrets []db.TaskSecret) string {
 	out, _ := maskSecretsCheck(text, secrets)
 	return out
 }
 
-func maskSecretsCheck(text string, secrets []string) (string, bool) {
+func maskSecretsCheck(text string, secrets []db.TaskSecret) (string, bool) {
+	if len(secrets) == 0 {
+		return text, false
+	}
 	var spans [][2]int
-	for _, s := range secrets {
+	lower := db.LowerHex(text)
+	for _, secret := range secrets {
+		s, in := secret.Value, text
 		if s == "" {
 			continue
 		}
+		if secret.AnyCase() {
+			in = lower
+		}
 		for from := 0; ; {
-			i := strings.Index(text[from:], s)
+			i := strings.Index(in[from:], s)
 			if i < 0 {
 				break
 			}
-			spans = append(spans, [2]int{from + i, from + i + len(s)})
+			spans = append(spans, [2]int{secret.MaskFrom(in, from+i), from + i + len(s)})
 			from += i + 1
 		}
 	}
@@ -267,22 +278,24 @@ func jsonEscapeString(s string, escapeHTML bool) string {
 	return s
 }
 
-func expandSecretVariants(secrets []string) []string {
-	out := make([]string, 0, len(secrets))
-	seen := make(map[string]struct{}, len(secrets)*2)
-	add := func(v string) {
-		if v == "" {
-			return
+func expandSecretVariants(secrets []db.TaskSecret) []db.TaskSecret {
+	out := make([]db.TaskSecret, 0, len(secrets))
+	seen := make(map[db.TaskSecret]struct{}, len(secrets)*2)
+	for _, secret := range secrets {
+		add := func(v string) {
+			if v == "" {
+				return
+			}
+			variant := db.TaskSecret{Kind: secret.Kind, Value: v}
+			if _, ok := seen[variant]; ok {
+				return
+			}
+			seen[variant] = struct{}{}
+			out = append(out, variant)
 		}
-		if _, ok := seen[v]; ok {
-			return
-		}
-		seen[v] = struct{}{}
-		out = append(out, v)
-	}
-	for _, s := range secrets {
 		// Very short values (a PIN, "admin") would mask ordinary words.
-		if s = strings.TrimSpace(s); utf8.RuneCountInString(s) < 4 {
+		s := strings.TrimSpace(secret.Value)
+		if utf8.RuneCountInString(s) < 4 {
 			continue
 		}
 		add(s)
@@ -303,7 +316,7 @@ func expandSecretVariants(secrets []string) []string {
 // SafeText prepares untrusted text for a chat message: it drops code, masks
 // secrets and cuts the result to maxRunes runes (0 = no cut), marking a cut
 // with an ellipsis.
-func SafeText(text string, secrets []string, maxRunes int) string {
+func SafeText(text string, secrets []db.TaskSecret, maxRunes int) string {
 	out, _ := SafeTextCheck(text, secrets, maxRunes)
 	return out
 }
@@ -311,7 +324,7 @@ func SafeText(text string, secrets []string, maxRunes int) string {
 // SafeTextCheck runs SafeText and also reports whether any filtering step
 // redacted a value, omitted a code block, normalized line endings, trimmed
 // boundary whitespace, or truncated the output.
-func SafeTextCheck(text string, secrets []string, maxRunes int) (out string, changed bool) {
+func SafeTextCheck(text string, secrets []db.TaskSecret, maxRunes int) (out string, changed bool) {
 	out = text
 	apply := func(next string) {
 		if next != out {

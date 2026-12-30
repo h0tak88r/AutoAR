@@ -235,7 +235,11 @@ export function findingsPageReducer(state: FindingsPageState, action: FindingsPa
       return withFilters(state, { query: state.filters.search.trim() });
     case "companyChanged":
       if (action.company === state.company) return state;
-      return resetViews({ ...state, company: action.company });
+      return resetViews({
+        ...state,
+        company: action.company,
+        selection: selectionReducer(state.selection, { type: "selection/cleared" }),
+      });
     case "assetScopeSelected":
       // A different asset node is a different result set: back to page one in the same update.
       if (action.scope === state.asset.scope) return state;

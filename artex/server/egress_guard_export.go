@@ -91,8 +91,23 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 			return EgressGuardScope{}, fmt.Errorf("task %d: %w", id, err)
 		}
 		for _, d := range info.ScopeDomains {
-			if host, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(d)), "="); ok && host != "" {
-				skip(host, "exact host; the overlay only matches suffixes")
+			trimmed := strings.ToLower(strings.TrimSpace(d))
+			if host, ok := strings.CutPrefix(trimmed, "="); ok && host != "" {
+				if _, port := splitWireDomainPort(host); port > 0 {
+					skip(host, "port-scoped; the overlay only matches host/CIDR without port restrictions")
+				} else {
+					skip(host, "exact host; the overlay only matches suffixes")
+				}
+				continue
+			}
+			if _, port := splitWireDomainPort(trimmed); port > 0 {
+				skip(trimmed, "port-scoped; the overlay only matches host/CIDR without port restrictions")
+			}
+		}
+		for _, c := range info.ScopeCIDRs {
+			trimmed := strings.TrimSpace(c)
+			if _, port := splitWireCIDRPort(trimmed); port > 0 {
+				skip(trimmed, "port-scoped; the overlay only matches host/CIDR without port restrictions")
 			}
 		}
 		for _, d := range pol.Domains {

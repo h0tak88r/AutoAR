@@ -760,7 +760,11 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	if err != nil {
 		return refuseOutsidePath(), nil
 	}
+	if _, err := w.Lstat(rel); err != nil {
+		return actool.Errorf("Error: " + err.Error()), nil
+	}
 	base := filepath.ToSlash(rel)
+	skipped := 0
 	type match struct {
 		path string
 		mod  int64
@@ -771,7 +775,9 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 			return nil
 		}
 		if d.IsDir() {
-			if confinedSkipDirs[d.Name()] {
+			// A directory that the call names is searched, as in Grep.
+			if p != base && confinedSkipDirs[d.Name()] {
+				skipped++
 				return fs.SkipDir
 			}
 			return nil
@@ -787,6 +793,9 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	})
 	sort.Slice(matches, func(i, j int) bool { return matches[i].mod > matches[j].mod })
 	if len(matches) == 0 {
+		if skipped > 0 {
+			return actool.Text(fmt.Sprintf("No files found (skipped %d dir(s) by default: .git, node_modules, vendor. Specify a directory path to search it)", skipped)), nil
+		}
 		return actool.Text("No files found"), nil
 	}
 	var b strings.Builder

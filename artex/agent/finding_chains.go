@@ -340,9 +340,9 @@ func chainIDsIn(message string) []string {
 	var ids []string
 	for _, m := range bracketedChainRe.FindAllStringSubmatch(strings.ToLower(message), -1) {
 		id := cmp.Or(m[1], m[2])
-		known := m[1] != "" || slices.Contains(fixedChainRules, m[3]) || isVariantSweepRule(m[3]) || isSourceLeadRule(m[3]) ||
+		known := m[1] != "" || slices.Contains(fixedChainRules, m[3]) || isVariantSweepRule(m[3]) || isSourceLeadRule(m[3]) || isGapChainRule(m[3]) || m[3] == adLeadRuleID ||
 			slices.ContainsFunc(findingPowers, func(p findingPower) bool { return p.action != "" && p.rule() == m[3] }) ||
-			slices.ContainsFunc(findingPairs, func(p findingPair) bool { return p.rule == m[3] })
+			slices.ContainsFunc(findingPairs, func(p findingPair) bool { return p.rule == m[3] }) || m[3] == cloudLeadRuleID
 		if known && !slices.Contains(ids, id) && len(ids) < maxChainsPerSteer {
 			ids = append(ids, id)
 		}

@@ -1224,8 +1224,8 @@ func TestBrowserPolicyDBReadsHonorCancellationAndUnblockProxyClose(t *testing.T)
 					}, nil
 				case strings.Contains(query, "FROM task_scope "):
 					return &fakePolicySQLRows{
-						cols: []string{"kind", "domain", "net", "value", "company_id"},
-						rows: [][]driver.Value{{"company", "", "", "", int64(5)}},
+						cols: []string{"kind", "domain", "net", "value", "company_id", "port"},
+						rows: [][]driver.Value{{"company", "", "", "", int64(5), int64(0)}},
 					}, nil
 				default:
 					return &fakePolicySQLRows{}, nil
@@ -1514,13 +1514,13 @@ func TestBrowserProxyTargetGateDBOpsHonorCancellationAndUnblockClose(t *testing.
 						}, nil
 					case strings.Contains(query, "FROM task_scope ") && tc.grantDomain:
 						return &fakePolicySQLRows{
-							cols: []string{"kind", "domain", "net", "value", "company_id"},
-							rows: [][]driver.Value{{"domain", "allowed.example", "", "", int64(0)}},
+							cols: []string{"kind", "domain", "net", "value", "company_id", "port"},
+							rows: [][]driver.Value{{"domain", "allowed.example", "", "", int64(0), int64(0)}},
 						}, nil
 					case strings.Contains(query, "FROM task_scope ") && tc.grantCompany:
 						return &fakePolicySQLRows{
-							cols: []string{"kind", "domain", "net", "value", "company_id"},
-							rows: [][]driver.Value{{"company", "", "", "", int64(5)}},
+							cols: []string{"kind", "domain", "net", "value", "company_id", "port"},
+							rows: [][]driver.Value{{"company", "", "", "", int64(5), int64(0)}},
 						}, nil
 					case strings.Contains(query, "ON CONFLICT (COALESCE(task_id"):
 						return &fakePolicySQLRows{

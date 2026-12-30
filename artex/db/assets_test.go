@@ -119,6 +119,44 @@ func TestUpsertIP(t *testing.T) {
 	}
 }
 
+// A later scan that identifies the service of a known port replaces the earlier
+// name; one that could not identify it does not.
+func TestUpsertIPPortServiceUpdate(t *testing.T) {
+	d, as, _ := testSetup(t)
+	defer d.Close()
+	const ip = "192.168.10.77"
+	defer d.Exec(`DELETE FROM assets WHERE type = 'ip' AND ip = $1`, ip)
+
+	for _, step := range []struct{ service, want string }{
+		{"", ""},
+		{"unknown", "unknown"},
+		{"http-proxy", "http-proxy"}, // port table guess of a plain scan
+		{"ssh", "ssh"},               // version scan
+		{"unknown", "ssh"},
+		{"tcpwrapped", "ssh"},
+		{"UNKNOWN", "ssh"},
+		{" TcpWrapped ", "ssh"},
+		{"\tunknown\r\n", "ssh"},
+		{" ", "ssh"},
+		{" \t\n", "ssh"},
+		{"", "ssh"},
+		{"X11", "X11"}, // a real name keeps its case
+	} {
+		id, err := as.UpsertIP(UpsertIPReq{IP: ip, OpenPorts: []PortService{{Port: 8080, Service: step.service}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		var got string
+		if err := d.QueryRow(`SELECT cardinality(open_ports), COALESCE(open_ports[1]->>'service', '') FROM assets WHERE id = $1`, id).Scan(&n, &got); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 || got != step.want {
+			t.Errorf("after a scan that says %q: %d ports, service %q; want 1 port, %q", step.service, n, got, step.want)
+		}
+	}
+}
+
 func TestUpsertIPBoundDomains(t *testing.T) {
 	d, av2, _ := testSetup(t)
 	defer d.Close()

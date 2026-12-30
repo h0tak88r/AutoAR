@@ -78,7 +78,7 @@ func TestScanIngestNmap(t *testing.T) {
 	for _, a := range s.Assets {
 		switch {
 		case a.Type == "ip" && a.IP == "198.51.100.77":
-			if fmt.Sprint(a.BoundDomains) != "[scan-ingest.example.com]" || len(a.OpenPorts) != 3 {
+			if fmt.Sprint(a.BoundDomains) != "[scan-ingest.example.com]" || fmt.Sprint(a.OpenPorts) != "[{22 ssh} {80 http} {443 https}]" {
 				t.Fatalf("ip asset %+v", a)
 			}
 		case a.Type == "service" && a.URL != "":

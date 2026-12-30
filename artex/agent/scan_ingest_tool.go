@@ -69,7 +69,7 @@ func openScanOutputFromWorkRoot(w *workRoot, path string) (*os.File, error) {
 			return nil, errNotRegular
 		}
 	}
-	f, err := w.Open(rel)
+	f, err := w.OpenFile(rel, os.O_RDONLY|grepOpenFlags, 0) // no waiting for the writer of a pipe that was put there
 	if err != nil {
 		return nil, err
 	}

@@ -1347,3 +1347,49 @@ func TestKubePolicyRefusalWithCleanupFailureIsAnOutage(t *testing.T) {
 		t.Fatalf("cleanup did not recover after the API returned: %v", err)
 	}
 }
+
+func TestKubeEmptyTokenAfterPodListDoesNotRecordPendingCreate(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	tokenPath := b.cfg.TokenPath
+
+	// The pod inventory succeeds, then the token disappears before the pod POST.
+	f.afterPodList = func() {
+		if err := os.WriteFile(tokenPath, nil, 0o600); err != nil {
+			t.Errorf("empty service-account token: %v", err)
+		}
+	}
+
+	_, err := b.Exec(context.Background(), "t1", execReq("true"))
+	if !errors.Is(err, errKubeTokenEmpty) || !errors.Is(err, ErrDockerUnavailable) {
+		t.Fatalf("Exec with empty token = %v", err)
+	}
+	kt := b.getTask("t1")
+	if kt == nil || !kt.cleanupPending {
+		t.Fatalf("task after failed setup = %+v, want cleanup pending", kt)
+	}
+	if kt.pendingPod != nil {
+		t.Fatalf("pre-send token failure recorded pending pod: %+v", kt.pendingPod)
+	}
+	if f.count("pods") != 0 {
+		t.Fatalf("pod POST was sent despite empty token: %d pods", f.count("pods"))
+	}
+
+	// Restore credentials, clean up the policies/service created before the
+	// pod-list check, and verify a fresh attempt can create and use the task.
+	if err := os.WriteFile(tokenPath, []byte(f.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Delete(context.Background(), "t1"); err != nil {
+		t.Fatalf("cleanup after restoring token: %v", err)
+	}
+	if f.count("services")+f.count("networkpolicies")+f.count("pods") != 0 {
+		t.Fatalf("objects remain after cleanup: %v", f.opsSnapshot())
+	}
+	if _, err := b.Exec(context.Background(), "t1", execReq("true")); err != nil {
+		t.Fatalf("retry after cleanup: %v", err)
+	}
+	if b.WorkerCount() != 1 || f.count("pods") != 2 {
+		t.Fatalf("retry did not create task: workers=%d pods=%d", b.WorkerCount(), f.count("pods"))
+	}
+}

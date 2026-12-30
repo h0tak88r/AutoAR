@@ -145,7 +145,7 @@ func dreamerCanonEOL(s string) string {
 // any trailing prefix of a stored credential split by the SQL read boundary is
 // also masked in the same span-merging pass so no lines or fragments survive
 // code omission or line trimming.
-func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
+func dreamerMaskSecrets(text string, secrets []db.TaskSecret, truncated bool) string {
 	norm := dreamerCanonEOL(text)
 	if len(secrets) == 0 || norm == "" {
 		return norm
@@ -155,22 +155,26 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 	if truncated && strings.HasSuffix(norm, "\r") {
 		trailingCRNorm = strings.TrimRight(norm, "\r") + "\n"
 	}
-	for _, raw := range secrets {
-		s := dreamerCanonEOL(raw)
+	lower := db.LowerHex(norm)
+	for _, secret := range secrets {
+		s, in := dreamerCanonEOL(secret.Value), norm
 		if s == "" {
 			continue
 		}
+		if secret.AnyCase() {
+			in = lower
+		}
 		for from := 0; ; {
-			i := strings.Index(norm[from:], s)
+			i := strings.Index(in[from:], s)
 			if i < 0 {
 				break
 			}
-			spans = append(spans, [2]int{from + i, from + i + len(s)})
+			spans = append(spans, [2]int{secret.MaskFrom(in, from+i), from + i + len(s)})
 			from += i + 1
 		}
 		if truncated {
-			if k := dreamerSecretPrefixSuffixLen(s, norm); k > 0 {
-				spans = append(spans, [2]int{len(norm) - k, len(norm)})
+			if k := dreamerSecretPrefixSuffixLen(s, in); k > 0 {
+				spans = append(spans, [2]int{secret.MaskFrom(in, len(norm)-k), len(norm)})
 			}
 			if trailingCRNorm != "" {
 				if strings.HasSuffix(trailingCRNorm, s) {
@@ -202,7 +206,7 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 // left(..., dreamerReadRunes+1), masking complete stored secrets and any partial
 // secret prefix split at the read boundary before code omission, marker
 // neutralisation, and trailing-line/tail trimming.
-func dreamerProjectActivityText(detail string, secrets []string) string {
+func dreamerProjectActivityText(detail string, secrets []db.TaskSecret) string {
 	truncated := utf8.RuneCountInString(detail) > dreamerReadRunes
 	text := dreamerMaskSecrets(detail, secrets, truncated)
 	text = agent.NeutraliseDataMarker(chatbridge.SafeText(text, secrets, 0))
@@ -409,6 +413,11 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	code := "canceled"
+	noSources := false
+	diag := dreamerPassDiagnostic{started: time.Now()}
+	defer func() {
+		diag.logSummary(code, noSources)
+	}()
 	defer func() {
 		if code == "" {
 			return // Successful commits include usage.
@@ -416,7 +425,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		cleanup, done := context.WithTimeout(context.Background(), 3*time.Second)
 		defer done()
 		if err := s.m.pg.FinishDreamerAttempt(cleanup, claim, code); err != nil {
-			log.Printf("[dreamer] could not confirm usage for task %d (%s)", claim.TaskID, code)
+			log.Printf("[dreamer] could not confirm usage")
 		}
 	}()
 	profile, revision, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
@@ -485,11 +494,23 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	for _, id := range processed {
 		next = max(next, id)
 	}
+	snapshotJSON, marshalErr := json.Marshal(snapshot.Sources)
+	if marshalErr == nil {
+		diag.snapshotBytes = len(snapshotJSON)
+	}
+	for _, source := range snapshot.Sources {
+		if source.Kind == "activity" {
+			diag.activitySources++
+		} else if source.Kind == "fact" {
+			diag.factSources++
+		}
+	}
 	if err != nil {
 		code = "source_error"
 		return
 	}
 	if len(snapshot.Sources) == 0 {
+		noSources = true
 		if ctx.Err() == nil && valid() {
 			code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, "", nil, nil))
 		}
@@ -502,6 +523,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			code = "model_unavailable"
 			return
 		}
+		provider = s.llmLimits.Wrap(profile.ID, provider)
 	}
 	if ctx.Err() != nil || !valid() {
 		return
@@ -509,7 +531,8 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	// Lists the pass among the agents at work and counts it with the calls of the task.
 	provider = llmrec.Wrap(provider, s.m.pg, cfg.Model, profile.Name, "", "", func() bool { return false })
 	call := llmrec.WithWorker(llmrec.WithTaskID(s.taskModelCaller(ctx, t.ID, "dreamer"), t.ID), "dreamer")
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).Reflect(call, snapshot)
+	result, used, reflectDiag, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).ReflectWithDiagnostics(call, snapshot)
+	diag.addAgentDiagnostics(reflectDiag)
 	setDreamerClaimUsage(&claim, used)
 	var completionErr *agent.DreamerCompletionError
 	if err != nil && override == nil && thinkingAdded && ctx.Err() == nil && valid() &&
@@ -523,13 +546,17 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		fallbackCfg.MaxTokens = cfg.MaxTokens
 		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
 		if buildErr == nil {
+			fallbackProvider = s.llmLimits.Wrap(profile.ID, fallbackProvider)
 			fallbackProvider = llmrec.Wrap(fallbackProvider, s.m.pg, fallbackCfg.Model, profile.Name, "", "", func() bool { return false })
+			diag.fallbackUsed = true
 			var retryUsed llm.Usage
 			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
-			result, retryUsed, err = (agent.Dreamer{
+			var fallbackDiag agent.DreamerDiagnostics
+			result, retryUsed, fallbackDiag, err = (agent.Dreamer{
 				Enabled: true, Provider: fallbackProvider, MaxTokens: fallbackCfg.MaxTokens,
 				MaxAttempts: fallbackAttempts,
-			}).Reflect(call, snapshot)
+			}).ReflectWithDiagnostics(call, snapshot)
+			diag.addAgentDiagnostics(fallbackDiag)
 			setDreamerClaimUsage(&claim, used, retryUsed)
 		}
 	}
@@ -540,15 +567,22 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 		code = "reflection_failed"
 		return
 	}
+	diag.proposals = len(result.Proposals)
 	payload, err := json.Marshal(result)
 	if err != nil {
+		diag.failure = "internal_error"
 		code = "reflection_failed"
 		return
 	}
-	input, _ := json.Marshal(snapshot.Sources)
+	input := snapshotJSON
+	if input == nil {
+		input, _ = json.Marshal(snapshot.Sources)
+	}
 	hash := sha256.Sum256(input)
 	writebacks := dreamerWritebacks(result)
-	code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, hex.EncodeToString(hash[:]), payload, writebacks))
+	published, pubErr := s.m.pg.PublishDreamerPassResult(ctx, claim, next, hex.EncodeToString(hash[:]), payload, writebacks)
+	diag.batchInserted = published.Inserted
+	code = dreamerCommitStatus(published.Committed, pubErr)
 	if code == "" && slices.ContainsFunc(writebacks, func(wb db.DreamerWriteback) bool { return wb.Kind == db.KindIntent && wb.NodeID > 0 }) {
 		t.Notify()
 	}
@@ -619,7 +653,7 @@ AND (
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
         WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
       END OFFSET 0) pa
-    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivitySQL("pa") + `)
+    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivityByIDSQL("pa") + `)
 )
 ORDER BY newest.id DESC LIMIT 20`
 
@@ -639,11 +673,9 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 	if err != nil {
 		return out, nil, err
 	}
-	secrets := []string{}
+	secrets := []db.TaskSecret{}
 	for _, c := range creds {
-		if c.Password != "" {
-			secrets = append(secrets, c.Password)
-		}
+		secrets = append(secrets, c.SecretValues()...)
 	}
 	// Cut only the result of clean: a cut before the masking could leave a part of
 	// a secret, and one before the neutralising could grow beyond the limits.

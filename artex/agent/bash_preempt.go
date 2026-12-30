@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -52,6 +53,7 @@ func bashLoopHooksFrom(ctx context.Context) (BashLoopHooks, bool) {
 type bashSandboxExecMeta struct {
 	callToken string
 	execID    string
+	tunnels   *[]sandbox.Tunnel // the tunnels of the task from now on (routePivots)
 }
 
 type bashSandboxExecMetaKey struct{}

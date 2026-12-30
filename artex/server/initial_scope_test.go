@@ -292,6 +292,37 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 	if got := listManual(spawnedID); len(got) != 0 {
 		t.Fatalf("LLM spawn_task must never seed manual operator scope, got %+v", got)
 	}
+
+	// 8. A public suffix host in Goal is never seeded and does not fall through to
+	//    a later URL; an unlisted single-label lab host still is.
+	for _, tc := range []struct {
+		target string
+		want   string
+	}{
+		{"https://co.uk/", ""},
+		{"https://com/", ""},
+		{"http://app:8080/", ""},
+		{"https://com/ then https://example.com/", ""},
+		{"https://dvwa/", "dvwa"},
+	} {
+		goal := "Audit " + tc.target + " for access control flaws and record verified reproduction evidence for each finding."
+		code, body := g.do(t, "POST", "/api/tasks", `{"description":"public suffix goal","goal":`+jsonQuote(goal)+`,"target_gate":true,"turbo":true}`)
+		sufID, _ := body["id"].(string)
+		if code != 201 || sufID == "" {
+			t.Fatalf("create task for %s: %d %v", tc.target, code, body)
+		}
+		g.cleanupTask(t, sufID)
+		got := listManual(sufID)
+		if tc.want == "" {
+			if len(got) != 0 {
+				t.Fatalf("goal target %s must not seed manual scope, got %+v", tc.target, got)
+			}
+			continue
+		}
+		if len(got) != 1 || got[0].Kind != "subdomain" || got[0].Domain != tc.want {
+			t.Fatalf("goal target %s: expected only manual subdomain %s, got %+v", tc.target, tc.want, got)
+		}
+	}
 }
 
 func jsonQuote(s string) string {

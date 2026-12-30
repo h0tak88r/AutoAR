@@ -177,6 +177,12 @@ func DecorateTool(t actool.CoreTool, desc string, schema map[string]any) actool.
 		}
 		schema = repairCoverageSchema(schema)
 	}
+	if t.Name() == "save_task_credential" {
+		schema = withMissingProperties(schema, t.InputSchema())
+	}
+	if t.Name() == "list_task_credentials" && desc == legacyListTaskCredentialsDescription {
+		desc = t.Description()
+	}
 	if t.Name() == "node_detail" {
 		if desc == legacyNodeDetailDescription || desc == legacyNodeDetailDescriptionAssets {
 			desc = t.Description()

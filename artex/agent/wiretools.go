@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/wire"
 	"github.com/Autumn-27/norma/permission"
@@ -77,6 +78,16 @@ func notifyWireTransportError(ctx context.Context, req wire.RawHTTPRequest) {
 const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a balance checked and then changed): use RaceHTTP, never parallel curl, xargs -P or threads, which miss the window." +
 	"\n- Request smuggling and framing differences (Transfer-Encoding against Content-Length, a proxy in front of the server): use RawHTTP desync_probe, or raw_wire for exact bytes, never nc, a socket or curl. An [ARTEX tool hint] in a Bash result names the tool that fits what you just did; it blocks nothing."
 
+// WorkerWireTools returns the per-run wire, access-control, and protocol-verifier
+// built-in tools attached to a worker when traffic capture is enabled.
+func (t *ToolSet) WorkerWireTools() []actool.CoreTool {
+	return []actool.CoreTool{
+		t.rawHTTPTool(), t.raceHTTPTool(), t.authMatrixTool(),
+		t.verifySQLiTool(), t.verifyTimingTool(), t.batchProbeTool(), t.probeBodyContractTool(),
+		t.verifyGraphQLTool(), t.verifyJWTTool(),
+	}
+}
+
 // withWireTools adds RawHTTP, RaceHTTP, AuthMatrix and the probe tools to an agent's tool list when a task
 // traffic recorder is attached to the run. Like WebFetch they are execution
 // tools, not domain tools, so they are assembled per run instead of living in
@@ -87,7 +98,7 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 		return tools
 	}
 	// AutoAR: without the tool browser_sessions. It lists what the original's extension sends, which AutoAR does not have.
-	// The five others send one request at a time through authMatrixSender.deliver, which asks the guard.
+	// The five others, and those of withProtocolVerifiers, send one request at a time through authMatrixSender.deliver, which asks the guard.
 	return append(tools, guardedWire{tsx.rawHTTPTool()}, guardedWire{tsx.raceHTTPTool()}, guardedProbe{tsx.authMatrixTool()},
 		guardedProbe{tsx.verifySQLiTool()}, guardedProbe{tsx.verifyTimingTool()}, guardedProbe{tsx.batchProbeTool()}, guardedProbe{tsx.probeBodyContractTool()})
 }
@@ -350,6 +361,10 @@ func wireTaskID(ctx context.Context) string {
 }
 
 func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawHTTPRequest) error {
+	return validateWireRequestsFor(ctx, toolName, toolName, reqs)
+}
+
+func validateWireRequestsFor(ctx context.Context, toolName, auditTool string, reqs []wire.RawHTTPRequest) error {
 	for i, req := range reqs {
 		if strings.TrimSpace(req.URL) == "" {
 			return fmt.Errorf("request %d: url is required", i)
@@ -365,7 +380,7 @@ func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawH
 		if pol == nil {
 			return fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName)
 		}
-		if err := pol.CheckURL(ctx, req.URL); err != nil {
+		if err := sandboxCheckURL(ctx, pol, req.URL, auditTool); err != nil {
 			return fmt.Errorf("sandbox %s blocked: %w", toolName, err)
 		}
 	}
@@ -414,8 +429,95 @@ func reserveWireLogins(ctx context.Context, toolName string, times int, reqs ...
 }
 
 func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
+	return wirePolicyDialFor(ctx, toolName, toolName)
+}
+
+func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.DialContext {
 	_, scoped := intercept.TargetScopeFromContext(ctx)
+	proto := panelDialProtocol(auditTool)
 	return func(dctx context.Context, network, addr string) (net.Conn, error) {
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, wire.WrapLocalError(fmt.Errorf("invalid target %q: %w", addr, err))
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, wire.WrapLocalError(fmt.Errorf("invalid port %q", portStr))
+		}
+		dctx = inheritSandboxRunInfo(dctx, ctx)
+		pol := SandboxEgressPolicy(dctx)
+		if pol == nil {
+			pol = SandboxEgressPolicy(ctx)
+		}
+		if pol == nil {
+			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName))
+		}
+		targetHostPort := net.JoinHostPort(host, strconv.Itoa(port))
+		useSandboxProxy := SandboxTaskDialEnabled()
+
+		pinned, err := pol.ResolveAndCheckPort(dctx, host, port)
+		if err != nil {
+			if useSandboxProxy && errors.Is(err, sandbox.ErrEgressDNS) {
+				if _, ctxScoped := intercept.TargetScopeFromContext(dctx); scoped && !ctxScoped {
+					_, gateErr := intercept.PinnedDialerVia(toolName, true, nil)(dctx, network, targetHostPort)
+					pol.LogDecision(host, port, "", proto, "deny", 0)
+					return nil, wire.WrapLocalError(gateErr)
+				}
+				if !intercept.GateOn(dctx) && pol.AllowsDomainPort(host, port) {
+					conn, derr := SandboxTaskDial(dctx, auditTool, network, targetHostPort)
+					if derr != nil {
+						if errors.Is(derr, sandbox.ErrEgressDenied) {
+							return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, derr))
+						}
+						if errors.Is(derr, sandbox.ErrEgressDNS) || errors.Is(derr, sandbox.ErrPanelDialAuth) ||
+							errors.Is(derr, sandbox.ErrPanelDialUnavailable) || errors.Is(derr, sandbox.ErrRunnerUnavailable) ||
+							errors.Is(derr, sandbox.ErrMissingSandboxContext) || sandbox.TunnelFailed(derr) {
+							return nil, wire.WrapLocalError(derr)
+						}
+					}
+					return conn, derr
+				}
+			}
+			ipStr := ""
+			if pinned.IsValid() {
+				ipStr = pinned.String()
+			}
+			pol.LogDecision(host, port, ipStr, proto, sandbox.EgressDenyDecision(err), 0)
+			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, err))
+		}
+		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
+		pinnedAddr := net.JoinHostPort(pinned.String(), strconv.Itoa(port))
+
+		if useSandboxProxy {
+			// In ARTEX_SANDBOX=required mode with an egress-dial runner, every
+			// panel wire dial MUST exit through the task's artex-egress-<id>
+			// proxy via authenticated raw-TCP CONNECT (never directly from the
+			// panel network namespace). Target gate checks still run first via
+			// intercept.PinnedDialerVia, and the gate-approved IP is forwarded
+			// in X-Artex-Pinned-IP so artex-egress-<id> connects only to that
+			// exact verified address.
+			tunnelOpen := func(octx context.Context, netw, dialedAddr string) (net.Conn, error) {
+				return SandboxTaskDialPinned(octx, auditTool, netw, targetHostPort, extractPinnedIP(dialedAddr))
+			}
+			conn, derr := intercept.PinnedDialerVia(toolName, scoped, tunnelOpen)(dctx, network, pinnedAddr)
+			if derr != nil {
+				if _, blocked := intercept.IsTargetBlocked(derr); blocked {
+					pol.LogDecision(host, port, pinned.String(), proto, "deny", 0)
+					return nil, wire.WrapLocalError(derr)
+				}
+				if errors.Is(derr, sandbox.ErrEgressDenied) {
+					return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, derr))
+				}
+				if errors.Is(derr, sandbox.ErrEgressDNS) || errors.Is(derr, sandbox.ErrPanelDialAuth) ||
+					errors.Is(derr, sandbox.ErrPanelDialUnavailable) || errors.Is(derr, sandbox.ErrRunnerUnavailable) ||
+					errors.Is(derr, sandbox.ErrMissingSandboxContext) || sandbox.TunnelFailed(derr) {
+					return nil, wire.WrapLocalError(derr)
+				}
+				return nil, derr
+			}
+			return conn, nil
+		}
+
 		gateDial := intercept.PinnedDialer(toolName, scoped)
 		if proxy := WireUpstreamProxyFrom(dctx); proxy != "" {
 			open, err := traffic.ProxyDialer(proxy)
@@ -427,27 +529,18 @@ func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 			// through the proxy so the proxy never resolves the name itself.
 			gateDial = intercept.PinnedDialerVia(toolName, scoped, open)
 		}
-		host, portStr, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, wire.WrapLocalError(fmt.Errorf("invalid target %q: %w", addr, err))
+		conn, derr := gateDial(dctx, network, pinnedAddr)
+		if derr != nil {
+			decision := sandbox.EgressDecisionError
+			if _, blocked := intercept.IsTargetBlocked(derr); blocked {
+				decision = "deny"
+			} else if dctx.Err() != nil {
+				decision = sandbox.EgressDecisionCancelled
+			}
+			pol.LogDecision(host, port, pinned.String(), proto, decision, 0)
+			return nil, derr
 		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil || port < 1 || port > 65535 {
-			return nil, wire.WrapLocalError(fmt.Errorf("invalid port %q", portStr))
-		}
-		pol := SandboxEgressPolicy(dctx)
-		if pol == nil {
-			pol = SandboxEgressPolicy(ctx)
-		}
-		if pol == nil {
-			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName))
-		}
-		pinned, err := pol.Check(dctx, host, port, strings.ToLower(toolName))
-		if err != nil {
-			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, err))
-		}
-		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
-		return gateDial(dctx, network, net.JoinHostPort(pinned.String(), strconv.Itoa(port)))
+		return wrapAuditedPanelConn(conn, pol, host, port, pinned.String(), proto), nil
 	}
 }
 
@@ -848,7 +941,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	if strings.TrimSpace(blocked.URL) == "" {
 		return actool.Errorf("RawHTTP waf_differential blocked_probe url is required"), nil
 	}
-	if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{baseline, blocked}); err != nil {
+	if err := validateWireRequestsFor(ctx, "RawHTTP", "waf_differential", []wire.RawHTTPRequest{baseline, blocked}); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	if WireRecorderFrom(ctx) == nil {
@@ -882,7 +975,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
 	}
 	policyStart := captureWirePolicyStart(ctx)
-	res, runErr := wire.WAFDifferential(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
+	res, runErr := wire.WAFDifferential(ctx, probe, wirePolicyDialFor(ctx, "RawHTTP", "waf_differential"))
 
 	exchangeIDs := []string{}
 	var recordingErrors []string
@@ -1011,7 +1104,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	if strings.TrimSpace(carrier.URL) == "" {
 		return actool.Errorf("RawHTTP desync_probe carrier url is required"), nil
 	}
-	if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{carrier}); err != nil {
+	if err := validateWireRequestsFor(ctx, "RawHTTP", "desync_probe", []wire.RawHTTPRequest{carrier}); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	if WireRecorderFrom(ctx) == nil {
@@ -1045,7 +1138,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	check := func() error { return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "") }
 	probe.SendCheck = check
 	policyStart := captureWirePolicyStart(ctx)
-	res, err := wire.DesyncProbe(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
+	res, err := wire.DesyncProbe(ctx, probe, wirePolicyDialFor(ctx, "RawHTTP", "desync_probe"))
 	if err != nil && len(res.Variants) == 0 && len(res.Baseline.ResponseHead) == 0 {
 		if res.Baseline.TransportError {
 			notifyWireTransportError(ctx, carrier)

@@ -4,6 +4,77 @@ import (
 	"testing"
 )
 
+func TestIsPublicSuffixHost(t *testing.T) {
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"com", true},
+		{"COM", true},
+		{"com.", true},
+		{"com..", true},
+		{"uk", true},
+		{"co.uk", true},
+		{"Co.Uk.", true},
+		{".com", true},
+		{"..com", true},
+		{".co.uk", true},
+		{"com\u00a0.\u00a0.", true},
+		// A Unicode full stop maps to a dot.
+		{"com\u3002", true},
+		{"co\u3002uk", true},
+		// These depend on the wildcard rules of the bundled public suffix list.
+		{"ck", true},
+		{"kawasaki.jp", true},
+		{"city.kawasaki.jp", false},
+		{"xn--p1ai", true},
+		{"рф", true},
+		{"github.io", true},
+		{"example.com", false},
+		{"app.example.co.uk", false},
+		{"user.github.io", false},
+		// Refused by isDisallowedInitialGoalHost, not as a suffix.
+		{"localhost", false},
+		// An unlisted single label is a lab host name.
+		{"dvwa", false},
+		// Unlisted names under an unlisted TLD.
+		{"host.internal", false},
+		{"app.lan", false},
+		{"db.corp.local", false},
+		{"93.184.216.34", false},
+		{"2001:db8::1", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := IsPublicSuffixHost(c.host); got != c.want {
+			t.Errorf("IsPublicSuffixHost(%q) = %v; want %v", c.host, got, c.want)
+		}
+	}
+}
+
+func TestIsDisallowedInitialGoalHost(t *testing.T) {
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"localhost", true},
+		{"sub.localhost", true},
+		{"localdomain", true},
+		{"localhost....", true},
+		{"", true},
+		{"com", true},
+		{".com", true},
+		{"co.uk", true},
+		{"example.com", false},
+		{"dvwa", false},
+	}
+	for _, c := range cases {
+		if got := isDisallowedInitialGoalHost(c.host); got != c.want {
+			t.Errorf("isDisallowedInitialGoalHost(%q) = %v; want %v", c.host, got, c.want)
+		}
+	}
+}
+
 func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
 	t.Parallel()
 	d := openScratchMigratedDB(t, "initial_goal_scope")
@@ -76,7 +147,7 @@ func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
 		t.Fatalf("unexpected IPv6 seeded scope: %+v, err=%v", rows, err)
 	}
 
-	// 3. Hard-denied prefixes, loopback aliases, and zone-scoped IPv6 are refused.
+	// 3. Hard-denied prefixes, loopback aliases, public suffixes, and zone-scoped IPv6 are refused.
 	taskHard, err := d.CreateTaskWithOptions("hard deny", "goal", TaskCreateOptions{Turbo: true})
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +166,11 @@ func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
 		{"ip", "64:ff9b::169.254.169.254", "http://[64:ff9b::169.254.169.254]/"},
 		{"subdomain", "localhost", "http://localhost:8080/"},
 		{"subdomain", "sub.localhost", "http://sub.localhost:8080/"},
+		{"subdomain", "localhost....", "https://localhost..../"},
+		{"subdomain", "com", "https://com/"},
+		{"subdomain", ".com", "https://.com/"},
+		{"subdomain", "[com]", "https://com/"},
+		{"subdomain", "co.uk", "https://co.uk/"},
 		{"subdomain", "*.example.com", "https://*.example.com/"},
 		{"subdomain", "fe80::1%eth0", "http://[fe80::1%25eth0]/"},
 	} {

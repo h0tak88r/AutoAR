@@ -325,7 +325,7 @@ func operatorScopeGrantsContext(ctx context.Context, q scopeQuerierContext, task
 		defer rows.Close()
 		for rows.Next() {
 			var g ScopeEgress
-			if err := rows.Scan(&g.Kind, &g.Value); err != nil {
+			if err := rows.Scan(&g.Kind, &g.Value, &g.Port); err != nil {
 				return err
 			}
 			switch g.Kind {
@@ -345,14 +345,15 @@ SELECT CASE WHEN kind IN ('ip','cidr') THEN 'cidr' WHEN kind IN ('root_domain','
        CASE WHEN kind IN ('ip','cidr') THEN COALESCE(net::text,'')
             WHEN kind='company' THEN COALESCE(company_id,0)::text
             WHEN kind IN ('root_domain','subdomain','exact_host') THEN COALESCE(NULLIF(domain,''), value, '')
-            ELSE COALESCE(value,'') END
+            ELSE COALESCE(value,'') END,
+       COALESCE(port, 0)
 FROM task_scope
 WHERE task_id=$1 AND approved_by_operator AND source='manual' AND NOT COALESCE(expanded,false)
   AND kind IN ('root_domain','subdomain','exact_host','ip','cidr','company','icp','keyword','app')`); err != nil {
 		return nil, err
 	}
 	if err := read(`
-SELECT e.kind, e.value
+SELECT e.kind, e.value, 0
 FROM task_scope_egress e
 JOIN task_scope c ON c.task_id=e.task_id AND c.kind='company' AND c.company_id=e.company_id
 JOIN company_scope cs ON cs.company_id=e.company_id AND cs.approved_by_operator
@@ -378,7 +379,7 @@ func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
 		defer rows.Close()
 		for rows.Next() {
 			var g ScopeEgress
-			if err := rows.Scan(&g.Kind, &g.Value); err != nil {
+			if err := rows.Scan(&g.Kind, &g.Value, &g.Port); err != nil {
 				return err
 			}
 			switch g.Kind {
@@ -398,14 +399,15 @@ SELECT CASE WHEN kind IN ('ip','cidr') THEN 'cidr' WHEN kind IN ('root_domain','
        CASE WHEN kind IN ('ip','cidr') THEN COALESCE(net::text,'')
             WHEN kind='company' THEN COALESCE(company_id,0)::text
             WHEN kind IN ('root_domain','subdomain','exact_host') THEN COALESCE(NULLIF(domain,''), value, '')
-            ELSE COALESCE(value,'') END
+            ELSE COALESCE(value,'') END,
+       COALESCE(port, 0)
 FROM task_scope
 WHERE task_id=$1 AND approved_by_operator AND source='manual' AND NOT COALESCE(expanded,false)
   AND kind IN ('root_domain','subdomain','exact_host','ip','cidr','company','icp','keyword','app')`); err != nil {
 		return nil, err
 	}
 	if err := read(`
-SELECT e.kind, e.value
+SELECT e.kind, e.value, 0
 FROM task_scope_egress e
 JOIN task_scope c ON c.task_id=e.task_id AND c.kind='company' AND c.company_id=e.company_id
 JOIN company_scope cs ON cs.company_id=e.company_id AND cs.approved_by_operator
@@ -441,6 +443,10 @@ func unmapPrefix(p netip.Prefix) netip.Prefix {
 // approved by the operator: approving a company opens all of its assets, and an
 // icp, keyword or app entry steers which assets count as in scope.
 func grantsCoverScope(grants []ScopeEgress, kind string, companyID int64, domain, netStr, value string) bool {
+	return grantsCoverScopePort(grants, kind, companyID, domain, netStr, value, 0)
+}
+
+func grantsCoverScopePort(grants []ScopeEgress, kind string, companyID int64, domain, netStr, value string, port int) bool {
 	switch kind {
 	case "company":
 		want := strconv.FormatInt(companyID, 10)
@@ -460,7 +466,7 @@ func grantsCoverScope(grants []ScopeEgress, kind string, companyID int64, domain
 			return false
 		}
 		for _, g := range grants {
-			if g.Kind == "domain" && (d == g.Value || strings.HasSuffix(d, "."+g.Value)) {
+			if g.Kind == "domain" && scopePortCovers(g.Port, port) && (d == g.Value || strings.HasSuffix(d, "."+g.Value)) {
 				return true
 			}
 		}
@@ -475,10 +481,10 @@ func grantsCoverScope(grants []ScopeEgress, kind string, companyID int64, domain
 			return false
 		}
 		for _, g := range grants {
-			if g.Kind == "exact_host" && d == g.Value {
+			if g.Kind == "exact_host" && scopePortCovers(g.Port, port) && d == g.Value {
 				return true
 			}
-			if g.Kind == "domain" && (d == g.Value || strings.HasSuffix(d, "."+g.Value)) {
+			if g.Kind == "domain" && scopePortCovers(g.Port, port) && (d == g.Value || strings.HasSuffix(d, "."+g.Value)) {
 				return true
 			}
 		}
@@ -497,7 +503,7 @@ func grantsCoverScope(grants []ScopeEgress, kind string, companyID int64, domain
 		}
 		pfx = unmapPrefix(pfx)
 		for _, g := range grants {
-			if g.Kind != "cidr" {
+			if g.Kind != "cidr" || !scopePortCovers(g.Port, port) {
 				continue
 			}
 			gp, err := netip.ParsePrefix(g.Value)
@@ -555,7 +561,7 @@ func turboWithinOperatorScope(q scopeQuerier, taskID int64, ts TaskScope) bool {
 	if ts.CompanyID != nil {
 		companyID = *ts.CompanyID
 	}
-	return grantsCoverScope(grants, ts.Kind, companyID, ts.Domain, ts.Net, ts.Value)
+	return grantsCoverScopePort(grants, ts.Kind, companyID, ts.Domain, ts.Net, ts.Value, ts.Port)
 }
 
 // taskScopeTurboLockClass is the first key of the per-task advisory lock that
@@ -646,7 +652,7 @@ func turboCoversLockedContext(ctx context.Context, tx *sql.Tx, taskID int64, ts 
 	if ts.CompanyID != nil {
 		companyID = *ts.CompanyID
 	}
-	return grantsCoverScope(grants, ts.Kind, companyID, ts.Domain, ts.Net, ts.Value), nil
+	return grantsCoverScopePort(grants, ts.Kind, companyID, ts.Domain, ts.Net, ts.Value, ts.Port), nil
 }
 
 // shouldTurboPromote reports whether Turbo approves ts. Inside a transaction
@@ -670,7 +676,7 @@ func (s *AssetStore) shouldTurboPromote(taskID int64, ts TaskScope) (bool, error
 		turboWithinOperatorScope(q, taskID, ts), nil
 }
 
-func promoteSingleHostIPContext(ctx context.Context, ex execContexter, taskID int64, netStr, src string) (bool, error) {
+func promoteSingleHostIPContext(ctx context.Context, ex execContexter, taskID int64, netStr string, port int, src string) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -688,15 +694,15 @@ func promoteSingleHostIPContext(ctx context.Context, ex execContexter, taskID in
 		        ELSE COALESCE(NULLIF(c.reason, ''), i.reason)
 		    END
 		FROM task_scope c
-		WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip'
-		  AND c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
-		  AND c.source = 'manual' AND c.approved_by_operator AND NOT COALESCE(c.expanded, false)`, taskID, netStr); err != nil {
+		WHERE i.task_id=$1 AND i.net=$2::cidr AND i.port=$3 AND i.kind='ip'
+		  AND c.task_id=$1 AND c.net=$2::cidr AND c.port=$3 AND c.kind='cidr'
+		  AND c.source = 'manual' AND c.approved_by_operator AND NOT COALESCE(c.expanded, false)`, taskID, netStr, port); err != nil {
 		return false, err
 	}
 	if _, err := ex.ExecContext(ctx, `DELETE FROM task_scope c
-		WHERE c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
+		WHERE c.task_id=$1 AND c.net=$2::cidr AND c.port=$3 AND c.kind='cidr'
 		  AND EXISTS (SELECT 1 FROM task_scope i
-		              WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip')`, taskID, netStr); err != nil {
+		              WHERE i.task_id=$1 AND i.net=$2::cidr AND i.port=$3 AND i.kind='ip')`, taskID, netStr, port); err != nil {
 		return false, err
 	}
 	var (
@@ -709,11 +715,11 @@ func promoteSingleHostIPContext(ctx context.Context, ex execContexter, taskID in
 			    approved_by_operator = TRUE,
 			    source = `+turboPromotedSourceSQL("source", "approved_by_operator", "expanded")+`,
 			    expanded = FALSE
-			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
+			WHERE task_id=$1 AND net=$2::cidr AND port=$3 AND kind IN ('ip','cidr')`, taskID, netStr, port)
 	} else {
 		res, err = ex.ExecContext(ctx, `UPDATE task_scope
 			SET kind = 'ip', approved_by_operator = TRUE, source = 'manual', expanded = FALSE
-			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
+			WHERE task_id=$1 AND net=$2::cidr AND port=$3 AND kind IN ('ip','cidr')`, taskID, netStr, port)
 	}
 	if err != nil {
 		return false, err
@@ -722,9 +728,9 @@ func promoteSingleHostIPContext(ctx context.Context, ex execContexter, taskID in
 	return n > 0, err
 }
 
-func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (bool, error) {
+func promoteSingleHostIP(ex egressExecer, taskID int64, netStr string, port int, src string) (bool, error) {
 	if exc, ok := ex.(execContexter); ok {
-		return promoteSingleHostIPContext(context.Background(), exc, taskID, netStr, src)
+		return promoteSingleHostIPContext(context.Background(), exc, taskID, netStr, port, src)
 	}
 	// Before deleting a legacy single-host cidr twin when an ip row already exists,
 	// carry the operator's approval and its manual provenance over to the surviving
@@ -740,15 +746,15 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 		        ELSE COALESCE(NULLIF(c.reason, ''), i.reason)
 		    END
 		FROM task_scope c
-		WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip'
-		  AND c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
-		  AND c.source = 'manual' AND c.approved_by_operator AND NOT COALESCE(c.expanded, false)`, taskID, netStr); err != nil {
+		WHERE i.task_id=$1 AND i.net=$2::cidr AND i.port=$3 AND i.kind='ip'
+		  AND c.task_id=$1 AND c.net=$2::cidr AND c.port=$3 AND c.kind='cidr'
+		  AND c.source = 'manual' AND c.approved_by_operator AND NOT COALESCE(c.expanded, false)`, taskID, netStr, port); err != nil {
 		return false, err
 	}
 	if _, err := ex.Exec(`DELETE FROM task_scope c
-		WHERE c.task_id=$1 AND c.net=$2::cidr AND c.kind='cidr'
+		WHERE c.task_id=$1 AND c.net=$2::cidr AND c.port=$3 AND c.kind='cidr'
 		  AND EXISTS (SELECT 1 FROM task_scope i
-		              WHERE i.task_id=$1 AND i.net=$2::cidr AND i.kind='ip')`, taskID, netStr); err != nil {
+		              WHERE i.task_id=$1 AND i.net=$2::cidr AND i.port=$3 AND i.kind='ip')`, taskID, netStr, port); err != nil {
 		return false, err
 	}
 	var (
@@ -761,11 +767,11 @@ func promoteSingleHostIP(ex egressExecer, taskID int64, netStr, src string) (boo
 			    approved_by_operator = TRUE,
 			    source = `+turboPromotedSourceSQL("source", "approved_by_operator", "expanded")+`,
 			    expanded = FALSE
-			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
+			WHERE task_id=$1 AND net=$2::cidr AND port=$3 AND kind IN ('ip','cidr')`, taskID, netStr, port)
 	} else {
 		res, err = ex.Exec(`UPDATE task_scope
 			SET kind = 'ip', approved_by_operator = TRUE, source = 'manual', expanded = FALSE
-			WHERE task_id=$1 AND net=$2::cidr AND kind IN ('ip','cidr')`, taskID, netStr)
+			WHERE task_id=$1 AND net=$2::cidr AND port=$3 AND kind IN ('ip','cidr')`, taskID, netStr, port)
 	}
 	if err != nil {
 		return false, err
@@ -800,15 +806,15 @@ func upsertTurboTaskScopeTx(ctx context.Context, tx *sql.Tx, ts TaskScope) error
 		src = DecidedByTurbo
 	}
 	query := `
-INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, source, reason, expanded, approved_by_operator)
-VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,NULLIF($8,''),false,true)
-ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
+INSERT INTO task_scope(task_id, kind, company_id, domain, net, value, port, source, reason, expanded, approved_by_operator)
+VALUES ($1,$2,$3,$4,$5::cidr,$6,$7,$8,NULLIF($9,''),false,true)
+ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''), port)
 DO UPDATE SET
 	approved_by_operator = TRUE,
 	source = ` + turboPromotedSourceSQL("task_scope.source", "task_scope.approved_by_operator", "task_scope.expanded") + `,
 	expanded = FALSE
 WHERE NOT task_scope.approved_by_operator OR task_scope.expanded`
-	_, err := tx.ExecContext(ctx, query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, src, ts.Reason)
+	_, err := tx.ExecContext(ctx, query, ts.TaskID, ts.Kind, companyVal, domainVal, netVal, valueVal, ts.Port, src, ts.Reason)
 	return err
 }
 
@@ -866,11 +872,21 @@ func promoteTargetForTurboTxContext(ctx context.Context, tx *sql.Tx, taskID int6
 		return nil
 	}
 	covered, err := turboCoversContext(ctx, tx, taskID, ts, t.ResolvedIPs)
-	if err != nil || !covered {
+	if err != nil {
 		return err
 	}
+	if !covered && t.Port > 0 && t.Port <= 65535 {
+		ts.Port = t.Port
+		covered, err = turboCoversContext(ctx, tx, taskID, ts, t.ResolvedIPs)
+		if err != nil {
+			return err
+		}
+	}
+	if !covered {
+		return nil
+	}
 	if ts.Kind == "ip" {
-		promoted, err := promoteSingleHostIPContext(ctx, tx, taskID, ts.Net, DecidedByTurbo)
+		promoted, err := promoteSingleHostIPContext(ctx, tx, taskID, ts.Net, ts.Port, DecidedByTurbo)
 		if err != nil {
 			return err
 		}
@@ -902,7 +918,7 @@ func promoteTaskScopeForTurboTx(tx scopeQuerier, taskID int64) error {
 	if err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT id, kind, COALESCE(company_id, 0), COALESCE(domain, ''), COALESCE(net::text, ''), COALESCE(value, ''), COALESCE(approved_by_operator, false)
+	rows, err := tx.Query(`SELECT id, kind, COALESCE(company_id, 0), COALESCE(domain, ''), COALESCE(net::text, ''), COALESCE(value, ''), COALESCE(port, 0), COALESCE(approved_by_operator, false)
 FROM task_scope
 WHERE task_id=$1 AND (NOT approved_by_operator OR COALESCE(expanded, false))
 ORDER BY id FOR UPDATE`, taskID)
@@ -916,12 +932,13 @@ ORDER BY id FOR UPDATE`, taskID)
 		domain             string
 		netStr             string
 		value              string
+		port               int
 		approvedByOperator bool
 	}
 	var list []pendingRow
 	for rows.Next() {
 		var r pendingRow
-		if err := rows.Scan(&r.id, &r.kind, &r.companyID, &r.domain, &r.netStr, &r.value, &r.approvedByOperator); err != nil {
+		if err := rows.Scan(&r.id, &r.kind, &r.companyID, &r.domain, &r.netStr, &r.value, &r.port, &r.approvedByOperator); err != nil {
 			rows.Close()
 			return err
 		}
@@ -944,11 +961,11 @@ ORDER BY id FOR UPDATE`, taskID)
 		if !taskScopeAllowedForTurbo(blockRules, r.kind, r.domain, r.netStr, r.value, nil) {
 			continue
 		}
-		if !grantsCoverScope(grants, r.kind, r.companyID, r.domain, r.netStr, r.value) {
+		if !grantsCoverScopePort(grants, r.kind, r.companyID, r.domain, r.netStr, r.value, r.port) {
 			continue
 		}
 		if (r.kind == "ip" || r.kind == "cidr") && hostPrefixKind(r.kind, r.netStr) == "ip" {
-			if _, err := promoteSingleHostIP(tx, taskID, r.netStr, DecidedByTurbo); err != nil {
+			if _, err := promoteSingleHostIP(tx, taskID, r.netStr, r.port, DecidedByTurbo); err != nil {
 				return err
 			}
 			continue

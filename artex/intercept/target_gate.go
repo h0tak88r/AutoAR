@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -820,12 +821,28 @@ func (c *targetCheck) pinUsed(ct *checkedTarget, pin *db.TargetPin, nameOnly boo
 // target. It mirrors the sandbox proxy's allowlist rules (sandbox/policy.go)
 // exactly: a domain must match a granted domain (exact or subdomain), and an
 // IP literal or a range must fall inside granted CIDRs; a range target is
-// covered only when the whole range sits inside one grant. Ports play no role
-// in a grant, which is why a grant can never be answered by the pin lookup
-// alone: pins are keyed by host and port, grants by address.
+// covered only when the whole range sits inside one grant. A portless grant
+// (Port == 0) covers every port (including targets with Port == 0); a
+// port-restricted grant (Port > 0) covers only targets with that exact port.
 func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
+	return scopeGrantCoverMode(grants, ct, false)
+}
+
+// scopeGrantCoverAnyPort is scopeGrantCover ignoring grant port restrictions,
+// used only by LookupAllowed for portless DNS-only enrichment checks.
+func scopeGrantCoverAnyPort(grants []db.ScopeEgress, ct *checkedTarget) bool {
+	return scopeGrantCoverMode(grants, ct, true)
+}
+
+func scopeGrantCoverMode(grants []db.ScopeEgress, ct *checkedTarget, ignorePort bool) bool {
 	if len(grants) == 0 {
 		return false
+	}
+	portMatches := func(grantPort, targetPort int) bool {
+		if ignorePort || grantPort == 0 {
+			return true
+		}
+		return targetPort > 0 && grantPort == targetPort
 	}
 	inCIDR := func(v string, addr netip.Addr) bool {
 		if pfx, err := netip.ParsePrefix(v); err == nil {
@@ -845,7 +862,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		for _, g := range grants {
 			// exact_host is an egress grant for that name. It does not replace
 			// the pin: revoking the pin must make the next call ask again.
-			if g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
+			if g.Kind == "domain" && portMatches(g.Port, ct.Port) && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
 				return true
 			}
 		}
@@ -856,7 +873,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		}
 		pfx = pfx.Masked()
 		for _, g := range grants {
-			if g.Kind != "cidr" {
+			if g.Kind != "cidr" || !portMatches(g.Port, ct.Port) {
 				continue
 			}
 			gp, err := netip.ParsePrefix(g.Value)
@@ -880,7 +897,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		}
 		addr = addr.Unmap()
 		for _, g := range grants {
-			if g.Kind == "cidr" && inCIDR(g.Value, addr) {
+			if g.Kind == "cidr" && portMatches(g.Port, ct.Port) && inCIDR(g.Value, addr) {
 				return true
 			}
 		}
@@ -895,7 +912,11 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 func canonicalGrantDigest(grants []db.ScopeEgress) string {
 	lines := make([]string, 0, len(grants))
 	for _, g := range grants {
-		lines = append(lines, g.Kind+"|"+strings.ToLower(g.Value))
+		line := g.Kind + "|" + strings.ToLower(g.Value)
+		if g.Port > 0 {
+			line += ":" + strconv.Itoa(g.Port)
+		}
+		lines = append(lines, line)
 	}
 	sort.Strings(lines)
 	return digestInput([]byte(strings.Join(lines, "\n")))

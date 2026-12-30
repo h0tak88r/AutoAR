@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -62,6 +63,89 @@ func TestSelectMCPByName(t *testing.T) {
 			t.Fatalf("got %+v, want nil", got)
 		}
 	})
+}
+
+func TestSyncSSDatasourceDestinationGuard(t *testing.T) {
+	pg := openToolsPG(t)
+	// Shadow both tables so creation and discovery leave the seeded row alone.
+	pg.SetMaxOpenConns(1)
+	if _, err := pg.Exec(`CREATE TEMP TABLE mcp_servers (LIKE mcp_servers INCLUDING ALL);
+		CREATE TEMP TABLE mcp_tools_cache (LIKE mcp_tools_cache INCLUDING ALL)`); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: &Manager{pg: pg}}
+	const (
+		stored = `{"X-API-Key":"test-old","X-Extra":"test-extra"}`
+		fresh  = `{"X-API-Key":"test-new"}`
+		empty  = `{"X-API-Key":""}`
+	)
+	for _, tc := range []struct {
+		name, env, body   string
+		wantStatus        int
+		wantPath, wantEnv string
+	}{
+		{"path change without key", stored, `{"url":"BASE/new"}`, 400, "", ""},
+		{"origin change without key", stored, `{"url":"OTHER/old"}`, 400, "", ""},
+		{"blank key with other stored header", `{"Authorization":"test-header"}`, `{"url":"BASE/new","api_key":"  "}`, 400, "", ""},
+		{"same URL keeps headers", stored, `{"url":"  BASE/old  "}`, 200, "/old", stored},
+		{"omitted URL keeps headers", stored, `{}`, 200, "/old", stored},
+		{"new key replaces headers", stored, `{"url":"BASE/new","api_key":"test-new"}`, 200, "/new", fresh},
+		{"empty stored key", empty, `{"url":"BASE/new"}`, 200, "/new", empty},
+		{"create", "", `{"url":"BASE/new","api_key":"test-new"}`, 200, "/new", fresh},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := pg.Exec(`TRUNCATE pg_temp.mcp_servers, pg_temp.mcp_tools_cache`); err != nil {
+				t.Fatal(err)
+			}
+			mcp := newGatedMCP(t, "list_projects_data")
+			wantEnv := jsonStrMap(json.RawMessage(tc.wantEnv))
+			wantKey := wantEnv["X-API-Key"]
+			mcp.set(func(_ string, r *http.Request) int {
+				if wantKey == "" {
+					t.Error("unexpected discovery request")
+				} else if r.URL.Path != tc.wantPath || r.Header.Get("X-API-Key") != wantKey || r.Header.Get("X-Extra") != wantEnv["X-Extra"] {
+					t.Error("discovery used the wrong destination or headers")
+				}
+				return 0
+			})
+			var before *db.MCPServer
+			if tc.env != "" {
+				env := json.RawMessage(tc.env)
+				_, err := pg.SaveMCP(&db.MCPServer{Name: scopeSentryMCPName, Transport: "http",
+					URL: mcp.url + "/old", Env: env, Enabled: envHasValue(env)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				before = listMCPByName(t, pg, scopeSentryMCPName)
+			}
+			rec := httptest.NewRecorder()
+			body := strings.ReplaceAll(tc.body, "BASE", mcp.url)
+			if strings.Contains(body, "OTHER") {
+				destination := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					t.Error("rejected destination received a request")
+				}))
+				t.Cleanup(destination.Close)
+				body = strings.ReplaceAll(body, "OTHER", destination.URL)
+			}
+			s.syncSSDatasource(rec, httptest.NewRequest(http.MethodPost, "/api/sync/scopesentry/datasource", strings.NewReader(body)))
+			if rec.Code != tc.wantStatus {
+				t.Errorf("HTTP %d, want %d", rec.Code, tc.wantStatus)
+			}
+			after := listMCPByName(t, pg, scopeSentryMCPName)
+			if tc.wantStatus == http.StatusBadRequest {
+				if !reflect.DeepEqual(before, after) {
+					t.Error("rejected update changed the stored data source")
+				}
+				return
+			}
+			if after.URL != mcp.url+tc.wantPath || after.Enabled != (wantKey != "") || !reflect.DeepEqual(jsonStrMap(after.Env), wantEnv) {
+				t.Error("unexpected stored URL, enabled state or headers")
+			}
+			if after.Enabled && len(after.Tools) == 0 {
+				t.Error("expected tool discovery")
+			}
+		})
+	}
 }
 
 func TestMCPGateKeyAndScopeSentrySkillAlignment(t *testing.T) {

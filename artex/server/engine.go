@@ -994,21 +994,23 @@ func isWritebackTool(name string) bool {
 }
 
 // warningAppliesToTool reports whether an automatic stagnation or target-health
-// warning should intercept the tool call (name, input). Write-back, inspection,
-// and coordination tools are never blocked so workers can always persist
-// conclusions or inspect traffic. Stagnation warnings also exempt the file tools,
-// which send no request, and compiled protocol/concurrency tools (RaceHTTP,
-// AuthMatrix, verify_sqli, verify_timing, oob_probe, and RawHTTP desync_probe / waf_differential) because switching to
-// them is itself an angle pivot. An exempted call leaves the warning queued.
+// warning should intercept the tool call (name, input). Write-back and core
+// inspection tools are never blocked so workers can always persist conclusions
+// or inspect traffic. Target-health warnings intercept all other tool calls,
+// while stagnation warnings use a positive allowlist of target-probing tools
+// (excluding compiled protocol/concurrency pivots such as RaceHTTP, AuthMatrix,
+// verify_*, and RawHTTP desync_probe / waf_differential) so local, file,
+// coordination, and reporting tools are never blocked. An exempted call leaves
+// the warning queued.
 func warningAppliesToTool(msg, name string, input []byte) bool {
-	if inner, _, ok := intercept.UnwrapExtraTool(name, input); ok && intercept.DeferrableBuiltin(inner) {
-		name = inner
+	if inner, innerInput, ok := intercept.UnwrapExtraTool(name, input); ok && intercept.DeferrableBuiltin(inner) {
+		name, input = inner, innerInput
 	}
 	if isWritebackTool(name) {
 		return false
 	}
 	switch name {
-	case "node_detail", "lease_status", "wait_for_lease", "SearchExtraTools":
+	case "node_detail", "lease_status", "wait_for_lease", "SearchExtraTools", "oob_check":
 		return false
 	}
 	if strings.HasPrefix(name, "traffic_") || strings.HasPrefix(name, "list_") ||
@@ -1018,15 +1020,30 @@ func warningAppliesToTool(msg, name string, input []byte) bool {
 	if strings.HasPrefix(msg, "[Target health]") {
 		return true
 	}
-	switch name {
-	case "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "oob_probe", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep":
+	return stagnationAppliesToTool(name, input)
+}
+
+// stagnationAppliesToTool reports whether a stagnation warning should intercept
+// the tool call (name, input). It allowlists target-probing tools (and deferred
+// non-builtin tools run via ExecuteExtraTool) so non-network local, file,
+// coordination, reporting, inspection, and compiled pivot tools are never
+// blocked.
+func stagnationAppliesToTool(name string, input []byte) bool {
+	if intercept.IsNoTargetTool(name) {
 		return false
-	case "RawHTTP":
-		if rawHTTPUsesStructuredCompiler(input) {
-			return false
-		}
 	}
-	return true
+	switch name {
+	case "Bash", "WebFetch", "py_exec", "batch_probe", "probe_body_contract",
+		"shell_open", "shell_send", "Monitor", "ExecuteExtraTool":
+		return true
+	case "RawHTTP":
+		return !rawHTTPUsesStructuredCompiler(input)
+	case "browser_sessions":
+		return false
+	}
+	return strings.HasPrefix(name, "mcp__") ||
+		strings.HasPrefix(name, "browser_") ||
+		strings.HasPrefix(name, "SharedBrowser")
 }
 
 // rawHTTPUsesStructuredCompiler reports whether a RawHTTP tool input invokes

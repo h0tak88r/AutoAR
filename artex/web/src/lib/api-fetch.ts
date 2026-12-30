@@ -2,9 +2,7 @@ import { t } from "@/i18n";
 import { getToken, goToLogin } from "@/lib/auth";
 import { withBasePath } from "@/lib/base-path";
 
-// ApiError is what http() throws for a non-2xx response: the message is the
-// server's {error} (or "METHOD path: status"), and status lets callers tell
-// failures apart.
+// ApiError is what http() throws for a non-2xx response.
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -14,9 +12,7 @@ export class ApiError extends Error {
   }
 }
 
-// ForbiddenError is thrown for a 403: the session is valid but may not do this.
-// It is an ApiError with status 403, so existing status checks keep working,
-// and its message is ready to show in a toast.
+// ForbiddenError is thrown for a 403.
 export class ForbiddenError extends ApiError {
   constructor(message: string) {
     super(message, 403);
@@ -24,8 +20,7 @@ export class ForbiddenError extends ApiError {
   }
 }
 
-// errorMessage returns the server's {error} text, or fallback for an empty or
-// non-JSON error response.
+// Return the server's error message, or the fallback.
 export async function errorMessage(r: Response, fallback: string): Promise<string> {
   try {
     const payload = (await r.json()) as { error?: unknown };
@@ -61,22 +56,30 @@ export function autoarFetch(path: string, init?: RequestInit): Promise<Response>
 // Any other response is returned for the caller to read.
 async function send(url: string, path: string, init?: RequestInit): Promise<Response> {
   const token = getToken();
+
+  // Normalize HeadersInit so Headers, tuple arrays, and plain objects work.
+  const headers = new Headers(init?.headers);
+
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
   const r = await fetch(url, {
     ...init,
     credentials: "same-origin",
     redirect: "error",
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers as Record<string, string> | undefined),
-    },
+    headers,
   });
+
   if (r.status === 401) {
     goToLogin();
     throw new ApiError(t("Unauthorized"), r.status);
   }
+
   if (r.status === 403) {
     throw new ForbiddenError(forbiddenMessage(await errorMessage(r, ""), init?.method, path));
   }
+
   return r;
 }
 

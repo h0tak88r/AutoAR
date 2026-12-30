@@ -43,6 +43,7 @@ type fakeKubeAPI struct {
 	rv           int            // resourceVersion / uid counter
 	podLinger    int            // GETs a deleted pod stays visible (terminating)
 	terminating  map[string]int // pod name -> remaining GETs
+	afterPodList func()         // one-shot hook after a successful pod-list response
 	failDelete   map[string]bool
 	subprotocols []string // exec subprotocols the server offers
 	preFrames    [][]byte // raw exec frames sent before stdout
@@ -108,6 +109,11 @@ func (f *fakeKubeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, map[string]any{"items": items})
+		if kind == "pods" && f.afterPodList != nil {
+			hook := f.afterPodList
+			f.afterPodList = nil
+			hook()
+		}
 	case r.Method == http.MethodGet:
 		o, ok := store[name]
 		if n, term := f.terminating[name]; ok && kind == "pods" && term {

@@ -86,6 +86,132 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 				}
 			}
 		}
+		if len(f.TrafficBindings) > 0 {
+			if err := writeFindingPoCZipEntries(zw, f, store, fmt.Sprintf("poc/%d/", f.ID), now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func writeFindingPoCZipEntries(zw *zip.Writer, f *db.DBFinding, store *evidence.Store, prefix string, now time.Time) error {
+	bundle, err := evidence.BuildPoCBundle(f, store, now)
+	if err != nil {
+		return err
+	}
+	pocJSON, err := evidence.MarshalPoCBundleJSON(bundle)
+	if err != nil {
+		return err
+	}
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{prefix + "poc.json", pocJSON},
+		{prefix + "repro.py", []byte(evidence.RenderReproPython(bundle))},
+		{prefix + "repro.sh", []byte(evidence.RenderReproShell(bundle))},
+	} {
+		w, err := zw.Create(entry.name)
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write(entry.data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func buildSingleFindingPoCZip(path string, f *db.DBFinding, stage string, now time.Time) error {
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	writeErr := func() error {
+		zw := zip.NewWriter(out)
+		store := evidence.New(nil, nil, stage)
+		w, err := zw.Create("finding.md")
+		if err != nil {
+			zw.Close()
+			return err
+		}
+		if _, err := io.WriteString(w, report.SingleFindingMarkdown(f, now)); err != nil {
+			zw.Close()
+			return err
+		}
+		if err := writeFindingPoCZipEntries(zw, f, store, "", now); err != nil {
+			zw.Close()
+			return err
+		}
+		for _, b := range f.TrafficBindings {
+			prefix := fmt.Sprintf("evidence/%d/%d/", f.ID, b.ID)
+			w, err := zw.Create(prefix + "manifest.json")
+			if err != nil {
+				zw.Close()
+				return err
+			}
+			if err = json.NewEncoder(w).Encode(b); err != nil {
+				zw.Close()
+				return err
+			}
+			for _, side := range []string{"request", "response"} {
+				if err := func() error {
+					body, _, err := store.OpenBody(b.Snapshot, side)
+					if err != nil {
+						return err
+					}
+					defer body.Close()
+					w, err := zw.Create(prefix + side + ".http")
+					if err != nil {
+						return err
+					}
+					head := b.Snapshot.ReqHead
+					if side == "response" {
+						head = b.Snapshot.RespHead
+					}
+					if _, err = io.WriteString(w, strings.TrimRight(head, "\r\n")+"\n\n"); err != nil {
+						return err
+					}
+					if _, err = io.Copy(w, body); err != nil {
+						return err
+					}
+					if _, err = body.Seek(0, io.SeekStart); err != nil {
+						return err
+					}
+					w, err = zw.Create(prefix + side + ".bin")
+					if err != nil {
+						return err
+					}
+					_, err = io.Copy(w, body)
+					return err
+				}(); err != nil {
+					zw.Close()
+					return err
+				}
+			}
+		}
+		return zw.Close()
+	}()
+	syncErr := out.Sync()
+	closeErr := out.Close()
+	if err := errors.Join(writeErr, syncErr, closeErr); err != nil {
+		return err
+	}
+	archive, err := zip.OpenReader(path)
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	for _, entry := range archive.File {
+		r, err := entry.Open()
+		if err != nil {
+			return err
+		}
+		_, readErr := io.Copy(io.Discard, r)
+		if err := errors.Join(readErr, r.Close()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

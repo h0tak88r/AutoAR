@@ -9,8 +9,8 @@ import (
 )
 
 // Two tasks with edges between them, filed under either one. Only an intent of Dreamer in
-// the same task hides a fact, and only through an edge of that task: no foreign key ties an
-// edge or an activity to the exploration of a fact.
+// the same task hides a fact, and only through an edge of that task or an activity of its own:
+// no foreign key ties an edge or an activity to the exploration of a fact.
 func TestDreamerFactsAcrossTasks(t *testing.T) {
 	s, first, profile := dreamerFixture(t)
 	second, err := s.m.CreateTask("second memory fixture", "review records", &profile.ID, 0, 0)
@@ -73,6 +73,13 @@ func TestDreamerFactsAcrossTasks(t *testing.T) {
 		}
 		fact(true, map[string]any{"provenance_activity_id": activities[i]})
 		fact(false, map[string]any{"provenance_activity_id": activities[1-i]})
+		for _, cited := range []struct {
+			intent int64
+			listed bool
+		}{{planned, true}, {intents[i], false}, {intents[1-i], true}} {
+			activity := mustDreamerActivity(t, task, db.Activity{NodeID: &cited.intent, Kind: "tool_result", Worker: "worker#1", Detail: "record"})
+			fact(cited.listed, map[string]any{"provenance_activity_id": activity})
+		}
 	}
 	for i, task := range tasks {
 		if got := shown(task); !slices.Equal(got, want[i]) {
@@ -113,6 +120,7 @@ func TestDreamerFactsReadATaskOnce(t *testing.T) {
 	}{
 		{"new task", [3]int{1, 300, facts}, 0, 100, `repeat('x',200)`},
 		{"new task among short ones", [3]int{2000, 1, 1}, 0, 100, `repeat('x',200)`},
+		{"new task among single nodes", [3]int{2000, 1, 0}, 0, 100, `repeat('x',200)`},
 		{"grown task", [3]int{}, 30, 170, `repeat('x',200)`},
 		// Long texts are stored outside the table, so that reading all of it looks cheap.
 		{"long facts", [3]int{}, 100, 0, `(SELECT string_agg(md5(n::text),'') FROM generate_series(1,100) n)`},

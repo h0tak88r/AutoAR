@@ -19,6 +19,7 @@ export const queryKeys = {
   findingGroupsAll: () => ["findingGroups"] as const,
   findingGroups: (q: Partial<FindingQuery>) => ["findingGroups", q] as const,
   findingLineage: (id: string) => ["findingLineage", id] as const,
+  findingPoCBundle: (id: string, contextTask?: string) => ["findingPoCBundle", id, contextTask] as const,
   findingRetests: (id: string) => ["findingRetests", id] as const,
   findingsPageAll: () => ["findingsPage"] as const,
   findingsPage: (q: Partial<FindingQuery>) => ["findingsPage", q] as const,

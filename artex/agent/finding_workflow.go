@@ -152,7 +152,7 @@ func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.Co
 			if tool.Name() == "bind_finding_traffic" {
 				continue
 			}
-			if agentKey == "reporter" && (tool.Name() == "traffic_search" || tool.Name() == "traffic_get" || tool.Name() == "traffic_blob" || tool.Name() == "traffic_messages" || tool.Name() == "diff_identity" || tool.Name() == "traffic_surface" || tool.Name() == "traffic_object_flow" || tool.Name() == "traffic_blind_diff" || tool.Name() == "traffic_ai_surface" || tool.Name() == "traffic_signals") {
+			if agentKey == "reporter" && (tool.Name() == "traffic_search" || tool.Name() == "traffic_get" || tool.Name() == "traffic_blob" || tool.Name() == "traffic_messages" || tool.Name() == "diff_identity" || tool.Name() == "traffic_surface" || tool.Name() == "traffic_object_flow" || tool.Name() == "traffic_blind_diff" || tool.Name() == "traffic_ai_surface" || tool.Name() == "traffic_signals" || tool.Name() == "traffic_state_twin") {
 				continue
 			}
 			desc := tool.Description()

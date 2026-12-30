@@ -379,6 +379,13 @@ func TestPlanningFingerprintIgnoresCredentialResave(t *testing.T) {
 	if second := snapshotFingerprint(t, s); second != first {
 		t.Fatalf("fingerprint changed on an identical credential save: %s -> %s", first, second)
 	}
+	in.Password, in.SecretKind = testNTHash, SecretNTHash
+	if _, err := d.UpsertTaskCredential(taskID, in); err != nil {
+		t.Fatal(err)
+	}
+	if third := snapshotFingerprint(t, s); third == first {
+		t.Fatal("a hash that is added to the account is no new input")
+	}
 }
 
 func snapshotFingerprint(t *testing.T, s *ExplorationStore) string {

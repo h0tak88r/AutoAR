@@ -33,6 +33,8 @@ type TaskBrief struct {
 	ReconCovered []traffic.ReconCoverage `json:"recon_covered,omitempty"`
 	// ProjectInvariants are the rules of the project as a whole (projectInvariants).
 	ProjectInvariants []projectInvariant `json:"project_invariants,omitempty"`
+	// Pivots are the registered tunnels into networks without a direct route.
+	Pivots []pivot `json:"pivots,omitempty"`
 }
 
 const taskBriefRecentCap = 5
@@ -127,6 +129,7 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 	put("capabilities_required", &brief.CapabilitiesRequired, reqCap)
 
 	brief.ProjectInvariants = t.projectInvariants()
+	brief.Pivots, _ = t.pivots(ctx)
 	if facts, err := t.ts.ListByKind(db.KindFact, 100); err == nil {
 		for _, f := range withoutProjectInvariants(facts, brief.ProjectInvariants, nil) {
 			if len(brief.LastFacts) >= taskBriefRecentCap {
@@ -135,7 +138,7 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 			if _, ok := isHypothesisNode(f); ok {
 				continue
 			}
-			if _, ok := isCapabilityNode(f); ok {
+			if _, ok := isCapabilityNode(f); ok || isPivotNode(f) {
 				continue
 			}
 			cf := compactFact(f)
@@ -203,8 +206,12 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 		derivedData["recon_covered"] = brief.ReconCovered
 	}
 	note := ""
+	if len(brief.Pivots) > 0 {
+		derivedData["pivots"], note = brief.Pivots, pivotsNote
+	}
 	if len(brief.ProjectInvariants) > 0 {
-		derivedData["project_invariants"], note = brief.ProjectInvariants, projectInvariantsNote
+		derivedData["project_invariants"] = brief.ProjectInvariants
+		note += projectInvariantsNote
 	}
 	dbBytes, err2 := json.Marshal(derivedData)
 	if err1 != nil || err2 != nil {

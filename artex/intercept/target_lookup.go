@@ -73,7 +73,7 @@ func (i *Interceptor) lookupAllowed(ctx context.Context, scope TargetScope, host
 	if err != nil {
 		return lookupRefusedErr(TargetGateUnavailable, h, "the pins could not be read", err)
 	}
-	if !approved && !ex.storedName[h] {
+	if !approved && !ex.storedName[h] && !scopeGrantCoverAnyPort(grants, ct) {
 		return lookupRefused(targetNotApproved, h, "it is not approved for "+scope.scopeName())
 	}
 	return nil

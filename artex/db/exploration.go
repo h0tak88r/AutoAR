@@ -698,8 +698,8 @@ func lockExplorationGraphMutation(ctx context.Context, tx *sql.Tx, explorationID
 // CancelIntent physically deletes an intent plus all exclusively-owned
 // descendant nodes "supported only by that intent" — nodes reachable downward
 // from the intent along yields/derived_from whose every parent (the source of
-// every edge pointing at them) falls inside the deletion set. Goals and origin
-// facts are never deleted; shared nodes still referenced by intents/digests
+// every edge pointing at them) falls inside the deletion set. Goals, origin
+// facts and registered tunnels are never deleted; shared nodes still referenced by intents/digests
 // outside the deletion set are kept, so other branches are not broken and no
 // dangling links appear. Each deleted intent gets a token rollup first (to
 // preserve irreversible metering) and then has its activity and side sessions
@@ -743,7 +743,10 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	reReported := map[[2]int64]bool{}
 	parentsOf := map[int64][]int64{} // dst -> src of every edge pointing at it (any rel, including covers: members covered by a digest thus have a digest parent and are kept)
 	downOf := map[int64][]int64{}    // src -> downward neighbors along yields/derived_from
-	rows, err := tx.Query(`SELECT 0 AS row_kind, id, 0::bigint AS dst_id, kind, state, COALESCE(origin,''),
+	// A registered tunnel counts as an origin fact here: the egress proxy routes into it
+	// until remove_pivot takes it off the list.
+	rows, err := tx.Query(`SELECT 0 AS row_kind, id, 0::bigint AS dst_id, kind,
+		CASE WHEN kind='fact' AND state='confirmed' AND payload->>'subtype'='`+FactSubtypeNetworkPivot+`' THEN '`+StateOrigin+`' ELSE state END, COALESCE(origin,''),
 		COALESCE(CASE WHEN kind='intent' AND origin='`+OriginTournament+`' AND jsonb_typeof(payload->'branch_reported_findings')='array'
 			THEN payload->>'branch_reported_findings' END, '')
 		FROM exploration_nodes WHERE exploration_id=$1
@@ -1246,17 +1249,51 @@ func (s *ExplorationStore) GetNodeContext(ctx context.Context, id int64) (*Node,
 	return n, err
 }
 
-// Nodes lists all nodes (for graph viz).
+// Small ordered pages let PostgreSQL stop at the limit without sorting an
+// entire graph of potentially large payloads.
+const nodesReadPageSize = 2000
+
+// Nodes lists nodes in ascending ID order (for graph viz).
 func (s *ExplorationStore) Nodes(limit int) ([]*Node, error) {
 	if limit <= 0 {
-		limit = 2000
+		limit = nodesReadPageSize
 	}
-	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id LIMIT $2`, s.expID, limit)
+	const first = `SELECT ` + nodeCols + ` FROM exploration_nodes WHERE exploration_id=$1 ORDER BY id LIMIT $2`
+	const next = `SELECT ` + nodeCols + ` FROM exploration_nodes WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`
+	ctx := context.Background()
+	read := func(q contextQuerier, query string, args ...any) ([]*Node, error) {
+		rows, err := q.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		return scanNodes(rows)
+	}
+	if limit <= nodesReadPageSize {
+		return read(s.db, first, s.expID, limit)
+	}
+	// All pages must see the same nodes and payloads as a single SELECT.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	return scanNodes(rows)
+	defer tx.Rollback()
+	out, err := read(tx, first, s.expID, nodesReadPageSize)
+	if err != nil {
+		return nil, err
+	}
+	for n := len(out); n == nodesReadPageSize && len(out) < limit; {
+		page, err := read(tx, next, s.expID, out[len(out)-1].ID, min(nodesReadPageSize, limit-len(out)))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		n = len(page)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // NodeFilter narrows a NodesPage query. Empty fields include every value.

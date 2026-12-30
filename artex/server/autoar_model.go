@@ -241,7 +241,7 @@ func (s *Server) secretMasker(r *http.Request, taskID string) *textMasker {
 
 // membersMask is secretMasker for a text that members read somewhere else.
 func (s *Server) membersMask(ctx context.Context, taskID string) (*textMasker, error) {
-	secrets, err := s.m.PG().TaskSecrets(ctx)
+	secrets, err := s.m.PG().AccountSecrets(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("the passwords of test accounts could not be read: %w", err)
 	}

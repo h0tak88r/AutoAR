@@ -719,7 +719,7 @@ func (s *slot) serveDirect(c *peeked, dst netip.AddrPort) {
 		refused(t.host, err)
 		return
 	}
-	if err := s.belongs(t.host, dst.Addr()); err != nil {
+	if err := s.belongs(t.host, dst); err != nil {
 		refused(dst.Addr().String(), err)
 		return
 	}
@@ -747,7 +747,8 @@ func (s *slot) engineAddr(dst netip.AddrPort) bool {
 // belongs reports whether addr is an address of the allowed host: the host
 // itself, one the scope lists, or one its name resolves to. Otherwise a request
 // that merely says it is for an allowed host would go anywhere.
-func (s *slot) belongs(host string, addr netip.Addr) error {
+func (s *slot) belongs(host string, dst netip.AddrPort) error {
+	addr, port := dst.Addr(), int(dst.Port())
 	if a, err := netip.ParseAddr(host); err == nil {
 		if a.Unmap() != addr {
 			return fmt.Errorf("the request names %s but the connection goes to %s", host, addr)
@@ -758,10 +759,10 @@ func (s *slot) belongs(host string, addr netip.Addr) error {
 	if err != nil {
 		return err
 	}
-	if p.CheckName(context.Background(), addr.String(), sandbox.AnyPort) == nil {
+	if p.CheckName(context.Background(), addr.String(), port) == nil {
 		return nil
 	}
-	if !p.AddrAllowed(addr) {
+	if !p.AddrAllowed(addr, port) {
 		return fmt.Errorf("%s is a private address", addr)
 	}
 	if strings.EqualFold(s.nameOf(addr), host) {
@@ -1022,7 +1023,7 @@ func (s *slot) serveSOCKS(c *peeked) {
 	if err != nil {
 		// A scanner resolves first and then asks for the address.
 		if a, aerr := netip.ParseAddr(t.host); aerr == nil {
-			if n := s.nameOf(a); n != "" && s.check(n, t.port) == nil && s.belongs(n, a) == nil {
+			if n := s.nameOf(a); n != "" && s.check(n, t.port) == nil && s.belongs(n, netip.AddrPortFrom(a, uint16(t.port))) == nil {
 				t, err = target{host: n, port: t.port, addr: a.Unmap()}, nil
 			}
 		}
