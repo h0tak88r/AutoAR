@@ -318,6 +318,13 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   headers it sends there (`intercept/autoar_probed.go`). The original's check whether a ban of this client is over
   (`server/target_ban.go`) carries what the program demands, too.
 
+- **Hosts inside a payload** (`intercept/autoar_wire_targets.go`): the target gate reads a call of RawHTTP or RaceHTTP as what it is, not as a
+  shell command. It asks for the host of `url`, for the hosts in headers and in fields such as `tls_server_name`, for the head of `raw_wire`,
+  and for a whole request inside a body (smuggling). It does not ask for a name that a body or a header like `Origin` or `Referer` only
+  carries as a value. Input it cannot read is read as before. The check of the real connection at sending did not change.
+- **Allow on a name without an address** (`intercept/autoar_dead_name.go`): the request closes and says so when the name does not exist, or
+  has no dot and its lookup fails. When a real name could not be looked up right now, it stays open: Allow tries again, Deny closes it.
+
 - **Findings of GitHub's code scan**: small changes in the original's code that keep what it does. The login guard keeps passwords as an
   HMAC with a key of the process (`traffic/login_guard.go`). A saved MCP server is read back before it is asked for its tools
   (`discoverStoredMCP`). Names of skills and paths of archives are checked with `filepath.IsLocal`. Numbers are checked before they get
