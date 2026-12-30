@@ -54,6 +54,9 @@ func TestVariantSweepNamesTheRecordedSiblings(t *testing.T) {
 		t.Fatalf("sweeps = %+v, want one", got)
 	}
 	c := got[0]
+	if !strings.Contains(c.NextAction, "report it as a finding of its own") { // AutoAR: a bug of the route itself
+		t.Errorf("next action = %s", c.NextAction)
+	}
 	if c.ID != sweepID || c.RuleID != "variant_sweep_sqli" || c.Host != chainHost || c.Priority != variantSweepPriority || !c.assumed ||
 		!slices.Equal(c.EvidenceNodeIDs, []int64{10}) || !slices.Equal(c.Preconditions, []string{"vuln_confirmed(sqli, " + chainHost + ")"}) {
 		t.Errorf("sweep = %+v", c)
@@ -116,6 +119,9 @@ func TestVariantSweepOfAnUnknownClass(t *testing.T) {
 	got := sweeps(nil, []*db.Node{limit}, nil, chainHistory{}, sweepEndpoints[1])
 	if len(got) != 1 || got[0].ID != "variant_sweep_other@"+chainHost || !strings.Contains(got[0].NextAction, "(missing rate limit)") {
 		t.Fatalf("sweeps = %+v", got)
+	}
+	if !strings.Contains(got[0].NextAction, "with the name of finding #10 and only the route changed") { // AutoAR
+		t.Errorf("next action = %s", got[0].NextAction)
 	}
 	if ids := chainIDsIn("[" + got[0].ID + "]"); len(ids) != 1 {
 		t.Errorf("chainIDsIn = %v", ids)

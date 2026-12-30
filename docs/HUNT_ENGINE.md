@@ -293,7 +293,9 @@ What comes back, within a minute:
 
 - **Findings.** Each finding is copied with its hunt, its report, request and response, and stays **Pending** until ARTEX has
   checked its proof or a person confirmed it there. Then it is **Confirmed**, on the hunt's pages too, and you get one notification.
-  A bug that an agent reports a second time joins its first finding, with the assets and the requests it adds. What the hunt rejects
+  A bug that an agent reports a second time joins its first finding, with the assets and the requests it adds. So does the same flaw on
+  another route of the same host: the finding lists the routes under "Also on". A route with a worse impact stays a finding of its own, and
+  so do bugs that belong to one route, such as IDOR, XSS and injections. What the hunt rejects
   becomes **False positive**, what it closes as a duplicate or an accepted risk **Ignored**, with the reason, and what it finds
   fixed **Fixed**. What you set in AutoAR stays. A bug AutoAR already has from a scan, a person or another hunt gets a comment
   instead of a second entry, if its class and address leave no doubt, and **Found by** on Findings names this hunt too. For what an
