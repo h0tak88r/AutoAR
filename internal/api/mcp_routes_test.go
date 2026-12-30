@@ -58,7 +58,7 @@ var mcpDoesRoutes = map[string][]string{
 	"anthropic_keys action=remove": {"DELETE /api/anthropic-keys/:id"},
 	"scan_nodes action=list":       {"GET /api/scan-nodes"}, "scan_nodes action=add": {"POST /api/scan-nodes"},
 	"scan_nodes action=enable": {"POST /api/scan-nodes/:id/toggle"}, "scan_nodes action=disable": {"POST /api/scan-nodes/:id/toggle"},
-	"scan_nodes action=check": {"POST /api/scan-nodes/:id/check"}, "scan_nodes action=remove": {"DELETE /api/scan-nodes/:id"},
+	"scan_nodes action=full_scans": {"POST /api/scan-nodes/:id/full-scans"}, "scan_nodes action=check": {"POST /api/scan-nodes/:id/check"}, "scan_nodes action=remove": {"DELETE /api/scan-nodes/:id"},
 
 	// Tasks
 	"tasks action=list": {"GET /api/tasks", "GET /api/engagements"}, "tasks action=get": {"GET /api/engagements/card"},

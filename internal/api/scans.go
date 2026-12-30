@@ -105,6 +105,7 @@ type ScanInfo struct {
 	ExecCmd         *exec.Cmd          `json:"-"` // API executeScan: child process (kill / pause via signals)
 	CancelRequested bool               `json:"-"` // API: user requested stop; Wait() will mark cancelled
 	PauseRequested  bool               `json:"-"` // someone asked for a pause; the sweep stops after its batch (scan_pause.go)
+	WaitsForTurn    bool               `json:"-"` // a full sweep that waits until another one is done (acquireGlobalSweep)
 
 	// Progress tracking
 	CurrentPhase    int       // Current phase number (1-based)

@@ -880,6 +880,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/scan-nodes", apiAddScanNode)
 		apiGroup.POST("/scan-nodes/:id/toggle", apiToggleScanNode)
 		apiGroup.POST("/scan-nodes/:id/check", apiCheckScanNode)
+		apiGroup.POST("/scan-nodes/:id/full-scans", apiSetScanNodeFullScans)
 		apiGroup.DELETE("/scan-nodes/:id", apiDeleteScanNode)
 
 		// Report Templates: for admins and members alike.

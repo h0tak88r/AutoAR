@@ -697,22 +697,22 @@ func TestNodeWithDocker(t *testing.T) {
 func TestANodeTakesOnlyAFewScansAtOnce(t *testing.T) {
 	withTestNodes(t)
 	id := startTestNode(t).add(t, "one")
-	for range scansPerNode {
-		if n, err := takeNode(context.Background(), "", nil); err != nil || n.ID != id {
+	for range 2 { // one full scan and one other
+		if n, err := takeNode(context.Background(), "", false, nil); err != nil || n.ID != id {
 			t.Fatal(n, err)
 		}
 	}
 	short, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if n, err := takeNode(short, "", nil); !errors.Is(err, context.DeadlineExceeded) {
+	if n, err := takeNode(short, "", false, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("one more than allowed: %v, %v", n, err)
 	}
-	giveNodeBack(id)
-	if _, err := takeNode(context.Background(), "", nil); err != nil {
+	giveNodeBack(id, false)
+	if _, err := takeNode(context.Background(), "", false, nil); err != nil {
 		t.Error(err)
 	}
-	for range scansPerNode {
-		giveNodeBack(id)
+	for range 2 { // one full scan and one other
+		giveNodeBack(id, false)
 	}
 	if len(nodeLoad) != 0 {
 		t.Errorf("left %v", nodeLoad)
@@ -820,5 +820,86 @@ func TestEveryScanTypeStartsOnANode(t *testing.T) {
 		if err := start(&db.ScanRecord{ScanType: name, Target: "root-" + name}, &db.ScanLaunchSpec{ScanID: "s1", Kind: scanLaunchKindPipeline, Name: name, Body: string(raw)}); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestANewNodeUsesTheKeyOfTheLastOne(t *testing.T) {
+	withTestNodes(t)
+	if _, err := addScanNode("tester", "one", "127.0.0.1", 0, "", ""); err == nil || !strings.Contains(err.Error(), "first node") {
+		t.Fatalf("a first node without a key: %v", err)
+	}
+	n := startTestNode(t)
+	oneID := n.add(t, "one")
+	id, err := addScanNode("tester", "two", "127.0.0.1", n.addr.Port, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var node *db.ScanNode
+	waitFor(t, "the check of the new node", func() bool {
+		node, err = db.GetScanNode(id)
+		return err == nil && node.LastCheckAt != nil
+	})
+	if !node.Healthy || node.User != "root" {
+		t.Errorf("healthy %v, user %q, error %q", node.Healthy, node.User, node.LastCheckError)
+	}
+	one, err := db.GetScanNode(oneID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.SSHKey == node.SSHKey {
+		t.Error("the key must be sealed for its own node")
+	}
+}
+
+// Sweeps spread over nodes by the full scans each may run, whatever else runs there.
+func TestABigNodeTakesMoreFullScans(t *testing.T) {
+	withTestNodes(t)
+	var ids []int64
+	for _, label := range []string{"small", "big"} {
+		id, err := db.InsertScanNode(db.ScanNode{Label: label, Host: "127.0.0.1", Port: 22, User: "root", SSHKey: "x", Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	big, err := db.GetScanNode(ids[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{0, 5} {
+		if err := setScanNodeFullScans("tester", big, n); err == nil {
+			t.Errorf("%d full scans were taken", n)
+		}
+	}
+	if err := setScanNodeFullScans("tester", big, 4); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sweepSlots.SetLimit(1) })
+	if sizeSweepSlots(); sweepSlots.Limit() != 5 {
+		t.Errorf("%d places for full scans, not 5", sweepSlots.Limit())
+	}
+	got := map[int64]int{}
+	take := func(batch bool) {
+		t.Helper()
+		short, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		n, err := takeNode(short, "", batch, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[n.ID]++
+		t.Cleanup(func() { giveNodeBack(n.ID, batch) })
+	}
+	for range 5 {
+		take(true)
+	}
+	if got[ids[0]] != 1 || got[ids[1]] != 4 {
+		t.Errorf("small %d, big %d", got[ids[0]], got[ids[1]])
+	}
+	// Each keeps a place for another scan.
+	take(false)
+	take(false)
+	if got[ids[0]] != 2 || got[ids[1]] != 5 {
+		t.Errorf("with two more scans: small %d, big %d", got[ids[0]], got[ids[1]])
 	}
 }

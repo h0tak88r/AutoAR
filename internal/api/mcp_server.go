@@ -261,7 +261,7 @@ var mcpTools = []mcpTool{
 			"repeat":   map[string]any{"type": "string", "enum": []string{"once", "daily", "weekly", "biweekly", "monthly", "quarterly", "yearly"}, "description": "default once"},
 		}, "id")},
 	{Name: "list_scans",
-		Description: "Scans, active first (queued, running, paused — a queued scan is waiting for a free scan slot and starts on its own), then finished ones, newest first. Each row: scan_id, type, target, status, name, description. The first line counts running and queued scans.",
+		Description: "Scans, active first (queued, running, paused — a queued scan is waiting for a free scan slot and starts on its own), then finished ones, newest first. Each row: scan_id, type, target, status, name, description; a nuclei sweep over all hosts also has hosts_done and hosts_total, and waits_for_turn while it waits behind other full sweeps (one runs per scan node). The first line counts running and queued scans.",
 		InputSchema: obj(map[string]any{
 			"limit":  intProp("max rows (default 20, max 200)"),
 			"status": strProp("active | finished | queued | running | paused | completed | failed | cancelled | timed_out"),

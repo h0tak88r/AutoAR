@@ -686,6 +686,9 @@ func (p *PostgresDB) InitSchema() error {
 			last_check_error TEXT NOT NULL DEFAULT '',
 			created_at       TIMESTAMP DEFAULT NOW()
 		)`)
+	if err := p.addColumn("scan_nodes", "full_scans", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+		return fmt.Errorf("failed to add full_scans to scan_nodes: %v", err)
+	}
 
 	if os.Getenv("AUTOAR_SILENT") != "true" {
 		logger.GetLogger().Info("[OK] Database schema initialized")
@@ -2630,12 +2633,12 @@ func (p *PostgresDB) EnabledAnthropicKeyTokens() ([]AnthropicKeyToken, error) {
 
 // ── Scan nodes ───────────────────────────────────────────────────────────────
 
-const scanNodeCols = `id, label, host, port, ssh_user, ssh_key, host_key, enabled, healthy, version, pulled_image, last_check_at, last_check_error, created_at`
+const scanNodeCols = `id, label, host, port, ssh_user, ssh_key, host_key, enabled, healthy, version, pulled_image, last_check_at, last_check_error, created_at, full_scans`
 
 func scanPgNode(s interface{ Scan(...any) error }) (ScanNode, error) {
 	var n ScanNode
 	err := s.Scan(&n.ID, &n.Label, &n.Host, &n.Port, &n.User, &n.SSHKey, &n.HostKey,
-		&n.Enabled, &n.Healthy, &n.Version, &n.PulledImage, &n.LastCheckAt, &n.LastCheckError, &n.CreatedAt)
+		&n.Enabled, &n.Healthy, &n.Version, &n.PulledImage, &n.LastCheckAt, &n.LastCheckError, &n.CreatedAt, &n.FullScans)
 	return n, err
 }
 
@@ -2658,13 +2661,18 @@ func (p *PostgresDB) ListScanNodes() ([]ScanNode, error) {
 
 func (p *PostgresDB) InsertScanNode(n ScanNode) (int64, error) {
 	var id int64
-	err := p.pool.QueryRow(p.ctx, `INSERT INTO scan_nodes (label, host, port, ssh_user, ssh_key, enabled) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-		n.Label, n.Host, n.Port, n.User, n.SSHKey, n.Enabled).Scan(&id)
+	err := p.pool.QueryRow(p.ctx, `INSERT INTO scan_nodes (label, host, port, ssh_user, ssh_key, enabled, full_scans) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+		n.Label, n.Host, n.Port, n.User, n.SSHKey, n.Enabled, max(n.FullScans, 1)).Scan(&id)
 	return id, err
 }
 
 func (p *PostgresDB) SetScanNodeEnabled(id int64, enabled bool) error {
 	_, err := p.pool.Exec(p.ctx, `UPDATE scan_nodes SET enabled = $2 WHERE id = $1`, id, enabled)
+	return err
+}
+
+func (p *PostgresDB) SetScanNodeFullScans(id int64, n int) error {
+	_, err := p.pool.Exec(p.ctx, `UPDATE scan_nodes SET full_scans = $2 WHERE id = $1`, id, n)
 	return err
 }
 

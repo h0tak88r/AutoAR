@@ -411,7 +411,7 @@
  edit: fields(field({ id: 'bb-hunter-id-input', label: 'Your name at the platforms', hint: cfg.bb_hunter_id || 'e.g. your HackerOne handle' })) + actions(saveButton('saveBBHunterID()')),
  })))}
  ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}
- ${group('Scan Nodes', scanNodesSection(), { act: button('Add node', 'showScanNodeForm()'), about: 'Other servers that run your scans. While one is on, every scan runs there and none on this server. Hunts are not affected.' })}`)}
+ ${group('Scan Nodes', scanNodesSection(), { act: button('Add node', 'showScanNodeForm()'), about: 'Other servers that run your scans. While one is on, every scan runs there and none on this server. Hunts are not affected. A full scan needs about 0.5 GB of memory and half a processor core all the time: give a small server one.' })}`)}
 
  ${section('hunts', 'AutoAi', about('What every hunt may use, and the settings of the hunt engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
  ${group('AutoAi engine', card(huntRows()))}`)}
@@ -2195,6 +2195,7 @@
  showScanNodeForm,
  saveScanNode,
  toggleScanNode,
+ setScanNodeFullScans,
  deleteScanNode,
  checkScanNode,
  };
@@ -2492,7 +2493,7 @@
  // name and about are the user's own words, act are the calls of its buttons.
  const listRow = (name, chips, about, act, bad = '') => row({ name: escValue(name), chips,
    about: escValue(about) + (bad ? `<div class="is-bad" role="alert">${escValue(bad)}</div>` : ''),
-   act: act.map(([text, run, cls]) => button(text, run, cls)).join('') });
+   act: act.map((a) => (typeof a === 'string' ? a : button(...a))).join('') });
  const lastUsed = (at) => (at ? `Last used ${new Date(at).toLocaleString()}` : 'Never used');
 
  // ── Scan nodes: other servers that run the scans ────────────────────────────
@@ -2502,7 +2503,7 @@
 
  function scanNodesSection() {
    return `<div class="st-card">
-     ${addForm('scan-node-form', 'saveScanNode', note('The server needs Docker and about 5 GB of free disk. Use a key without a passphrase, made for this node only.'),
+     ${addForm('scan-node-form', 'saveScanNode', note('The server needs Docker and about 5 GB of free disk. Use a key without a passphrase, made for scan nodes only.'),
        field({ id: 'sn-label', label: 'Label', hint: 'e.g. scanner-1' }), field({ id: 'sn-host', label: 'Host', hint: '203.0.113.10' }),
        field({ id: 'sn-port', label: 'SSH port', type: 'number', value: '22' }), field({ id: 'sn-user', label: 'SSH user', value: 'root' }),
        field({ id: 'sn-key', label: 'SSH private key', lines: 4, hint: '-----BEGIN OPENSSH PRIVATE KEY-----' }))}
@@ -2510,9 +2511,16 @@
    </div>`;
  }
 
+ // The node added last: a new one can use its key.
+ const lastScanNode = () => scanNodes.reduce((a, b) => (a && a.id > b.id ? a : b), null);
+
  function showScanNodeForm() {
    const form = document.getElementById('scan-node-form');
    form.hidden = !form.hidden;
+   const last = lastScanNode();
+   if (form.hidden || !last) return;
+   document.getElementById('sn-key').placeholder = `Leave empty to use the key of "${last.label}"`;
+   document.getElementById('sn-user').value = last.user;
  }
 
  // What a node is doing: [text, class of the chip].
@@ -2527,7 +2535,9 @@
 
  function scanNodeRow(n) {
    const checked = n.last_check_at ? ` · checked ${new Date(n.last_check_at).toLocaleString()}` : '';
+   const places = [1, 2, 3, 4].map(i => `<option value="${i}" ${i === n.full_scans ? 'selected' : ''}>${i} full scan${i > 1 ? 's' : ''} at once</option>`).join('');
    return listRow(n.label, chip(...scanNodeState(n)), `${n.user}@${n.host}:${n.port}${checked}`, [
+     `<select aria-label="Full scans at once on ${escValue(n.label)}" onchange="window.SettingsPage.setScanNodeFullScans(${Number(n.id)}, this.value)">${places}</select>`,
      ['Check', `checkScanNode(${Number(n.id)})`],
      [n.enabled ? 'Disable' : 'Enable', `toggleScanNode(${Number(n.id)})`],
      ['Remove', `deleteScanNode(${Number(n.id)})`, 'btn-ghost is-danger']], n.last_check_error);
@@ -2553,7 +2563,8 @@
    const port = parseInt(document.getElementById('sn-port').value, 10) || 22;
    const user = document.getElementById('sn-user').value.trim() || 'root';
    const ssh_key = document.getElementById('sn-key').value.trim();
-   if (!label || !host || !ssh_key) { window.showToast('error', 'Missing', 'Label, host and SSH key are required.'); return; }
+   if (!label || !host) { window.showToast('error', 'Missing', 'Label and host are required.'); return; }
+   if (!ssh_key && !lastScanNode()) { window.showToast('error', 'Missing', 'The first node needs an SSH key.'); return; }
    try {
      await window.apiPost('/api/scan-nodes', { label, host, port, user, ssh_key });
      closeForm('scan-node-form');
@@ -2562,6 +2573,16 @@
    } catch (e) {
      window.showToast('error', 'Not saved', e.message || String(e));
    }
+ }
+
+ async function setScanNodeFullScans(id, value) {
+   try {
+     await window.apiPost(`/api/scan-nodes/${id}/full-scans`, { full_scans: Number(value) });
+     window.showToast('success', 'Saved', 'Waiting full scans start by themselves when there is room.');
+   } catch (e) {
+     window.showToast('error', 'Not saved', e.message || String(e));
+   }
+   loadScanNodes();
  }
 
  async function toggleScanNode(id) {

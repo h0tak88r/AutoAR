@@ -112,3 +112,20 @@ test('Pause is offered only where the scan can go on from a point, and can be ta
   const badge = (s) => w.ScansPage.scanItemHtml({ scan_id: 's1', scan_type: 'nuclei', target: 'x', ...s }).match(/class="badge[^>]*>\s*([^<]*)</)[1];
   assert.deepEqual([badge({ status: 'running', can_pause: true }), badge({ status: 'running', pause_requested: true }), badge({ status: 'paused' })], ['* live', 'pausing…', 'paused']);
 });
+
+test('a full scan shows its hosts, or that it waits for its turn, instead of "Starting up"', () => {
+  const card = (s) => load().ScansPage.scanItemHtml({ scan_id: 's', scan_type: 'nuclei', target: 'global-subdomains', status: 'running', ...s });
+  const runs = card({ hosts_done: 575000, hosts_total: 638742 });
+  assert.match(runs, /575,000 of 638,742 hosts done \(90%\)/);
+  assert.match(runs, /\* live/);
+  assert.doesNotMatch(runs, /Starting up|Waiting/);
+  const waits = card({ hosts_done: 300000, hosts_total: 638742, waits_for_turn: true });
+  assert.match(waits, /Waiting for its turn · 300,000 of 638,742 hosts done \(46%\)/);
+  assert.match(waits, />waiting</);
+  assert.doesNotMatch(waits, /\* live/);
+  assert.match(card({ waits_for_turn: true }), />Waiting for its turn</);
+  assert.match(card({}), /Starting up/);
+  // Odd numbers never show more than all, or code.
+  assert.match(card({ hosts_done: 12, hosts_total: 10 }), /10 of 10 hosts done \(100%\)/);
+  assert.doesNotMatch(card({ hosts_done: EVIL, hosts_total: EVIL }), /<img|NaN/);
+});

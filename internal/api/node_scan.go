@@ -36,7 +36,7 @@ import (
 )
 
 const (
-	scansPerNode   = 2 // these are small servers
+	maxFullScans   = 4 // full scans one node may be set to run at once
 	nodeImageEnv   = "AUTOAR_NODE_IMAGE"
 	apiTestsFolder = "global-subdomains/api-tests"
 
@@ -309,12 +309,32 @@ func nodeConfig(job *scannode.Job) error {
 // ── Finding a node and running the job there ─────────────────────────────────
 
 var (
-	nodeLoadMu sync.Mutex
-	nodeLoad   = map[int64]int{} // jobs per node
+	nodeLoadMu  sync.Mutex
+	nodeLoad    = map[int64]int{} // jobs per node
+	nodeBatches = map[int64]int{} // of these, batches of nuclei sweeps
 )
 
-// takeNode waits for a free place on a node that was not tried yet.
-func takeNode(ctx context.Context, scanID string, tried map[int64]error) (*db.ScanNode, error) {
+// nodePlaces is how many jobs a node takes: its full scans and one other scan.
+func nodePlaces(n *db.ScanNode) int { return n.FullScans + 1 }
+
+// betterNode says whether a job goes to a rather than to b: to one that works, for a batch
+// of a sweep to one with room for another full scan, then to the one with more free room.
+func betterNode(a, b *db.ScanNode, batch bool) bool {
+	if a.Healthy != b.Healthy {
+		return a.Healthy
+	}
+	if batch {
+		roomA, roomB := nodeBatches[a.ID] < a.FullScans, nodeBatches[b.ID] < b.FullScans
+		if roomA != roomB {
+			return roomA
+		}
+	}
+	return nodeLoad[a.ID]*nodePlaces(b) < nodeLoad[b.ID]*nodePlaces(a)
+}
+
+// takeNode waits for a free place on a node that was not tried yet. batch: the job is a
+// batch of a nuclei sweep.
+func takeNode(ctx context.Context, scanID string, batch bool, tried map[int64]error) (*db.ScanNode, error) {
 	for told := false; ; {
 		nodes, err := enabledScanNodes()
 		if err != nil {
@@ -329,15 +349,18 @@ func takeNode(ctx context.Context, scanID string, tried map[int64]error) (*db.Sc
 				continue
 			}
 			left++
-			if nodeLoad[n.ID] >= scansPerNode {
+			if nodeLoad[n.ID] >= nodePlaces(n) {
 				continue
 			}
-			if best == nil || n.Healthy && !best.Healthy || n.Healthy == best.Healthy && nodeLoad[n.ID] < nodeLoad[best.ID] {
+			if best == nil || betterNode(n, best, batch) {
 				best = n
 			}
 		}
 		if best != nil {
 			nodeLoad[best.ID]++
+			if batch {
+				nodeBatches[best.ID]++
+			}
 		}
 		nodeLoadMu.Unlock()
 		if best != nil {
@@ -369,9 +392,14 @@ func noNode(nodes []db.ScanNode, tried map[int64]error) error {
 	return fmt.Errorf("no scan node can take this scan (%s). It did not run on this server either", strings.Join(why, "; "))
 }
 
-func giveNodeBack(id int64) {
+func giveNodeBack(id int64, batch bool) {
 	nodeLoadMu.Lock()
 	defer nodeLoadMu.Unlock()
+	if batch {
+		if nodeBatches[id]--; nodeBatches[id] <= 0 {
+			delete(nodeBatches, id)
+		}
+	}
 	if nodeLoad[id]--; nodeLoad[id] <= 0 {
 		delete(nodeLoad, id)
 	}
@@ -400,17 +428,18 @@ func runNodeJob(ctx context.Context, job *scannode.Job, files map[string]string,
 		return err
 	}
 	tried := map[int64]error{}
+	batch := job.Kind == scannode.KindNuclei
 	for {
-		node, err := takeNode(ctx, job.ScanID, tried)
+		node, err := takeNode(ctx, job.ScanID, batch, tried)
 		if err != nil {
 			return err
 		}
 		if _, err := packed.Seek(0, io.SeekStart); err != nil {
-			giveNodeBack(node.ID)
+			giveNodeBack(node.ID, batch)
 			return err
 		}
 		began, err := runOnNode(ctx, node, *job, packed, take)
-		giveNodeBack(node.ID)
+		giveNodeBack(node.ID, batch)
 		if err == nil || began || ctx.Err() != nil {
 			return err
 		}

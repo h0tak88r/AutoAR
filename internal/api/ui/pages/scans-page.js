@@ -111,6 +111,10 @@
  const isActive = ['queued', 'running', 'starting', 'paused', 'cancelling'].includes(statusRaw);
  const showProgress = ['running', 'starting'].includes(statusRaw);
  const noPhaseYet = showProgress && currentPhase === 0 && !phaseName;
+ // Full scans take turns: hosts_done/hosts_total say how far one is, waits_for_turn that others go first.
+ const waitsForTurn = showProgress && !!s.waits_for_turn;
+ const hostsTotal = Number(s.hosts_total) || 0;
+ const hostsDone = Math.min(Number(s.hosts_done) || 0, hostsTotal);
  // Only a sweep over all hosts can pause (can_pause); it stops after the
  // batch it is running, and until then the pause can be taken back.
  const pausing = !!s.pause_requested;
@@ -119,6 +123,7 @@
  if (statusRaw === 'queued') badge = '<span class="badge badge-starting" title="Starts by itself when a scan slot is free">queued</span>';
  else if (statusRaw === 'paused') badge = '<span class="badge badge-starting"> paused</span>';
  else if (pausing) badge = '<span class="badge badge-starting" title="It pauses when the batch it is running now is done">pausing…</span>';
+ else if (waitsForTurn) badge = '<span class="badge badge-starting" title="All places for full scans are taken. This one starts by itself when it is its turn">waiting</span>';
  else if (statusRaw === 'cancelling') badge = '<span class="badge badge-starting">⋯ stopping</span>';
  else if (isActive) badge = '<span class="badge badge-running" style="animation:pulse 1.4s ease-in-out infinite">* live</span>';
 
@@ -156,7 +161,16 @@
 
  let progressBlock = '';
  if (showProgress) {
- if (noPhaseYet) {
+ if (noPhaseYet && (hostsTotal || waitsForTurn)) {
+ const share = hostsTotal ? Math.floor((hostsDone / hostsTotal) * 100) : 0;
+ const n = (v) => v.toLocaleString('en-US');
+ const said = [waitsForTurn ? 'Waiting for its turn' : '', hostsTotal ? `${n(hostsDone)} of ${n(hostsTotal)} hosts done (${share}%)` : ''].filter(Boolean).join(' · ');
+ progressBlock = `
+ <div style="margin-top:10px;background:var(--bg-raise);border-radius:6px;height:6px;overflow:hidden">
+ <div style="height:100%;width:${share}%;background:var(--accent-cyan);border-radius:6px;transition:width .4s ease"></div>
+ </div>
+ <div style="font-size:11px;color:var(--text-muted);margin-top:5px">${said}</div>`;
+ } else if (noPhaseYet) {
  progressBlock = `<div class="progress-bar indeterminate" style="margin-top:10px"><div class="progress-fill" style="width:40%"></div></div><div style="font-size:11px;color:var(--text-muted);margin-top:5px">Starting up…</div>`;
  } else {
  const barColor = errorCount > 0 ? '#f59e0b' : 'var(--accent-cyan)';

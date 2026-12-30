@@ -1146,9 +1146,14 @@ Hosting providers suspend servers that send scan traffic. **Settings ▸ Scans &
   nodes off, scans run here again.
 - Logs, live hits and result files come back while a scan runs, and nothing stays on the node. Cancel stops
   it there. A nuclei sweep sends one batch after the other, so Pause and Resume work as always.
+- A node runs one nuclei sweep over all hosts at a time, or up to four if you say so on its row. Each needs about
+  0.5 GB of memory and half a processor core all the time. The other sweeps wait for their turn, and the Scans
+  page shows how many hosts each has done.
 - Each scan gets a database login of its own through the SSH connection. It reads and writes targets,
   subdomains and ports, and is dropped after the scan. It cannot read settings, users, findings, platform
   accounts or money. The API keys a scan uses (Shodan, GitHub …) go with it, so use servers you trust.
+- A new node without a key uses the key of the node added last, so several servers with the same public key are
+  added by name and address alone.
 - The SSH keys are stored encrypted, which needs `AUTOAR_HUNT_SECRET`. A node whose host key changes is
   refused until you remove it and add it again.
 - Still sent from this server: hunts, the monitors, the fingerprinting of live hosts and re-checks of findings.
