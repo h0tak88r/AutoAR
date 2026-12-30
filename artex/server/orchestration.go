@@ -51,6 +51,7 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	tools = append(tools, s.sessionTools(ctx)...)
 	tools = append(tools, s.signInTools(ctx)...)
 	tools = append(tools, s.recordsTools(ctx)...)
+	tools = append(tools, s.captchaTools(ctx)...)
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
 	if agent.SandboxContextMissing(ctx) {

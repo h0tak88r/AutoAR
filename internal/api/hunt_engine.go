@@ -12,6 +12,7 @@ func registerHuntEngineRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	registerGmailRoutes(r, auth)       // the Gmail for sign-ups, in Settings
 	registerHuntSignupRoutes(r, auth)  // addresses of it for a hunt, and their mails
 	registerBrowserLinkRoutes(r, auth) // the operator's own browser, linked to a hunt
+	registerHuntCaptchaRoutes(r)       // the CAPTCHA solver for the engine's workers
 	registerHuntRecordRoutes(r)        // what its agents look up of their program
 	registerHuntBridgeRoutes(r, auth)  // status, programs, new hunts
 }
