@@ -419,6 +419,8 @@ type ScanRecord struct {
 	HostsDone    int  `json:"hosts_done,omitempty"`
 	HostsTotal   int  `json:"hosts_total,omitempty"`
 	WaitsForTurn bool `json:"waits_for_turn,omitempty"`
+	// RunFirst: it waits, and someone put it before all others that do.
+	RunFirst bool `json:"run_first,omitempty"`
 }
 
 // ScanArtifact is a result file of a scan; scan_files.go holds its content.

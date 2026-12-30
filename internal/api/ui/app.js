@@ -144,6 +144,10 @@ async function pauseScan(scanID) {
   return callPageMethod('ScanActionsPage', 'pauseScan', [scanID]);
 }
 
+async function runScanFirst(scanID) {
+  return callPageMethod('ScanActionsPage', 'runScanFirst', [scanID]);
+}
+
 async function resumePausedScan(scanID) {
   return callPageMethod('ScanActionsPage', 'resumePausedScan', [scanID]);
 }

@@ -332,6 +332,7 @@ var mcpTools = []mcpTool{
 			"targeted":       map[string]any{"type": "boolean", "description": "type=nuclei: auto-target by the template's own technology tags — run only on live hosts whose fingerprint matches (minutes, outside the full-sweep queue). Use when you don't want to name the product yourself."},
 			"webhook":        strProp("type=nuclei with a template, type=swagger: this scan's own webhook (the whole https address; it gets Discord's message format). Its messages (started, hits, finished) go there instead of the usual channel; a resume and a rescan keep it"),
 			"queue":          map[string]any{"type": "boolean", "description": "type=nuclei without hosts: wait behind a running full-corpus sweep instead of failing"},
+			"run_first":      boolProp("start before every scan that waits, as scan_control run_first does. For a sweep over all hosts a running one makes room after its current batch and goes on later"),
 			"corpus":         map[string]any{"type": "boolean", "description": "type=ports, csp_gadget or pipeline with a blank target: confirm a scan of EVERY live host of EVERY program in the database (it has no scope filter). Omit it and give a root domain in target to stay in one program's scope"},
 			"urls":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("swagger: several documents or pages in one scan, at most %d (with or instead of target)", swaggerMaxURLs)},
 			"changes":        boolProp("swagger: also send the POST, PUT, PATCH and DELETE requests of the document (default false). They can change data on the target: only when the person you work for wants that"),
@@ -439,9 +440,9 @@ var mcpTools = []mcpTool{
 	mcpTasksTool,
 	scheduleTool(),
 	{Name: "scan_control",
-		Description: "Control one scan by scan_id. action=cancel | pause (a nuclei sweep over all hosts: it stops when the batch it is running is done, keeps its place, frees its scan slot and stays paused over restarts; scans with can_pause=true) | resume (a paused scan goes on where it stopped; before the pause has begun, it takes the pause back) | rescan (run a finished or failed domain_run, subdomain_run, mcp_discovery, dns_cf1016, firebase or whole-corpus nuclei scan again with the same options, as a new scan; start every other type again with run_scan) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit | delete. edit sets the dashboard title/description (name, description; omit to keep, empty string clears) and, with an admin token, private. delete takes away a scan that is over with its result files; the domains, subdomains and findings stay.",
+		Description: "Control one scan by scan_id. action=cancel | pause (a nuclei sweep over all hosts: it stops when the batch it is running is done, keeps its place, frees its scan slot and stays paused over restarts; scans with can_pause=true) | resume (a paused scan goes on where it stopped; before the pause has begun, it takes the pause back) | run_first (a queued or waiting scan starts before all others that wait; for a sweep over all hosts a running one makes room after its current batch and goes on later) | rescan (run a finished or failed domain_run, subdomain_run, mcp_discovery, dns_cf1016, firebase or whole-corpus nuclei scan again with the same options, as a new scan; start every other type again with run_scan) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit | delete. edit sets the dashboard title/description (name, description; omit to keep, empty string clears) and, with an admin token, private. delete takes away a scan that is over with its result files; the domains, subdomains and findings stay.",
 		InputSchema: obj(map[string]any{
-			"action":      strProp("cancel | pause | resume | rescan | resume_run | edit | delete"),
+			"action":      strProp("cancel | pause | resume | run_first | rescan | resume_run | edit | delete"),
 			"scan_id":     strProp("scan id"),
 			"name":        strProp("new title (action=edit)"),
 			"description": strProp("new description (action=edit)"),
@@ -680,7 +681,7 @@ func mcpNewNotReady(status string) error {
 // below, never a new entry in mcpTools.
 var mcpAliases = map[string]map[string]string{
 	"scan_control": {
-		"cancel": "cancel_scan", "pause": "pause_scan", "resume": "resume_scan", "edit": "edit_scan",
+		"cancel": "cancel_scan", "pause": "pause_scan", "resume": "resume_scan", "edit": "edit_scan", "run_first": "run_scan_first",
 		"rescan": "rescan_scan", "resume_run": "resume_scan_run", "delete": "delete_scan",
 	},
 	"settings": {
@@ -1542,6 +1543,12 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		return mcpText(msg)
+	case "run_scan_first":
+		msg, err := runScanFirst(getStr("scan_id"))
+		if err != nil {
+			return mcpErr(err)
+		}
+		return mcpText(msg)
 	case "rescan_scan":
 		return mcpScanPageAction(apiRescan, getStr("scan_id"), role)
 	case "resume_scan_run":
@@ -1947,6 +1954,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 				return mcpErr(fmt.Errorf("scan %s launched but NOT marked private: %w", scanID, err))
 			}
 			msg += " — private: admins only"
+		}
+		if first, _ := args["run_first"].(bool); first {
+			if _, err := runScanFirst(scanID); err != nil {
+				msg += " — it waits in line like the others: " + err.Error()
+			}
 		}
 		return mcpText(msg + " (scan_id: " + scanID + ")" + mcpLaunchState(scanID))
 	}

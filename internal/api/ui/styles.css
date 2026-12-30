@@ -4103,8 +4103,8 @@ button.tri-chip.fx-toggle:disabled { opacity: 0.6; cursor: progress; }
   font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.5; white-space: pre; color: var(--text-primary);
 }
 .scan-private-badge { background: var(--accent-amber-dim); color: var(--accent-amber); font-size: 10px; padding: 2px 8px; }
-.sm-private { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: var(--text-secondary); cursor: pointer; margin-top: 4px; }
-.sm-private input { margin-top: 2px; }
+.sm-private, .sm-check { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: var(--text-secondary); cursor: pointer; margin-top: 4px; }
+.sm-private input, .sm-check input { margin-top: 2px; }
 
 /* Scheduled scans: the "when" part of the New scan window, the list on Scans. */
 .ss-when { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }

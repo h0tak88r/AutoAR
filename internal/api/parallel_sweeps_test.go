@@ -109,3 +109,52 @@ func TestASweepShowsItsHosts(t *testing.T) {
 		t.Errorf("after its end: %d of %d", rec.HostsDone, rec.HostsTotal)
 	}
 }
+
+// A full scan that someone puts first gets the place of the running one after its batch.
+// Then that one goes on, before the one that waited all along.
+func TestAFullScanThatIsPutFirst(t *testing.T) {
+	ran, next := pauseSweep(t)
+	one := startPauseSweep(t)
+	batch(t, ran)
+	waits := func(id string) bool { return scanStatus(id) == "running" && pauseShown(t, id).WaitsForTurn }
+	two := startPauseSweep(t)
+	waitFor(t, "the second one to wait", func() bool { return waits(two) })
+	three := startPauseSweep(t)
+	waitFor(t, "the third one to wait", func() bool { return waits(three) })
+	if text, bad := control(t, "run_first", three); bad || !strings.Contains(text, "It runs next") {
+		t.Fatal(text)
+	}
+	if !pauseShown(t, three).RunFirst || pauseShown(t, two).RunFirst || pauseShown(t, one).RunFirst {
+		t.Error("only the third one goes first")
+	}
+
+	next <- struct{}{}
+	if got := batch(t, ran); got != "https://a https://b" || !waits(two) {
+		t.Fatalf("the third one did not start: %q", got)
+	}
+	waitFor(t, "the first one to make room", func() bool { return waits(one) && !waits(three) })
+	for range 2 {
+		next <- struct{}{}
+		if batch(t, ran); waits(three) {
+			t.Fatal("it made room for one that waits")
+		}
+	}
+	next <- struct{}{}
+	if got := batch(t, ran); got != "https://c https://d" || !waits(two) {
+		t.Fatalf("the first one did not go on: %q", got)
+	}
+	for range 4 { // two batches of the first one, three of the second
+		next <- struct{}{}
+		batch(t, ran)
+	}
+	next <- struct{}{}
+	for _, id := range []string{one, two, three} {
+		waitFor(t, "all to end", func() bool { return scanStatus(id) == "completed" })
+	}
+	if n, used := globalSweepActive.Load(), sweepSlots.Used(); n != 0 || used != 0 {
+		t.Errorf("left: %d sweeps, %d places", n, used)
+	}
+	if text, bad := control(t, "run_first", three); !bad || !strings.Contains(text, "does not wait any more: it is completed") {
+		t.Errorf("a scan that is over: %s", text)
+	}
+}

@@ -38,7 +38,7 @@ type ScanLaunchSpec struct {
 var launchReady lazyTables
 
 func scanLaunchDB() (triageConn, error) {
-	return launchReady.open("scan launch specs", []string{scanLaunchSpecsSchema})
+	return launchReady.open("scan launch specs", []string{scanLaunchSpecsSchema, scanRunFirstSchema})
 }
 
 // SaveScanLaunchSpec stores (or replaces) how a scan was started.
@@ -77,10 +77,13 @@ func GetScanLaunchSpec(scanID string) (*ScanLaunchSpec, error) {
 	return out, err
 }
 
-// DeleteScanLaunchSpec drops a scan's spec (the scan was deleted).
+// DeleteScanLaunchSpec drops a scan's spec and its run-first mark (the scan was deleted).
 func DeleteScanLaunchSpec(scanID string) error {
 	c, err := scanLaunchDB()
 	if err != nil {
+		return err
+	}
+	if err := c.exec(`DELETE FROM scan_run_first WHERE scan_id = ?`, strings.TrimSpace(scanID)); err != nil {
 		return err
 	}
 	return c.exec(`DELETE FROM scan_launch_specs WHERE scan_id = ?`, strings.TrimSpace(scanID))

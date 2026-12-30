@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/scanner/chaos"
 )
 
@@ -381,20 +382,42 @@ func TestAcquireGlobalSweepQueues(t *testing.T) {
 	}
 }
 
-// A sweep hands the slot over between two batches only to a sweep with
-// priority (a template a person approved), and goes on after it.
-func TestYieldGlobalSweepLetsAnApprovedTemplateGoFirst(t *testing.T) {
-	release, err := acquireGlobalSweepFor("sweep-long", false)
+// A sweep hands its place over between two batches only to a sweep that goes
+// first (a person put it there, or approved its template), and goes on after it,
+// before one that waits since longer.
+func TestARunningSweepMakesRoomForOneThatGoesFirst(t *testing.T) {
+	withTestDB(t)
+	release, err := acquireGlobalSweep("sweep-long")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if release, err = yieldGlobalSweep("sweep-long", release); err != nil || globalSweepActive.Load() != 1 {
 		t.Fatalf("nobody waits, so it must keep the slot: %v, active %d", err, globalSweepActive.Load())
 	}
+	inLine := func(n int) func() bool {
+		return func() bool { sweepSlots.mu.Lock(); defer sweepSlots.mu.Unlock(); return len(sweepSlots.waiters) == n }
+	}
+	other := make(chan struct{})
+	go func() {
+		defer close(other)
+		r, err := acquireGlobalSweep("sweep-other")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		r()
+	}()
+	waitFor(t, "the other one to wait", inLine(1))
+	if release, err = yieldGlobalSweep("sweep-long", release); err != nil || inLine(0)() {
+		t.Fatalf("it made room for a sweep that waits in line: %v", err)
+	}
+	if err := db.SetScanRunFirst("sweep-approved"); err != nil {
+		t.Fatal(err)
+	}
 	started, finish, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ended)
-		r, err := acquireGlobalSweepFor("sweep-approved", true)
+		r, err := acquireGlobalSweep("sweep-approved")
 		if err != nil {
 			t.Error(err)
 			return
@@ -403,12 +426,11 @@ func TestYieldGlobalSweepLetsAnApprovedTemplateGoFirst(t *testing.T) {
 		<-finish
 		r()
 	}()
-	for deadline := time.Now().Add(5 * time.Second); globalSweepPriority.Load() == 0; {
-		if time.Now().After(deadline) {
-			t.Fatal("the approved sweep never queued")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitFor(t, "the approved sweep to be first in line", func() bool {
+		sweepSlots.mu.Lock()
+		defer sweepSlots.mu.Unlock()
+		return len(sweepSlots.waiters) == 2 && sweepSlots.waiters[0].id == "sweep-approved"
+	})
 	back := make(chan func(), 1)
 	go func() {
 		again, err := yieldGlobalSweep("sweep-long", release)
@@ -424,9 +446,16 @@ func TestYieldGlobalSweepLetsAnApprovedTemplateGoFirst(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(finish)
-	(<-back)()
+	again := <-back
+	select {
+	case <-other:
+		t.Fatal("the other one went before the sweep that made room")
+	default:
+	}
+	again()
+	<-other
 	<-ended
-	if a, p := globalSweepActive.Load(), globalSweepPriority.Load(); a != 0 || p != 0 {
-		t.Fatalf("active %d, priority %d after both ended", a, p)
+	if a, u := globalSweepActive.Load(), sweepSlots.Used(); a != 0 || u != 0 {
+		t.Fatalf("active %d, places %d after all ended", a, u)
 	}
 }

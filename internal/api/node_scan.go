@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path"
@@ -162,11 +163,17 @@ func nucleiTemplateRun(ctx context.Context, targetFile, templatePath, outPath st
 		return err
 	}
 	defer out.Close()
+	var before, now map[string]bool // the hits of the tries before, and of this one
 	take := &nodeResults{scanID: id, onEvent: func(line []byte) error {
 		event, err := nuclei.ReadEventLine(line)
 		if err != nil {
 			return fmt.Errorf("unreadable hit from the node: %w", err)
 		}
+		hit := strings.Join([]string{event.TemplateID, event.MatcherName, event.ExtractorName, event.Matched}, "\n")
+		if before[hit] {
+			return nil
+		}
+		now[hit] = true
 		if _, err := out.Write(append(line, '\n')); err != nil {
 			return err
 		}
@@ -175,8 +182,22 @@ func nucleiTemplateRun(ctx context.Context, targetFile, templatePath, outPath st
 		}
 		return nil
 	}}
-	return runNodeJob(ctx, &job, files, take)
+	for try := 1; ; try++ {
+		before, now = now, maps.Clone(now)
+		if now == nil {
+			now = map[string]bool{}
+		}
+		err := runNodeJob(ctx, &job, files, take)
+		if !errors.Is(err, scannode.ErrKilled) || try == batchTries || ctx.Err() != nil {
+			return err
+		}
+		job.Threads = max(1, job.Threads/2) // so fewer answers are in memory at once
+		nodeSay(id, "[WARN] %v. This batch runs again with %d hosts at once", err, job.Threads)
+	}
 }
+
+// batchTries is how often a batch runs that the node kills for its memory.
+const batchTries = 4
 
 // appendToResult opens a file of the results folder to add to it. The path cannot lead out of
 // that folder, whatever is in it.
@@ -335,6 +356,10 @@ func betterNode(a, b *db.ScanNode, batch bool) bool {
 // takeNode waits for a free place on a node that was not tried yet. batch: the job is a
 // batch of a nuclei sweep.
 func takeNode(ctx context.Context, scanID string, batch bool, tried map[int64]error) (*db.ScanNode, error) {
+	over := 0 // a scan that goes first does not wait for a place
+	if scanRunsFirst(scanID) {
+		over = runFirstExtra
+	}
 	for told := false; ; {
 		nodes, err := enabledScanNodes()
 		if err != nil {
@@ -349,7 +374,7 @@ func takeNode(ctx context.Context, scanID string, batch bool, tried map[int64]er
 				continue
 			}
 			left++
-			if nodeLoad[n.ID] >= nodePlaces(n) {
+			if nodeLoad[n.ID] >= nodePlaces(n)+over {
 				continue
 			}
 			if best == nil || betterNode(n, best, batch) {
@@ -443,6 +468,9 @@ func runNodeJob(ctx context.Context, job *scannode.Job, files map[string]string,
 		if err == nil || began || ctx.Err() != nil {
 			return err
 		}
+		if batch && errors.Is(err, scannode.ErrKilled) {
+			return fmt.Errorf("scan node %s: %w", node.Label, err)
+		}
 		tried[node.ID] = err
 		nodeSay(job.ScanID, "[WARN] Scan node %s cannot take it: %v", node.Label, err)
 	}
@@ -454,6 +482,7 @@ func runOnNode(ctx context.Context, node *db.ScanNode, job scannode.Job, files i
 		return false, err
 	}
 	defer client.Close()
+	job.Share = node.FullScans
 	run := scannode.Run{Image: nodeImage(), Job: job, Files: files, Ask: take.answer,
 		On: func(fr scannode.Frame) error { began = true; return take.frame(fr) }}
 	if job.Kind == scannode.KindScan {

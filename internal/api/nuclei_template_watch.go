@@ -760,14 +760,9 @@ type globalScanOpts struct {
 	// the whole live corpus, skips the fleet-wide sweep lock (it runs alongside
 	// a full sweep), and is not checkpoint-resumed.
 	Hosts []string
-	// Priority is a template a person approved: a sweep without it hands over
-	// the slot after its current host batch and goes on when this one ended.
-	Priority bool
 }
 
 var (
-	// globalSweepPriority counts Priority sweeps waiting for the slot.
-	globalSweepPriority atomic.Int64
 	// sweepSlots admits the fleet-wide nuclei sweeps, whoever launched them:
 	// manual "Run Nuclei Template", watcher auto-run, or a rescan of either (all
 	// go through runGlobalNucleiScanOpts). One runs per scan node that is switched
@@ -804,12 +799,21 @@ func acquireGlobalSweep(scanID string) (release func(), err error) {
 		return free, nil
 	}
 	stdLog(scanID, "[INFO] Other full scans are running: this one waits for its turn and starts by itself (Stop takes it out of the line)")
+	turn := sweepSlots.Join(scanID)
+	if scanRunsFirst(scanID) { // asked after it joined: see runScanFirst
+		sweepSlots.MoveFirst(scanID)
+	}
+	return awaitSweepTurn(scanID, turn, free)
+}
+
+// awaitSweepTurn waits for the place of a sweep that is in line.
+func awaitSweepTurn(scanID string, turn *scanSlotWaiter, free func()) (release func(), err error) {
 	noteSweepWaits(scanID, true)
 	defer noteSweepWaits(scanID, false)
 	ctx, leave := context.WithCancel(scanContext(scanID))
 	defer leave()
 	got := make(chan bool, 1)
-	go func() { got <- sweepSlots.Acquire(ctx) }()
+	go func() { got <- sweepSlots.Wait(ctx, turn) }()
 	look, nodes := time.NewTicker(pausePoll), time.NewTicker(nodePoll)
 	defer look.Stop()
 	defer nodes.Stop()
@@ -846,27 +850,20 @@ func noteSweepWaits(scanID string, waits bool) {
 	}
 }
 
-// acquireGlobalSweepFor is acquireGlobalSweep for a sweep that may have
-// priority: while it waits, the running sweep hands the slot over.
-func acquireGlobalSweepFor(scanID string, priority bool) (release func(), err error) {
-	if priority {
-		globalSweepPriority.Add(1)
-		defer globalSweepPriority.Add(-1)
-	}
-	return acquireGlobalSweep(scanID)
-}
-
 // yieldGlobalSweep is called by a sweep between two host batches, when it has
-// no engine loaded. If a priority sweep waits, it gives the slot away and
-// comes back when it has the slot again. It returns the release to use from
-// then on; after an error there is nothing left to release.
+// no engine loaded. If a sweep that goes first waits, it gives its place away and
+// comes back when it has one again, before those that wait since longer. It returns
+// the release to use from then on; after an error there is nothing left to release.
 func yieldGlobalSweep(scanID string, release func()) (func(), error) {
-	if globalSweepPriority.Load() == 0 {
+	if scanRunsFirst(scanID) {
 		return release, nil
 	}
-	stdLog(scanID, "[INFO] Pausing: a CVE template you approved runs first, then this scan goes on")
-	release()
-	again, err := acquireGlobalSweep(scanID)
+	turn := sweepSlots.HandOver(scanID)
+	if turn == nil {
+		return release, nil
+	}
+	stdLog(scanID, "[INFO] Pausing: a scan that goes first takes this place, then this one goes on")
+	again, err := awaitSweepTurn(scanID, turn, release)
 	if err != nil {
 		return func() {}, err
 	}

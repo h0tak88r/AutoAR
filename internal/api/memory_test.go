@@ -44,6 +44,9 @@ func TestLimitMemory(t *testing.T) {
 		t.Skip("this machine's memory is unknown")
 	}
 	t.Setenv("GOMEMLIMIT", "")
+	if one, four := memoryLimit(0), memoryLimit(4); four <= 0 || 4*four <= one || 4*four > 2*one {
+		t.Errorf("one scan may use %d, each of four %d: together more than one, and less than there is", one, four)
+	}
 	LimitMemory()
 	if got := debug.SetMemoryLimit(-1); got <= 0 || uint64(got) > v.Total/2 {
 		t.Fatalf("limit = %d, want at most half of the machine's %d bytes", got, v.Total)

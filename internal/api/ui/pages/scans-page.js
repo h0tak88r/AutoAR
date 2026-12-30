@@ -113,6 +113,8 @@
  const noPhaseYet = showProgress && currentPhase === 0 && !phaseName;
  // Full scans take turns: hosts_done/hosts_total say how far one is, waits_for_turn that others go first.
  const waitsForTurn = showProgress && !!s.waits_for_turn;
+ const waitsInLine = statusRaw === 'queued' || waitsForTurn;
+ const runsFirst = waitsInLine && !!s.run_first; // someone put it before all others that wait
  const hostsTotal = Number(s.hosts_total) || 0;
  const hostsDone = Math.min(Number(s.hosts_done) || 0, hostsTotal);
  // Only a sweep over all hosts can pause (can_pause); it stops after the
@@ -120,7 +122,8 @@
  const pausing = !!s.pause_requested;
 
  let badge = '';
- if (statusRaw === 'queued') badge = '<span class="badge badge-starting" title="Starts by itself when a scan slot is free">queued</span>';
+ if (runsFirst) badge = `<span class="badge badge-starting" title="${waitsForTurn ? 'It gets the place of a running full scan as soon as that one is done with its batch' : 'It starts before every other scan that waits'}">runs next</span>`;
+ else if (statusRaw === 'queued') badge = '<span class="badge badge-starting" title="Starts by itself when a scan slot is free">queued</span>';
  else if (statusRaw === 'paused') badge = '<span class="badge badge-starting"> paused</span>';
  else if (pausing) badge = '<span class="badge badge-starting" title="It pauses when the batch it is running now is done">pausing…</span>';
  else if (waitsForTurn) badge = '<span class="badge badge-starting" title="All places for full scans are taken. This one starts by itself when it is its turn">waiting</span>';
@@ -129,6 +132,8 @@
 
  const actions = isActive ? `
  <div class="scan-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center" data-scan-stop="1">
+ ${control && waitsInLine && !runsFirst
+ ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="run-first" data-scan-id="${window.esc(scanID)}" title="${waitsForTurn ? 'Skip the queue: a running full scan makes room after its current batch and goes on later' : 'Skip the queue: it starts before every other scan that waits'}">Run first</button>` : ''}
  ${control && s.can_pause
  ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="pause" data-scan-id="${window.esc(scanID)}" title="Stops after the batch it is running now; Resume goes on from there">Pause</button>` : ''}
  ${control && (statusRaw === 'paused' || pausing)
@@ -164,7 +169,7 @@
  if (noPhaseYet && (hostsTotal || waitsForTurn)) {
  const share = hostsTotal ? Math.floor((hostsDone / hostsTotal) * 100) : 0;
  const n = (v) => v.toLocaleString('en-US');
- const said = [waitsForTurn ? 'Waiting for its turn' : '', hostsTotal ? `${n(hostsDone)} of ${n(hostsTotal)} hosts done (${share}%)` : ''].filter(Boolean).join(' · ');
+ const said = [runsFirst ? 'Runs next, when a running full scan is done with its batch' : waitsForTurn ? 'Waiting for its turn' : '', hostsTotal ? `${n(hostsDone)} of ${n(hostsTotal)} hosts done (${share}%)` : ''].filter(Boolean).join(' · ');
  progressBlock = `
  <div style="margin-top:10px;background:var(--bg-raise);border-radius:6px;height:6px;overflow:hidden">
  <div style="height:100%;width:${share}%;background:var(--accent-cyan);border-radius:6px;transition:width .4s ease"></div>
@@ -452,6 +457,7 @@
  open: (d) => window.goToScanResultsPage(d.scanId),
  copy: async (d) => { try { await window.copyToClipboard(d.scanId); window.showToast('success', 'Copied', d.scanId); } catch (e) { window.showToast('error', 'Copy failed', e.message || String(e)); } },
  pause: (d) => window.pauseScan(d.scanId),
+ 'run-first': (d) => window.runScanFirst(d.scanId),
  'resume-paused': (d) => window.resumePausedScan(d.scanId),
  cancel: (d) => window.cancelScan(d.scanId),
  rescan: (d) => window.rescanScan(d.scanId),

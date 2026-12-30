@@ -56,7 +56,14 @@ func testWorkerMain() {
 			if strings.HasPrefix(host, "broken") {
 				return errors.New("the engine broke")
 			}
-			onResult(&output.ResultEvent{TemplateID: "t" + strconv.Itoa(threads), Template: tpl, TemplatePath: tpl, Host: host, MatcherStatus: true,
+			if strings.HasPrefix(host, "toobig") || strings.HasPrefix(host, "heavy") && threads > 2 {
+				os.Exit(137) // the node is out of memory
+			}
+			id := "t" + strconv.Itoa(threads)
+			if strings.HasPrefix(host, "same") {
+				id = "t"
+			}
+			onResult(&output.ResultEvent{TemplateID: id, Template: tpl, TemplatePath: tpl, Host: host, Matched: host, MatcherStatus: true,
 				Info: model.Info{Name: "x", SeverityHolder: severity.Holder{Severity: severity.Critical}}})
 		}
 		return nil
@@ -640,6 +647,29 @@ func TestSweepBatchesOnANode(t *testing.T) {
 	}
 	if _, err := os.Stat(outside); err == nil {
 		t.Error("a file outside the results folder")
+	}
+}
+
+// A batch that the node kills for its memory runs again with fewer hosts at once, and its
+// hits count once. One that is killed every time ends the scan and says why.
+func TestABatchThatNeedsTooMuchMemory(t *testing.T) {
+	withTestNodes(t)
+	startTestNode(t).add(t, "one")
+	tpl, out := writeTemp(t, "id: x\n"), filepath.Join(utils.GetResultsDir(), "sweep", "out.json")
+	var got []string
+	hit := func(e *output.ResultEvent) { got = append(got, e.TemplateID+" "+e.Host) }
+	if err := nucleiTemplateRun(context.Background(), writeTemp(t, "same.example.com\nheavy.example.com\n"), tpl, out, 7, hit); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"t same.example.com", "t1 heavy.example.com"}; !slices.Equal(got, want) {
+		t.Errorf("hits %q, want %q", got, want)
+	}
+	if raw, err := os.ReadFile(out); err != nil || strings.Count(string(raw), "\n") != 2 {
+		t.Errorf("%v, written:\n%s", err, raw)
+	}
+	err := nucleiTemplateRun(context.Background(), writeTemp(t, "toobig.example.com\n"), tpl, out, 7, hit)
+	if err == nil || !strings.Contains(err.Error(), "scan node one: ") || !strings.Contains(err.Error(), "ran out of memory") {
+		t.Errorf("a batch that is always killed: %v", err)
 	}
 }
 

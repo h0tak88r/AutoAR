@@ -176,7 +176,7 @@ func waitToResume(ctx context.Context, scanID string) bool {
 		}
 		log.Printf("[runner] scan %s (%s) goes on when one of the %d scan slots is free", scanID, rec.ScanType, scanSlots.Limit())
 	}
-	got := scanSlots.Acquire(ctx)
+	got := acquireScanSlot(ctx, scanID)
 	if got && ctx.Err() != nil {
 		scanSlots.Release() // stopped as the slot freed: give it back
 		got = false
@@ -282,6 +282,9 @@ func withPauseState(rows []*db.ScanRecord) []*db.ScanRecord {
 		if c.CompletedAt == nil && sweepCanPause(c.ScanType, c.Target, c.Command) {
 			ck := readSweepCheckpoint(c.ScanID)
 			c.HostsDone, c.HostsTotal = ck.Scanned, ck.Total
+		}
+		if c.WaitsForTurn || strings.EqualFold(c.Status, db.ScanStatusQueued) {
+			c.RunFirst = scanRunsFirst(c.ScanID)
 		}
 		out = append(out, &c)
 	}

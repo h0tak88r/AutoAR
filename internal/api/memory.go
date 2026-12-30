@@ -32,8 +32,16 @@ func softMemoryLimit(totals ...int64) int64 {
 // never fails an allocation, and cannot help when the memory really is in use.
 // GOMEMLIMIT, when set, wins.
 func LimitMemory() {
+	if limit := memoryLimit(1); limit > 0 {
+		debug.SetMemoryLimit(limit)
+		log.Printf("[INFO] Memory: soft limit %.1f GB (set GOMEMLIMIT to change it)", float64(limit)/(1<<30))
+	}
+}
+
+// memoryLimit is the soft limit of one of so many processes of this size. 0 = set none.
+func memoryLimit(processes int) int64 {
 	if os.Getenv("GOMEMLIMIT") != "" {
-		return
+		return 0
 	}
 	var machine int64
 	if v, err := mem.VirtualMemory(); err == nil && v.Total < math.MaxInt64 {
@@ -41,10 +49,11 @@ func LimitMemory() {
 	}
 	v2, _ := readInt64FromFile("/sys/fs/cgroup/memory.max")
 	v1, _ := readInt64FromFile("/sys/fs/cgroup/memory/memory.limit_in_bytes")
-	if limit := softMemoryLimit(machine, v2, v1); limit > 0 {
-		debug.SetMemoryLimit(limit)
-		log.Printf("[INFO] Memory: soft limit %.1f GB (set GOMEMLIMIT to change it)", float64(limit)/(1<<30))
+	half := softMemoryLimit(machine, v2, v1)
+	if processes > 1 { // on a scan node nothing else needs much
+		return half * 8 / 5 / int64(processes)
 	}
+	return half
 }
 
 // GET /api/system/heap — what this process's memory is held by, as a pprof heap

@@ -325,7 +325,7 @@ func joinScanQueue(scanID string) (ctx context.Context, leave func()) {
 func waitForScanSlot(ctx context.Context, scanID, scanType string) bool {
 	log.Printf("[runner] scan %s (%s) queued: all %d scan slots are busy", scanID, scanType, scanSlots.Limit())
 
-	got := scanSlots.Acquire(ctx)
+	got := acquireScanSlot(ctx, scanID)
 	if got && ctx.Err() != nil {
 		scanSlots.Release() // cancelled as the slot freed: give it back
 		got = false

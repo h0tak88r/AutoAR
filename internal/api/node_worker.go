@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +79,9 @@ func runNodeWorker(in io.Reader, out io.Writer) error {
 		return err
 	}
 	defer os.RemoveAll(temp)
+	if limit := memoryLimit(job.Share); limit > 0 {
+		debug.SetMemoryLimit(limit)
+	}
 	w := &nodeWorker{link: link, job: job, temp: temp, run: make(chan func() error, 1), sent: map[string]string{}}
 	err = w.prepare(files)
 	if err == nil {

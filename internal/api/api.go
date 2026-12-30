@@ -49,7 +49,7 @@ var (
 
 	// scanSlots limits how many scans run at once (scan_slots.go); its size
 	// follows the Parallel scans setting without a restart.
-	scanSlots          = newScanSlotPool(maxConcurrentScans)
+	scanSlots          = &scanSlotPool{limit: maxConcurrentScans, extra: runFirstExtra}
 	resourceLimitsOnce sync.Once
 )
 
@@ -767,6 +767,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.PATCH("/scans/:id", scanGate(apiUpdateScanMeta))
 		apiGroup.POST("/scans/:id/cancel", scanGate(apiCancelScan))
 		apiGroup.POST("/scans/:id/pause", scanGate(apiPauseScan))
+		apiGroup.POST("/scans/:id/run-first", scanGate(apiRunScanFirst))              // before all others that wait (scan_first.go)
 		apiGroup.POST("/scans/:id/resume", scanGate(apiResumeScan))                   // SIGCONT a paused live process
 		apiGroup.POST("/scans/:id/resume-run", scanGate(apiResumeScanFromCheckpoint)) // resume a failed/timed-out workflow from its last completed phase
 		apiGroup.POST("/scans/:id/rescan", scanGate(apiRescan))
