@@ -82,7 +82,7 @@ test("a host opens with one click, and needs no words", () => {
   for (const words of [
     "Connect to pay.example.org: It deletes an order",
     call,
-    "lets this call run, if it still waits",
+    "Allow lets this hunt test the host and runs the waiting call, Deny keeps it closed.",
   ]) {
     assert.ok(both.includes(words), words);
   }
