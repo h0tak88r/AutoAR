@@ -16,6 +16,10 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.30.1
+
+- **A CAPTCHA solved for a hunt's workers:** a worker that meets a CAPTCHA on a page in scope asks for the token with the new `captcha_solve` tool. AutoAR solves it with the solver set in Settings (2captcha, anti-captcha or capsolver) and the key stays there. Sensors that keep their own challenge in the browser, such as PerimeterX, are not solved this way.
+
 ## New in 7.30
 
 - **Lend a hunt your Chrome:** one switch in the browser extension, and the hunt's agents open tabs of their own in a Chrome profile that you made for testing. A CAPTCHA there waits for you.
