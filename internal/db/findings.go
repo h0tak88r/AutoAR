@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -75,6 +76,10 @@ type Finding struct {
 	ProgramAccounts []string `json:"program_accounts,omitempty"`
 
 	AI *FindingAI `json:"ai,omitempty"` // nil = nobody judged it
+	// What the AI said about a scan's hit when it wrote its report (finding_writeups.go), one
+	// of the Look values, and why it is not this bug. It changes no label and no status.
+	AILook    string `json:"ai_look,omitempty"`
+	AILookWhy string `json:"ai_look_why,omitempty"`
 
 	// The columns Status and Report of the Findings page (finding_state.go), one of
 	// BugStatuses and one of ReportStates. Computed on every read.
@@ -158,6 +163,7 @@ type FindingFilter struct {
 	BugStatus   []string // any of BugStatuses: the column Status
 	ReportState []string // any of ReportStates: the column Report
 	Finder      string   // hunts, hunt:<id>, scans, reports or manual
+	AILook      string   // one of AILooks
 	Judged      bool     // leaves out a scan's hits that nobody has judged, confirmed or reported
 	GroupBy     string   // with GroupKey: only one group of ListFindingGroups
 	GroupKey    string
@@ -186,7 +192,8 @@ const findingAICols = `COALESCE(t.id, ''), COALESCE(t.verdict, ''), COALESCE(t.c
 	` + findingReasonExpr + `, COALESCE(t.status, ''), COALESCE(t.error, ''), COALESCE(t.reportable, 0), COALESCE(t.scope, ''),
 	COALESCE(t.scope_program, ''), COALESCE(t.human_verdict, ''), COALESCE(t.notified_at, 0), COALESCE(t.notify_note, ''),
 	COALESCE(t.provider, ''), COALESCE(t.model, ''), COALESCE(t.replay_status, 0), COALESCE(t.updated_at, 0),
-	CASE WHEN COALESCE(t.report_md, '') = '' THEN 0 ELSE 1 END, ` + findingBugStatusExpr + `, ` + findingReportStateExpr
+	CASE WHEN COALESCE(t.report_md, '') = '' THEN 0 ELSE 1 END, ` + findingBugStatusExpr + `, ` + findingReportStateExpr + `,
+	COALESCE(w.look, ''), CASE WHEN w.look = '` + LookNotThisBug + `' THEN w.checked ELSE '' END`
 
 const findingFrom = ` FROM findings f LEFT JOIN ai_triage t ON f.fkey <> '' AND t.id = f.fkey LEFT JOIN finding_collab c ON c.finding_id = f.id LEFT JOIN finding_writeups w ON w.finding_id = f.id `
 
@@ -327,7 +334,7 @@ func findingsMigrate(c triageConn) error {
 	for _, q := range append(findingCollabSchema, findingWriteupSchema...) {
 		_ = c.exec(q)
 	}
-	return nil
+	return addWriteupLook(c)
 }
 
 func findingDB() (triageConn, []string, error) {
@@ -632,6 +639,15 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 		}
 		add(cond, vals...)
 	}
+	switch {
+	case f.AILook == "":
+	case f.AILook == LookNone:
+		add(findingScanHitCond + " AND COALESCE(w.look, '') = ''")
+	case slices.Contains(AILooks, f.AILook):
+		add("w.look = ?", f.AILook)
+	default:
+		return "", nil, fmt.Errorf("unknown ai_look %q (want %s)", f.AILook, strings.Join(AILooks, ", "))
+	}
 	if f.GroupBy != "" {
 		key, ok := findingGroupKeys[f.GroupBy]
 		if !ok {
@@ -672,13 +688,13 @@ func scanFinding(r rowScanner, detail bool) (*Finding, error) {
 	var ai FindingAI
 	var aiID string
 	var reportable, hasReport int64
-	var bugStatus string
+	var bugStatus, checked string
 	dest := []any{&f.ID, &f.Title, &f.CVE, &f.Host, &f.Program, &f.Platform,
 		&f.Severity, &f.CVSS, &f.Source, &f.Status, &f.ReportRef, &f.PocRef, &f.Notes, &f.ReportMD,
 		&f.FirstSeen, &f.UpdatedAt, &f.FKey, &f.ScanID, &f.Module, &f.TemplateID, &f.MatchedAt, &f.LastSeen,
 		&f.ProgramMatch, &f.RemindAt, &f.RemindRepeat, &f.RemindStart, &f.RemindZone, &f.Owner, &f.ReproductionCount, &bugStatus, &f.HuntID, &f.HuntName, &f.HuntCheck, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
 		&ai.Scope, &ai.ScopeProgram, &ai.HumanVerdict, &ai.NotifiedAt, &ai.NotifyNote, &ai.Provider, &ai.Model,
-		&ai.ReplayStatus, &ai.UpdatedAt, &hasReport, &f.BugStatus, &f.ReportState}
+		&ai.ReplayStatus, &ai.UpdatedAt, &hasReport, &f.BugStatus, &f.ReportState, &f.AILook, &checked}
 	if detail {
 		dest = append(dest, &f.Evidence, &ai.ReportMD)
 	}
@@ -688,6 +704,13 @@ func scanFinding(r rowScanner, detail bool) (*Finding, error) {
 	if aiID != "" {
 		ai.Reportable, ai.HasReport = reportable == 1, hasReport == 1
 		f.AI = &ai
+	}
+	if checked != "" {
+		var said struct {
+			NotShown string `json:"not_shown"`
+		}
+		_ = json.Unmarshal([]byte(checked), &said)
+		f.AILookWhy = said.NotShown
 	}
 	f.BugStatusSet, f.Short = bugStatus != "", findingShort(&f)
 	return &f, nil

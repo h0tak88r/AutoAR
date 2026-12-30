@@ -12,6 +12,7 @@
  mobile: 'Mobile',
  securitylab: 'Security Lab',
  'hunt-engine': 'AutoAi',
+ 'quick-hunts': 'Quick hunts',
  }[v] || v;
  }
 

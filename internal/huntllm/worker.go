@@ -63,7 +63,7 @@ func billedAs(p brain.Provider, model string) string {
 	switch {
 	case p.ID == vercel.provider:
 		return "vercel/" + model
-	case p.ID == "openscale" && strings.HasPrefix(p.Key(), "sk-openscale-plan-"):
+	case p.UnlimitedPlan():
 		return "openscale-plan/" + model
 	case p.ID == "openscale":
 		return "openscale/" + model
@@ -111,6 +111,25 @@ func (f *failure) Error() string { return f.reason }
 // when its text does not name the key.
 func (f *failure) ofKey() bool { return f.kind != Down || strings.HasPrefix(f.reason, "HTTP 403") }
 
+// passes tells a failure that ends by itself from one of the account, the key or the model.
+func (f *failure) passes() bool {
+	return f.kind == Limited || f.kind == Down && f.pause != pauseRefused
+}
+
+// slotsTaken reports that the OpenScale plan of p's key answers as many calls as it does at
+// once. That says nothing against the provider: the next call may find a slot.
+func slotsTaken(p brain.Provider, f *failure) bool {
+	return f.kind == Limited && strings.HasPrefix(f.reason, "HTTP 429") && p.UnlimitedPlan()
+}
+
+// said is the pause that the provider asked for, 0 when it named none.
+func (f *failure) said() time.Duration {
+	if f.pause == pauseTransient {
+		return 0
+	}
+	return f.pause
+}
+
 // passing is a failure that is over in a moment.
 func passing(reason string) *failure { return &failure{reason, pauseTransient, Down} }
 
@@ -118,6 +137,9 @@ func passing(reason string) *failure { return &failure{reason, pauseTransient, D
 // are only cooling down from a passing fault, it waits once for the first to be
 // ready: a hiccup must not fail an agent's turn.
 func (g *Gateway) worker(ctx context.Context, req *request, out *output) error {
+	if req.only != nil {
+		return g.alone(ctx, *req.only, req, out)
+	}
 	tried, err := g.chain(ctx, req, out)
 	var ce *callError
 	if tried || !errors.As(err, &ce) || ce.retryAfter <= 0 || ce.retryAfter > g.waitOut {
@@ -130,6 +152,58 @@ func (g *Gateway) worker(ctx context.Context, req *request, out *output) error {
 	}
 	_, err = g.chain(ctx, req, out)
 	return err
+}
+
+// alone answers with the one provider and model that the call is bound to. It waits out what
+// passes until the call's time is over, and the other calls hear nothing of that: no pause, and
+// no notice that all models are out. A fault that needs a person ends the call.
+func (g *Gateway) alone(ctx context.Context, s step, req *request, out *output) error {
+	p, ok := g.provider(s.provider)
+	if !ok || !p.TakesChat() || !p.Configured() {
+		return noneLeft(0, cmp.Or(p.Name, s.provider)+": no API key saved")
+	}
+	s.model = cmp.Or(s.model, p.Model())
+	id, name := s.ownPause(), p.Name
+	if id != p.ID {
+		name = s.model + " on " + p.Name
+	}
+	for n := 0; ; n++ {
+		key := p.Key()
+		lost := stopped{id: p.ID, name: p.Name}
+		if lost.pause, _ = g.pausedNow(p.ID, key); !lost.needsPerson() {
+			lost.id, lost.name = id, name
+			lost.pause, _ = g.pausedNow(id, key)
+		}
+		if !lost.needsPerson() {
+			used, err := g.tryKeys(ctx, p, key, s.model, req, out)
+			var f *failure
+			if !errors.As(err, &f) {
+				if err == nil && id == p.ID {
+					g.answered(used, id, Workers)
+				} else if err == nil {
+					g.answered(used, id)
+				}
+				return err
+			}
+			if f.passes() {
+				out.keepAlive(g.keepAlive)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(brain.AskAgainIn(g.askAgain, n, f.said())):
+				}
+				continue
+			}
+			lost.pause = g.setAside(p, id, used, f)
+		}
+		g.tellLost([]stopped{lost}, "")
+		return noneLeft(lost.until.Sub(g.now()), lost.name+": "+lost.reason)
+	}
+}
+
+// noneLeft ends a call that no model answers.
+func noneLeft(retry time.Duration, why string) *callError {
+	return &callError{status: http.StatusServiceUnavailable, retryAfter: retry, msg: noModel, detail: "no worker model is available. " + why}
 }
 
 // chain goes through the providers once. tried is false when it had none to ask.
@@ -192,7 +266,11 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 				}
 				return tried, err
 			}
-			off = g.setAside(p, id, key, f)
+			if slotsTaken(p.WithKey(key), f) {
+				off = pause{g.now().Add(f.pause), key, f.reason, f.kind} // the other calls wait for a slot themselves
+			} else {
+				off = g.setAside(p, id, key, f)
+			}
 			wait = off.until.Sub(g.now())
 			reasons = append(reasons, name+": "+f.reason)
 		}
@@ -215,21 +293,37 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 	if !req.claudeWorks {
 		g.tellAllOut(lost)
 	}
-	return tried, &callError{status: http.StatusServiceUnavailable, retryAfter: retry, msg: noModel, detail: "no worker model is available. " + why}
+	return tried, noneLeft(retry, why)
 }
 
 // noModel is all the engine hears about an outage.
 const noModel = "No AI model is available right now. An admin sees why in Settings, AI Providers."
 
 // tryKeys asks one provider, with key and then with its other keys for as long as it
-// refuses them. used is the last one.
+// refuses them. While an OpenScale plan has no free slot the call waits for one. used is
+// the last key.
 func (g *Gateway) tryKeys(ctx context.Context, p brain.Provider, key, model string, req *request, out *output) (used string, err error) {
 	keys, first := p.Keys(), key
 	own := step{p.ID, model}.ownPause() != p.ID
+	start := time.Now()
 	for others := len(keys) - 1; ; others-- {
 		err = g.try(ctx, p.WithKey(key), model, req, out)
 		var f *failure
 		if !errors.As(err, &f) || !f.ofKey() {
+			return key, err
+		}
+		if slotsTaken(p.WithKey(key), f) {
+			next, gone := g.nextSlot(ctx, p, key, req, out, f)
+			if gone == nil && next != "" {
+				key = next
+				others++ // it was not refused
+				continue
+			}
+			if gone != nil {
+				err = gone
+			}
+			brain.RecordUsage(brain.Usage{Time: start, Provider: p.ID, Model: model, Feature: req.feature,
+				LatencyMS: time.Since(start).Milliseconds(), Error: clip(err.Error(), 300)})
 			return key, err
 		}
 		if own && f.kind != BadKey { // the key may still answer for the other agents' models
@@ -245,6 +339,20 @@ func (g *Gateway) tryKeys(ctx context.Context, p brain.Provider, key, model stri
 		}
 		key = next
 	}
+}
+
+// nextSlot waits before the next try at a plan without a free slot and returns the key for it
+// (see brain.PlanWait.Next).
+func (g *Gateway) nextSlot(ctx context.Context, p brain.Provider, key string, req *request, out *output, f *failure) (string, error) {
+	out.keepAlive(g.keepAlive)
+	if req.slots == nil {
+		limit := g.slotWait
+		if req.only != nil {
+			limit = 2 * g.callLimit // the end of ctx comes first
+		}
+		req.slots = &brain.PlanWait{Again: g.askAgain, Until: time.Now().Add(limit)}
+	}
+	return req.slots.Next(ctx, p, key, f.said())
 }
 
 func (g *Gateway) rest(f *failure) brain.Rest {
@@ -286,6 +394,9 @@ func (g *Gateway) send(ctx context.Context, p brain.Provider, model string, req 
 	start := time.Now()
 	u := brain.Usage{Time: start, Provider: p.ID, Model: model, Feature: req.feature}
 	defer func() {
+		if f := (*failure)(nil); errors.As(err, &f) && slotsTaken(p, f) {
+			return // nothing was billed, and tryKeys records it when the call gives up
+		}
 		u.LatencyMS = time.Since(start).Milliseconds()
 		if u.OK = err == nil && dropField == ""; !u.OK {
 			if err != nil {
@@ -600,7 +711,7 @@ func statusFailure(p brain.Provider, status int, raw []byte, h http.Header) erro
 		status = http.StatusNotFound // OpenCode Zen answers 401 for a model it does not have
 	}
 	err, billing := p.ReplyError(status, raw)
-	why, wait := err.Error(), cmp.Or(retryAfter(h), retryAfterIn(raw))
+	why, wait := err.Error(), cmp.Or(min(brain.RetryAfter(h), maxPause), retryAfterIn(raw))
 	// A provider that says when to come back is not out of credit, unless it says so.
 	empty := billing && (wait == 0 || status != http.StatusPaymentRequired && emptyRE.Match(raw))
 	if billing && !empty {
@@ -630,18 +741,6 @@ func statusFailure(p brain.Provider, status int, raw []byte, h http.Header) erro
 	return &callError{status: status, msg: why, detail: p.Name + ": " + why}
 }
 
-// retryAfter reads the header, a number of seconds or a date. Zero: none.
-func retryAfter(h http.Header) time.Duration {
-	v := h.Get("Retry-After")
-	d := time.Duration(0)
-	if s, err := strconv.ParseFloat(v, 64); err == nil {
-		d = seconds(s)
-	} else if at, err := http.ParseTime(v); err == nil {
-		d = time.Until(at)
-	}
-	return min(max(d, 0), maxPause)
-}
-
 var retryAfterRE = regexp.MustCompile(`"retry_after_s"\s*:\s*([0-9.]+)`)
 
 // retryAfterIn reads the seconds from 100millionseek's error object, which has them for
@@ -649,14 +748,10 @@ var retryAfterRE = regexp.MustCompile(`"retry_after_s"\s*:\s*([0-9.]+)`)
 func retryAfterIn(raw []byte) time.Duration {
 	if m := retryAfterRE.FindSubmatch(raw); m != nil {
 		if s, err := strconv.ParseFloat(string(m[1]), 64); err == nil {
-			return seconds(s)
+			return time.Duration(min(s, maxPause.Seconds()) * float64(time.Second))
 		}
 	}
 	return 0
-}
-
-func seconds(s float64) time.Duration {
-	return time.Duration(min(max(s, 0), maxPause.Seconds()) * float64(time.Second))
 }
 
 // optionalFields can be left out of a request without changing its meaning.

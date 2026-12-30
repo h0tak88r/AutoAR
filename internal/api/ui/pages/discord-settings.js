@@ -1,13 +1,16 @@
 // Settings ▸ Notifications: the Discord bot, and which channel gets which kind of message.
 //
 // The bot writes into the channels chosen here. A kind without a channel of its own goes
-// to its webhook when it has one, else to the default. Token and webhooks are never read back.
+// to its webhook when it has one, else where its parent's go, and in the end to the default.
+// The kinds within a row are below it and open with a button. Token and webhooks are never
+// read back.
 (() => {
   const esc = (v) => window.esc(v);
   const parts = () => window.SettingsPage.parts;
 
   let data = null; // GET /api/settings/discord
   let bot = null; // { name, invite, servers, channels } or { error }
+  const opened = new Set(); // the rows whose kinds are shown
 
   const post = (body) => window.apiPost('/api/settings/discord', body);
   const btn = (text, act, id = '', cls = 'btn-ghost') => `<button type="button" class="btn ${cls} btn-sm" data-discord="${act}" data-id="${id}">${text}</button>`;
@@ -15,12 +18,16 @@
   const toggle = (id, label, on, off) => `<input type="checkbox" role="switch" class="st-switch" aria-label="${esc(label)}" data-discord-switch="${id}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''}>`;
   const channelsKnown = () => !!(bot && bot.channels && bot.channels.length);
 
+  const find = (id) => data.categories.find((c) => c.id === id);
+  const kindsOf = (c) => data.categories.filter((k) => k.sub && k.parent === c.id);
+
   // Where a kind goes while it has no channel of its own.
   function otherwise(c) {
     if (c.webhook_set) return 'Webhook';
     if (c.id === 'default') return 'None';
+    if (c.sub) return `Same as ${find(c.parent).name}`;
     const own = !c.of || c.of === c.id;
-    const other = own ? null : data.categories.find((x) => x.id === c.of);
+    const other = own ? null : find(c.of);
     return other ? `Like ${other.name}` : c.of || c.channel ? 'Default' : 'Nowhere';
   }
 
@@ -34,20 +41,32 @@
     return `<select class="st-pick" aria-label="${esc(`Channel for ${c.name}`)}" data-discord-channel="${c.id}">${option('', otherwise(c))}${strange}${groups}</select>`;
   }
 
+  // The button that shows the kinds of a row, and what differs among them while they are closed.
+  function kindsButton(c, kinds) {
+    const { chip } = parts();
+    const own = kinds.filter((k) => k.webhook_set || (k.channel && data.bot_set)).length;
+    const other = data.mute_all ? 0 : kinds.filter((k) => k.muted !== c.muted).length;
+    return `<button type="button" class="st-chip st-more" data-discord-kinds="${c.id}" aria-expanded="${opened.has(c.id)}" aria-controls="discord-kinds-${c.id}" aria-label="${esc(`${kinds.length} kinds of ${c.name}`)}">${kinds.length} kinds<span class="fx-chevron" aria-hidden="true">›</span></button>`
+      + (own ? chip(own === 1 ? '1 own channel' : `${own} own channels`, 'ok') : '')
+      + (other ? chip(c.muted ? `${other} still on` : `${other} muted`, 'warn') : '');
+  }
+
   function channelRow(c) {
     const { row, chip, field, fields, actions } = parts();
     const picks = picker(c);
     const muted = c.muted && !data.mute_all;
     const where = c.channel && data.bot_set ? 'Channel' : otherwise(c);
+    const kinds = kindsOf(c);
     return row({
       key: `discord-${c.id}`, name: esc(c.name), about: esc(c.about),
-      chips: muted ? chip('Muted', 'warn') : picks ? '' : chip(esc(where), where === 'Channel' || where === 'Webhook' ? 'ok' : where === 'Nowhere' ? 'warn' : ''),
+      chips: (kinds.length ? kindsButton(c, kinds) : '') + (muted ? chip('Muted', 'warn') : picks ? '' : chip(esc(where), where === 'Channel' || where === 'Webhook' ? 'ok' : where === 'Nowhere' ? 'warn' : '')),
       act: picks + btn('Test', 'test', c.id),
       end: c.id === 'default' ? '' : toggle(c.id, `Post ${c.name}`, !c.muted, data.mute_all),
       edit: fields(
         bot && bot.error ? field({ id: `discord-${c.id}-channel`, label: 'Channel ID', value: c.channel }) : '',
         field({ id: `discord-${c.id}-webhook`, label: 'Webhook, instead of a channel of the bot', secret: true, type: 'text', saved: c.webhook_set, hint: 'https://discord.com/api/webhooks/…' }))
         + actions(btn('Save', 'save', c.id, 'btn-primary'), c.webhook_set ? btn('Remove webhook', 'unhook', c.id, 'btn-ghost is-danger') : ''),
+      below: kinds.length ? `<div class="st-below" id="discord-kinds-${c.id}" role="group" aria-label="${esc(`Kinds of ${c.name}`)}" ${opened.has(c.id) ? '' : 'hidden'}>${kinds.map(channelRow).join('')}</div>` : '',
     });
   }
 
@@ -70,17 +89,36 @@
     });
   }
 
+  // The control that has the focus, to give it back to the one that is drawn in its place.
+  function focused(host) {
+    const el = document.activeElement;
+    if (!el || !host.contains(el)) return '';
+    const { discord, id, discordKinds, discordSwitch, discordChannel } = el.dataset;
+    return el.id ? `#${el.id}` : discord ? `[data-discord="${discord}"][data-id="${id}"]` : discordKinds ? `[data-discord-kinds="${discordKinds}"]`
+      : discordSwitch ? `[data-discord-switch="${discordSwitch}"]` : discordChannel ? `[data-discord-channel="${discordChannel}"]` : '';
+  }
+
   function draw() {
     const host = document.getElementById('discord-settings');
     if (!host || !data) return;
     wire(host);
+    const at = focused(host);
     const { row, chip } = parts();
-    const all = [...data.categories, { id: 'default', name: 'Default', about: 'Everything without a channel of its own.', ...data.default }];
+    const all = [...data.categories.filter((c) => !c.sub), { id: 'default', name: 'Default', about: 'Everything without a channel of its own.', ...data.default }];
     parts().draw(host, `<div class="st-card">${botRow()}${row({
       key: 'notify', name: 'All notifications', chips: data.mute_all ? chip('Muted', 'warn') : '', about: 'Off: nothing is posted anywhere. The switches below stay as they are.',
       end: toggle('all', 'Post notifications', !data.mute_all),
     })}</div>
     <div data-group><div class="st-bar" data-title><h2 class="st-h">Channels</h2></div><div class="st-card">${all.map(channelRow).join('')}</div></div>`);
+    const again = at && host.querySelector(at);
+    if (again) again.focus();
+  }
+
+  function toggleKinds(button) {
+    const id = button.dataset.discordKinds;
+    if (!opened.delete(id)) opened.add(id);
+    button.setAttribute('aria-expanded', String(opened.has(id)));
+    document.getElementById(`discord-kinds-${id}`).hidden = !opened.has(id);
   }
 
   async function loadBot() {
@@ -104,7 +142,7 @@
   }
 
   const value = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
-  const nameOf = (id) => (id === 'default' ? 'Default' : (data.categories.find((c) => c.id === id) || {}).name || 'All notifications');
+  const nameOf = (id) => (id === 'default' ? 'Default' : (find(id) || {}).name || 'All notifications');
 
   // change saves and draws what the server then says. done: the field whose editor closes.
   async function change(body, told, done) {
@@ -150,8 +188,9 @@
     if (host.dataset.wired) return;
     host.dataset.wired = '1';
     host.addEventListener('click', async (e) => {
-      const el = e.target.closest('[data-discord]');
+      const el = e.target.closest('[data-discord], [data-discord-kinds]');
       if (!el) return;
+      if (el.dataset.discordKinds) { toggleKinds(el); return; }
       el.disabled = true;
       try { await ACTIONS[el.dataset.discord](el.dataset.id); } catch (err) { window.showToast('error', 'Discord', (err && err.message) || String(err)); }
       el.disabled = false;
@@ -164,5 +203,5 @@
   }
 
   // The next user must not see what this one's Settings showed.
-  window.DiscordSettings = { load, clear() { data = null; bot = null; } };
+  window.DiscordSettings = { load, clear() { data = null; bot = null; opened.clear(); } };
 })();

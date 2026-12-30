@@ -111,7 +111,8 @@ about five. That is enough for 1, 2 and 5 workers. Calls above the limit go to t
 
 [OpenScale](https://openscale.so) says that it stores no request and trains on none. An Unlimited plan has its own key, which works
 only for DeepSeek V4.1 Flash; its calls count as $0 in the cost of a hunt. The plan is for your own agents, not for a key that several
-people use, and it sets how many calls are answered at once. A call that finds no room goes to the next provider.
+people use, and it answers 8 calls at once and 100 a minute. A call of a hunt that finds no room asks again every few seconds for up
+to 2 minutes, then it goes to the next provider. AutoAR's own calls, such as reports and the AI Agent, use at most 4 of the 8.
 
 Vercel's [Token Pass](https://vercel.com/docs/ai-gateway/token-pass) comes as a key of its AI Gateway. Make it with **Restrict to
 Token Pass only**: with any other key your Vercel credits pay once the plan is used up.
@@ -332,7 +333,7 @@ What comes back, within a minute:
 - **JavaScript files.** Every script that a hunt loaded from one of AutoAR's domains stands in **Assets** beside those of the
   scans, found by "hunt". They come every five minutes; the first time, those of all the traffic that the hunts still have.
 - **News.** In the bell of the app and, as a card, on the Discord channel of **AutoAi and agent** (Settings → Notifications), whose
-  switch silences the cards. Many people read both, so what AutoAR recognises as a password or a token is hidden; it cannot know every way
+  switch silences the cards; its kinds, such as what waits for you, can have channels of their own. Many people read both, so what AutoAR recognises as a password or a token is hidden; it cannot know every way
   to write one into a command. Everything is told once, also after a restart, and what happens within the same minute is one card for each of these:
   - **An approval waits**: the hunt, and the host with the reason and whether the program lists it, or the command in one line, or both
     when a command waits for its host. The link
@@ -747,6 +748,17 @@ the page's own request in the owner's name: what is for admins is refused to a m
 | `hunt_traffic` | search, read and replay traffic, the requests that prove a finding, rewrite rules and hooks |
 | `hunt_setup` | the other pages under AutoAi: agents, prompts, triggers, tools, skills, MCP servers, interception rules, exemptions, models, proxies, settings, chats, assets, files, usage |
 
+Your agent can run a hunt from its start to its end with them:
+
+1. `hunt_runs action=create` with the whole New hunt form in `hunt`: name, goal, instructions, limits, targets, typed and saved test
+   accounts, sign-ups, host rules, time limit (0 = none). `status`, `credentials` and `signups_left` read it back; passwords never come out.
+2. `browser_code` for [your own browser](#your-own-browser): it answers with a link. You open it and press **Connect** in the extension.
+3. `message` talks to the main agent of the hunt, `ask` asks a side question, and `hunt_setup action=chat_send` talks to an agent in
+   **Chats**. With `wait=60` the same call brings the answer, for up to 120 seconds; without it the text says where the answer will be.
+4. `blockers` lists what the hunt waits for. `hunt_approvals` answers one (`answer`), opens a host (`open_host`), approves or refuses a
+   host or a command (`approve`, `deny`).
+5. `pause`, `resume`, and `stop`, which is the same as pause.
+
 An agent schedules a hunt with `hunt_runs action=schedule`, and only when you ask for a time or a repeat. The tool `schedules` lists the
 hunts among the scans, and can pause or delete them.
 
@@ -762,7 +774,9 @@ wiping all traffic. Deleting a hunt for good needs its number a second time; arc
 A Chrome, Brave or Edge of yours can work for a hunt: under **Sign-in** in **New hunt**, once the program is chosen, or later under
 **Linked browsers** in the hunt's **Credentials** tab. **Connect browser** has the extension, AutoAR Browser Link, and a code that works
 once and for ten minutes. A browser linked in **New hunt** waits for your next hunt on that program, for a day at most, and the hunt has
-its sign-ins from the first second; recording a tab starts with the hunt. The extension asks
+its sign-ins from the first second; recording a tab starts with the hunt. An agent of yours can prepare the code over MCP and gives you a
+link: open it in the browser that you want to link and click the extension's icon. The code and the name of the account are filled in, and you
+press **Connect** (extension 1.1.0 or newer, downloaded at the address the link has). The extension asks
 Chrome for one entry of the hunt's scope at a time, when you press a button on a page of it, and for nothing outside the scope:
 
 - **Keep signed in** sends the site's sign-in to the hunt: its cookies, also those that scripts cannot read, and the latest

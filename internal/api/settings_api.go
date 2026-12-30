@@ -14,7 +14,6 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntllm"
 	"github.com/h0tak88r/AutoAR/internal/r2storage"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // Saving settings and showing those that stand over the server's own (known_settings.go).
@@ -135,7 +134,7 @@ func apiSettingValues(c *gin.Context) {
 		}
 	}
 	lacks := map[string]string{}
-	if !utils.DiscordConfigured("new_scopes") {
+	if !programWatchHeard() {
 		lacks["PROGRAM_MONITOR"] = "a Discord channel for programs and scope"
 	}
 	if nucleiTemplateAPIKey() == "" {

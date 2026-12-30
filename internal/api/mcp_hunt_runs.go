@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
 // huntOwnReads are the actions of huntRead.
@@ -69,15 +72,20 @@ func huntRead(read func(string, any) error, action, id string, limit int, args m
 		return fmt.Sprintf("%d hunt(s):\n%s", len(rows), mcpJSON(rows)), nil
 
 	case "status":
-		var t huntEngineTask
 		var goals, rules map[string]any
-		var results json.RawMessage
-		for p, out := range map[string]any{"": &t, "/goals": &goals, "/constraints": &rules, "/outcome": &results} {
+		var hunt, results json.RawMessage
+		for p, out := range map[string]any{"": &hunt, "/goals": &goals, "/constraints": &rules, "/outcome": &results} {
 			if err := read(path+p, out); err != nil {
 				return "", err
 			}
 		}
+		var t huntEngineTask
+		var set map[string]any
+		if err := errors.Join(json.Unmarshal(hunt, &t), json.Unmarshal(hunt, &set)); err != nil {
+			return "", err
+		}
 		row := mcpHuntRow(t)
+		huntAsCreated(row, set)
 		row["goal_list"], row["rules"], row["results"] = goals["goals"], rules["constraints"], results
 		return mcpJSON(row), nil
 
@@ -158,6 +166,37 @@ func huntRead(read func(string, any) error, action, id string, limit int, args m
 		return "", err
 	}
 	return fmt.Sprintf("%d open:\n%s", len(out.Items), mcpJSON(out.Items)), nil
+}
+
+// huntAsCreated adds what the hunt was given at its start, under the names of the New hunt form
+// where it has one. Its instructions and limits are among its rules.
+func huntAsCreated(row, set map[string]any) {
+	for _, k := range []string{"description", "goal", "task_mode", "coverage_profile", "turbo", "target_gate", "auto_open_hosts", "llm_profile_ids", "llm_rotate",
+		"source_task_ids", "company_ids", "category_name", "started_by", "started_by_role", "pause_reason", "end_reason"} {
+		switch v := set[k].(type) {
+		case nil:
+		case string:
+			if v != "" {
+				row[k] = clipRunes(v, 20000)
+			}
+		case []any:
+			if len(v) > 0 {
+				row[k] = v
+			}
+		default:
+			row[k] = v
+		}
+	}
+	if s, ok := set["timeout_seconds"].(float64); ok {
+		row["timeout_minutes"] = math.Ceil(s / 60) // 0 = none
+	}
+	id, _ := strconv.ParseInt(fmt.Sprint(row["id"]), 10, 64)
+	if own, ok, err := db.GetHuntEngineTask(id); err == nil && ok {
+		row["platform"], row["handle"] = own.Platform, own.Handle
+		if len(own.Targets) > 0 {
+			row["targets"] = own.Targets
+		}
+	}
 }
 
 func mcpHuntRow(t huntEngineTask) map[string]any {

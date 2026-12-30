@@ -798,6 +798,16 @@ test('Write report asks the server and shows the text when it is there', async (
   assert.equal(no.toasts.at(-1), 'error | No report written | This report is with the platform already.');
 });
 
+test('the report of a hit that waits behind the others of its scan can be asked for', async () => {
+  const shown = async (writeup) => {
+    const p = await page({ at: '/findings/5', items: [finding({ module: 'nuclei', scan_id: 's1', draft_md: '# T', writeup })] });
+    return [p.text('.fx-ready'), p.$$('[data-fx="write"]').length];
+  };
+  assert.deepEqual(await shown({ state: 'queued', ask: 'hit' }), ['Waiting for the AI to look at it.', 1]);
+  assert.deepEqual(await shown({ state: 'running', ask: 'hit' }), ['Writing the report…', 0]);
+  assert.deepEqual(await shown({ state: 'queued', ask: 'write' }), ['Writing the report…', 0]);
+});
+
 test('one line says what a report still needs; the text is copied for its platform as it is', async () => {
   const writeup = {
     checked: true, verdict: 'NEEDS FIXES',
@@ -852,6 +862,38 @@ test('a finding whose proof may be a decoy says so over its report, until a pers
   for (const over of [{ report_md: '' }, { ai: { provider: 'autoar-hunt', reason: 'Confirmed in the hunt.' } }, { ai: undefined }, { ai: { provider: 'openai', reason: 'a decoy' } }]) {
     assert.equal((await page({ at: '/findings/5', items: [held(over)] })).text('#fx-decoy'), '');
   }
+});
+
+test('what the AI said about a hit of a scan is a chip in its row, a line over its report, and a filter', async () => {
+  const why = `It is a login page. ${EVIL}`;
+  const hit = (id, over) => finding({ id, module: 'nuclei', scan_id: 's1', short: 'Lists accounts', ...over });
+  const items = [hit(5, { ai_look: 'not_this_bug', ai_look_why: why }), hit(6, { ai_look: 'confirmed' }), hit(7, { ai_look: 'undecided' }), hit(8), hit(9, { ai_look: EVIL, ai_look_why: EVIL })];
+  const p = await page({ items });
+  inert(p);
+  assert.deepEqual(p.$$('.fx-proof').map((e) => [e.textContent, e.attrs.title, e.classList.contains('ok')]), [['AI: not this bug', why, false], ['AI: confirmed', '', true]]);
+  assert.deepEqual(p.$$('td.fx-c-status .fx-pill').map((e) => e.dataset.status), Array(5).fill('pending')); // it changes no status
+
+  assert.deepEqual(p.$$('#fx-look option').map((e) => `${e.attrs.value}|${e.textContent}`), ['|AI: anything', 'confirmed|AI: confirmed', 'not_this_bug|AI: not this bug', 'not_looked|AI: not looked at yet']);
+  await p.pick('#fx-look', 'not_looked');
+  assert.equal(p.lists().at(-1).ai_look, 'not_looked');
+  assert.equal(p.went.at(-1), 'replace /findings?look=not_looked');
+  assert.deepEqual(p.$$('#fx-tags .tri-chip').map((e) => e.textContent.trim()), ['AI: not looked at yet']);
+  assert.equal((await page({ stored: { ...p.stored } })).lists().at(-1).ai_look, 'not_looked'); // the next visit starts with it
+  assert.equal((await page({ at: '/findings?look=not_this_bug' })).lists().at(-1).ai_look, 'not_this_bug');
+  assert.equal((await page({ at: '/findings?look=nope&severity=high' })).lists().at(-1).ai_look, undefined);
+
+  for (const [n, says] of [[5, `AI: not this bug ${why}`], [6, 'AI: confirmed'], [7, ''], [8, ''], [9, '']]) {
+    const one = await page({ at: `/findings/${n}`, items });
+    inert(one);
+    assert.equal(one.text('#fx-looked'), says);
+  }
+});
+
+test('the filter for what the AI said is taken away by its tag', async () => {
+  const p = await page({ at: '/findings?look=confirmed' });
+  await p.click('[data-fx-untag="0"]');
+  assert.equal(p.lists().at(-1).ai_look, undefined);
+  assert.equal(p.$('#fx-look').value, '');
 });
 
 test('an opened readiness line stays open, and a report that did not change is left alone', async () => {
@@ -1284,7 +1326,7 @@ test('the page has the few things that were asked for and none of the old ones',
   assert.deepEqual(p.$$('.fx-fields span').map((e) => e.textContent).filter((t) => /^[A-Z][a-z]+( link)?$/.test(t)), ['Status', 'Report', 'Severity', 'Program', 'Host', 'Report link', 'Reminder']);
   assert.deepEqual(p.$$('#fx-panel button').map((e) => e.textContent).filter((t) => t && !/^Dec 2[12], 2025/.test(t)), ['Remind me', 'Send to Discord', 'Copy link', 'Copy ID', 'Open scan', 'Share with a collaborator', 'Delete', 'Copy for HackerOne', 'Edit', 'Add files', 'Comment']);
   const words = /\b(submit\b|agent|validat|AI\b|verdict|evidence|traffic|track|source|reference|model|re-?check|owner|PoC|seen|CVE|CVSS|fix PR|bounty|confidence)/i;
-  assert.doesNotMatch(p.$('#view-findings').textContent.replace(/Submissions|Ready to submit/g, ''), words);
+  assert.doesNotMatch(p.$('#view-findings').textContent.replace(/Submissions|Ready to submit|AI: (anything|confirmed|not this bug|not looked at yet)/g, ''), words);
   for (const e of p.$('#view-findings').all()) assert.doesNotMatch([e.attrs.title, e.attrs.placeholder, e.attrs['aria-label']].join(' '), words);
   assert.doesNotMatch(read('pages/findings.js'), /isAdmin|_me\b/, 'members see the same page');
   assert.equal(p.window.triageScan, undefined);

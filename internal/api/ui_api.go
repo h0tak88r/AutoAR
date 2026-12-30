@@ -1053,7 +1053,7 @@ func apiRetryCnames(c *gin.Context) {
 						cnameProgress.Matches++
 						cnameProgress.Unlock()
 						msg := fmt.Sprintf(" **CNAME Match Found!**\nSubdomain: `%s`\nCNAME: `%s`\nMatch: `%s`", sub.Subdomain, cnamesStr, req.MatchString)
-						utils.QueueDiscordText("scans", msg)
+						utils.QueueDiscordText("scan_hits", msg)
 					}
 				}
 			}()
@@ -1073,7 +1073,7 @@ func apiRetryCnames(c *gin.Context) {
 
 		log.Printf("[INFO] Background CNAME retry completed. Matches found: %d", foundMatches)
 		if matchStr != "" {
-			utils.QueueDiscordText("scans", fmt.Sprintf(" **CNAME Retry Completed**\nChecked %d subdomains for `%s`.\nFound %d matches.", len(allSubs), req.MatchString, foundMatches))
+			utils.QueueDiscordText("scan_runs", fmt.Sprintf(" **CNAME Retry Completed**\nChecked %d subdomains for `%s`.\nFound %d matches.", len(allSubs), req.MatchString, foundMatches))
 		}
 	}()
 }
@@ -1356,9 +1356,9 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	defer cleanupTemplate()
 
 	if resumed {
-		utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf(" **Global Nuclei Scan Resumed**\nTemplate: %s\nTargets left: %d of %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, corpus, scanID))
+		utils.QueueScanDiscordText(scanID, "scan_runs", fmt.Sprintf(" **Global Nuclei Scan Resumed**\nTemplate: %s\nTargets left: %d of %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, corpus, scanID))
 	} else {
-		utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf(" **Global Nuclei Scan Started**\nTemplate: %s\nTargets: %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, scanID))
+		utils.QueueScanDiscordText(scanID, "scan_runs", fmt.Sprintf(" **Global Nuclei Scan Started**\nTemplate: %s\nTargets: %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, scanID))
 	}
 
 	// create output file so it's indexed
@@ -1420,7 +1420,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 		alertMu.Unlock()
 		for _, id := range newly {
 			stdLog(scanID, "[WARN] %s matched >%d distinct hosts after batch %d/%d — muting its hit alerts (mass-FP suspect)", id, muteThreshold, batch, len(batchFiles))
-			utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf("[MUTED] **Mass-FP suspect muted** — %s matched >%d distinct hosts after batch %d/%d of scan `%s`; its hit alerts are muted for the rest of the scan (results still recorded).",
+			utils.QueueScanDiscordText(scanID, "scan_runs", fmt.Sprintf("[MUTED] **Mass-FP suspect muted** — %s matched >%d distinct hosts after batch %d/%d of scan `%s`; its hit alerts are muted for the rest of the scan (results still recorded).",
 				discordCode(id, 120), muteThreshold, batch, len(batchFiles), scanID))
 		}
 	}
@@ -1481,7 +1481,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 				hostKey = matched
 			}
 			if sev != "info" && sev != "unknown" && allowAlert(event.TemplateID, hostKey) {
-				utils.QueueScanDiscordText(scanID, "scans", nucleiHitText(event, matched, sev, scanID, scopeTagFor(event.Host)))
+				utils.QueueScanDiscordText(scanID, utils.DiscordHitKind(sev), nucleiHitText(event, matched, sev, scanID, scopeTagFor(event.Host)))
 			}
 			stdLog(scanID, "[VULN] %s [%s] on %s", event.Info.Name, event.Info.SeverityHolder.Severity.String(), matched)
 		}
@@ -1553,7 +1553,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 			// surface them so the operator knows the run ended early WITH findings.
 			if matches.Load() > 0 {
 				stdLog(scanID, "[WARN] Global Nuclei scan ended early (%v) — %d match(es) so far were preserved", err, matches.Load())
-				utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf(" [WARNING] **Global Nuclei Scan Ended Early**\nTemplate: %s\nTargets: %d\nMatches so far: **%d** (partial results preserved in scan `%s`)", discordCode(templateNameForLog, 200), totalSubs, matches.Load(), scanID))
+				utils.QueueScanDiscordText(scanID, "scan_runs", fmt.Sprintf(" [WARNING] **Global Nuclei Scan Ended Early**\nTemplate: %s\nTargets: %d\nMatches so far: **%d** (partial results preserved in scan `%s`)", discordCode(templateNameForLog, 200), totalSubs, matches.Load(), scanID))
 			}
 			return fmt.Errorf("nuclei SDK scan failed on batch %d/%d: %w", i+1, len(batchFiles), err)
 		}
@@ -1573,7 +1573,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 
 	begin() // the deferred steps store and count its hits, which can be many
 	stdLog(scanID, "[OK] Global Nuclei scan completed. Matches: %d", matches.Load())
-	utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf(" **Global Nuclei Scan Completed**\nTemplate: %s\nTargets: %d\nMatches: %d", discordCode(templateNameForLog, 200), corpus, matches.Load()))
+	utils.QueueScanDiscordText(scanID, "scan_runs", fmt.Sprintf(" **Global Nuclei Scan Completed**\nTemplate: %s\nTargets: %d\nMatches: %d", discordCode(templateNameForLog, 200), corpus, matches.Load()))
 
 	return nil
 }

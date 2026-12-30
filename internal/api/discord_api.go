@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,7 +73,8 @@ var (
 //	{"category": "cves", "channel": "<id>", "webhook": "https://…", "muted": true}
 //
 // The category "default" is where everything without a place of its own goes;
-// "all" has only the switch.
+// "all" has only the switch. A kind within a category (sub) that is switched to
+// what its category has follows it again, also when that is switched later.
 func apiSaveDiscordSettings(c *gin.Context) {
 	var b struct {
 		BotToken *string `json:"bot_token"`
@@ -109,6 +111,7 @@ func apiSaveDiscordSettings(c *gin.Context) {
 
 	if b.Category != "" {
 		channelEnv, webhookEnv, muteEnv := utils.DiscordDefaultChannelEnv, utils.DiscordDefaultWebhookEnv, ""
+		mute := map[bool]string{true: "1", false: "0"}
 		switch b.Category {
 		case "default":
 		case "all":
@@ -120,6 +123,9 @@ func apiSaveDiscordSettings(c *gin.Context) {
 				return
 			}
 			channelEnv, webhookEnv, muteEnv = cat.ChannelEnv(), cat.WebhookEnv(), cat.MuteEnv()
+			if cat.Sub {
+				mute[utils.DiscordMuted(cat.Parent)] = ""
+			}
 		}
 		if b.Channel != nil && channelEnv != "" {
 			id := strings.TrimSpace(*b.Channel)
@@ -147,7 +153,7 @@ func apiSaveDiscordSettings(c *gin.Context) {
 			changed = append(changed, "webhook")
 		}
 		if b.Muted != nil && muteEnv != "" {
-			save[muteEnv] = map[bool]string{true: "1", false: "0"}[*b.Muted]
+			save[muteEnv] = mute[*b.Muted]
 			changed = append(changed, map[bool]string{true: "muted", false: "unmuted"}[*b.Muted])
 		}
 	}
@@ -223,7 +229,12 @@ func mcpSetDiscord(args map[string]any) map[string]any {
 		_ = json.Unmarshal(w.Body.Bytes(), &out)
 		return mcpErr(errors.New(firstNonEmptyStr(out.Error, http.StatusText(w.Code))))
 	}
-	return mcpText("done\n" + mcpJSON(discordSettingsView()))
+	view := discordSettingsView()
+	cat, _ := utils.DiscordCategoryByID(argStr(args, "category"))
+	view["categories"] = slices.DeleteFunc(view["categories"].([]discordCategoryView), func(v discordCategoryView) bool {
+		return v.ID != cat.ID && v.Parent != cat.ID // what was changed, and what follows it
+	})
+	return mcpText("done\n" + mcpJSON(view))
 }
 
 func envTrim(key string) string { return strings.TrimSpace(utils.GetEnv(key, "")) }

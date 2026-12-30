@@ -100,11 +100,11 @@
  const copyEnv = (key, isSet) => (isSet ? `copyEnvSecret('${key}', this)` : '');
 
  // row puts them together. act stands before the Edit button, end after it. open is the text
- // of that button, and cls its look.
- function row({ key, tile, name, chips = '', about = '', act = '', end = '', edit, open, cls }) {
+ // of that button, and cls its look. below holds the rows that belong to this one.
+ function row({ key, tile, name, chips = '', about = '', act = '', end = '', edit, open, cls, below = '' }) {
  return `<div class="st-item"><div class="st-row">${tile ? `<div class="st-ico">${tile}</div>` : ''}
  <div class="st-main"><div class="st-name">${name} ${chips}</div>${about ? `<div class="st-desc">${about}</div>` : ''}</div>
- <div class="st-act">${act}${edit ? editButton(key, open, cls) : ''}${end}</div></div>${edit ? editor(key, edit) : ''}</div>`;
+ <div class="st-act">${act}${edit ? editButton(key, open, cls) : ''}${end}</div></div>${edit ? editor(key, edit) : ''}${below}</div>`;
  }
  const card = (html, cls = '') => `<div class="st-card ${cls}">${html}</div>`;
  const fields = (...html) => `<div class="st-fields">${html.join('')}</div>`;
@@ -898,7 +898,7 @@
  if (!q) { settingsTab(window.state._settingsTab || 'platforms'); return; }
  const has = (el) => !!el && el.textContent.toLowerCase().includes(q);
  const named = (el) => { const g = el.closest('[data-group]'); return !!g && has(g.querySelector('[data-title]')); };
- const rows = '.st-item, [data-row]';
+ const rows = '.st-item:not(.st-below .st-item), [data-row]'; // what belongs to a row is shown with it
  let hits = 0;
  root.querySelectorAll('.settings-tab').forEach((b) => b.classList.remove('active'));
  root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
@@ -1336,7 +1336,7 @@
  + actions('<button class="btn btn-primary btn-sm" type="button" id="ai-hunt-calls-save">Save</button>'),
  })}`), { about: `You choose the provider and the model of each agent on the ${AGENTS_PAGE}. ${on.length
  ? `The agents on Automatic run on ${on.length > 1 ? `your plans: hunts ask ${askedInTurn(on)}` : `your ${HUNT_PLANS[on[0]][1]} plan`}. When a key is at its limit, the next one goes on. When none is left, your other providers do.`
- : `On Automatic, the planner runs <code>${escValue(usual('hunt_planner_model'))}</code>, the Dreamer <code>${escValue(usual('hunt_brainstorm_model'))}</code> and the others ${worker.startsWith('claude-') ? `<code>${escValue(worker)}</code>` : 'DeepSeek V4.1 Flash'}. Claude models use your Claude plan, only in hunts an admin started. DeepSeek runs on the first of Command Code, Vercel, OpenRouter, OpenCode and DeepSeek with a working key.`}` });
+ : `On Automatic, the planner runs <code>${escValue(usual('hunt_planner_model'))}</code>, the Dreamer <code>${escValue(usual('hunt_brainstorm_model'))}</code> and the others ${worker.startsWith('claude-') ? `<code>${escValue(worker)}</code>` : 'DeepSeek V4.1 Flash'}. Claude models use your Claude plan, only in hunts an admin started. DeepSeek runs on the first of Command Code, OpenScale, Vercel, OpenRouter, OpenCode and DeepSeek with a working key. A hunt waits up to 2 minutes while an Unlimited plan of OpenScale is busy, before the next one answers.`}` });
  host.appendChild(part);
  restore();
  part.querySelectorAll('[data-hunt-plan]').forEach((box) => box.addEventListener('change', () => saveHuntPlan(box, on, (id) => (data.providers || []).some((p) => p.id === id && (p.keys || []).length))));

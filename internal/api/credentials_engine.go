@@ -462,7 +462,7 @@ func notifyCredentialClaimed(platform, slug, title, account, pool string) {
 		Link:  credentialProgramURL(platform, slug),
 	})
 	// Secrets are NEVER sent to Discord — only which account claimed where.
-	utils.SendDiscordText("credentials", fmt.Sprintf("[CLAIMED] **Credentials claimed** — %s · **%s** by account **%s** (pool `%s`)", plat, name, account, pool))
+	utils.SendDiscordText("credentials_claims", fmt.Sprintf("[CLAIMED] **Credentials claimed** — %s · **%s** by account **%s** (pool `%s`)", plat, name, account, pool))
 }
 
 func notifyCredentialRevoked(platform, slug, title, account, pool string) {
@@ -477,5 +477,5 @@ func notifyCredentialRevoked(platform, slug, title, account, pool string) {
 		Body:  fmt.Sprintf("%s · %s: the set of %s is gone. AutoAR tries again.", plat, name, account),
 		Link:  credentialProgramURL(platform, slug),
 	})
-	utils.SendDiscordText("credentials", fmt.Sprintf("[WARNING] **Credentials revoked** — %s · **%s** (account **%s**, pool `%s`). AutoAR tries again.", plat, name, account, pool))
+	utils.SendDiscordText("credentials_claims", fmt.Sprintf("[WARNING] **Credentials revoked** — %s · **%s** (account **%s**, pool `%s`). AutoAR tries again.", plat, name, account, pool))
 }

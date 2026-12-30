@@ -396,7 +396,7 @@ func checkTarget(t db.HunterMonitorTarget) bool {
 		// The baseline deliberately does not alert per report — a prolific hunter
 		// would produce hundreds. It does post one snapshot so adding or resuming a
 		// hunter visibly confirms the monitor is working and shows where they stand.
-		utils.SendDiscordText("monitoring", formatHunterSummary(t.Username, reports, snap))
+		utils.SendDiscordText("monitor_hunters", formatHunterSummary(t.Username, reports, snap))
 		logger.GetLogger().Infof("[OK] Hunter monitor %s: baseline established (%d resolved reports, reputation %.0f)",
 			t.Username, len(newResolved), snap.Reputation)
 		return true
@@ -411,7 +411,7 @@ func checkTarget(t db.HunterMonitorTarget) bool {
 		t.Username, len(newResolved), repIncreased)
 
 	msg := formatHunterAlert(t.Username, newResolved, prevReputation, snap)
-	utils.SendDiscordText("monitoring", msg)
+	utils.SendDiscordText("monitor_hunters", msg)
 	return true
 }
 

@@ -313,7 +313,7 @@ func notifyHuntSecrets(found []*db.FoundSecret, hide *strings.Replacer) {
 		lines = append(lines, redactHuntText(hide.Replace(clipRunes(row.Name, 100)+" on "+firstNonEmptyStr(row.Host, "an unknown host"))))
 	}
 	n.Body = strings.Join(lines, "\n")
-	huntTell(n)
+	huntTell("hunts_secrets", n)
 }
 
 // huntTaskProgram is the program a task was started for, or nil.

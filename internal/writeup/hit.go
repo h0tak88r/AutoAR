@@ -57,7 +57,9 @@ Answer with one json object and nothing else:
  "steps": ["one action each, 2 to 5 of them: which request to send where, and what to look for in the answer"],
  "impact": "1 or 2 sentences: what an attacker reads, changes or runs with this, going by the answer"
 }
-Without an answer of the server set "shown" to true and claim no more than that the scan's check matched at the address.`
+Without an answer of the server go by what the scan wrote down. Set "shown" to false only when that alone rules the bug
+out, such as an example value in place of a real key. Else set it to true and claim no more than that the scan's check
+matched at the address.`
 
 // hitDraft is the report's text from what the scan stored, without an AI.
 func hitDraft(h Hit, list []Exchange) Draft {
@@ -133,6 +135,12 @@ func hitProof(list []Exchange) (Exchange, bool) {
 		}
 	}
 	return Exchange{}, false
+}
+
+// hitAnswered tells whether the server's answer to that request is there.
+func hitAnswered(list []Exchange) bool {
+	e, ok := hitProof(list)
+	return ok && e.RespHead+e.RespBody != ""
 }
 
 // composeHit writes the report of a hit.
@@ -257,13 +265,12 @@ func readHit(reply string, in Input, res Result) (_ Result, wrong string, usable
 		}
 	}
 	d.Title, d.Description, d.Impact, d.Steps = strings.TrimRight(title, "."), summary, impact, steps
-	res.Draft, res.NotShown = d, ""
-	if a.Shown != nil && !*a.Shown {
-		if e, ok := hitProof(res.Material.Exchanges); ok && e.RespHead+e.RespBody != "" {
-			res.NotShown = firstOf(oneLine(a.WhyNot), "the answer is another one")
-			res.Draft = hitDraft(*in.Hit, res.Material.Exchanges)
-			return res, "", true
-		}
+	answered := hitAnswered(res.Material.Exchanges)
+	res.Draft, res.NotShown, res.Looked, res.Shown = d, "", true, answered && a.Shown != nil && *a.Shown
+	if a.Shown != nil && !*a.Shown && (answered || RecordText(in.Hit.Record) != "") {
+		res.NotShown = clip(firstOf(oneLine(a.WhyNot), "the answer is another one"), 400)
+		res.Draft = hitDraft(*in.Hit, res.Material.Exchanges)
+		return res, "", true
 	}
 	switch {
 	case title == "" || summary == "" || impact == "" || len(steps) == 0:
@@ -303,10 +310,12 @@ func checkHit(res Result) []Point {
 	}
 	add("title", "Title", "report", fix)
 	fix = ""
-	switch e, ok := hitProof(res.Material.Exchanges); {
-	case res.NotShown != "":
+	switch answered := hitAnswered(res.Material.Exchanges); {
+	case res.NotShown != "" && answered:
 		fix = "The answer does not show this bug: " + res.NotShown
-	case !ok || e.RespHead+e.RespBody == "":
+	case res.NotShown != "":
+		fix = "What the scan wrote down does not show this bug: " + res.NotShown
+	case !answered:
 		fix = "There is no request with its answer that shows the bug. Send the request again and add both as evidence."
 	}
 	add("requests", "Request and answer that show it", "operator", fix)
@@ -317,7 +326,9 @@ func checkHit(res Result) []Point {
 	case !res.Dedup.Done:
 		fix = "The other reports could not be looked through: " + strings.Join(res.Dedup.Failed, ", ") + "."
 	}
-	add("duplicates", "Duplicate check", "operator", fix)
+	if res.NotShown == "" { // without a bug there is none to compare
+		add("duplicates", "Duplicate check", "operator", fix)
+	}
 	fix = ""
 	if refs := InternalRefs(res.Report); len(refs) > 0 {
 		fix = "The text still names " + strings.Join(refs, "; ") + "."

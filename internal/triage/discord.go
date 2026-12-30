@@ -79,12 +79,12 @@ func ScanCard(scan *db.ScanRecord, total int, worst []*db.Finding, base string) 
 // maxScanList keeps the list of ScanCard, with its "and N more", in one message.
 const maxScanList = 3000
 
-// NotifyDiscord posts a finding to the channel of the findings, with its report
-// as a file when it has one.
+// NotifyDiscord posts a finding that somebody sends, with its report as a file when
+// it has one.
 func NotifyDiscord(ctx context.Context, f *db.Finding, report string) error {
 	c := FindingCard(f)
 	if report = strings.TrimSpace(report); report != "" {
 		c.File = &utils.DiscordFile{Name: fmt.Sprintf("report-%d.md", f.ID), Body: []byte(report)}
 	}
-	return utils.SendDiscord(ctx, "findings", c)
+	return utils.SendDiscord(ctx, "findings_sent", c)
 }

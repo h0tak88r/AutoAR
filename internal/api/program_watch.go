@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,16 +64,28 @@ var (
 	programWatchSessionN  int       // alerts fired since process start
 	programWatchLastAt    time.Time // last refresh tick
 	// programWatchSend delivers one watch message (swapped out in tests).
-	programWatchSend = func(msg string) error { return utils.DiscordText("new_scopes", msg) }
+	programWatchSend = utils.DiscordText // (kind, message)
+
+	// programWatchKinds are the messages that come from the watch. The scans of the
+	// scope autopilot are among them: it learns of new scope from the watch.
+	programWatchKinds = []string{"programs_new", "scope_new", "scope_updated", "programs_state", "scope_scans"}
 )
 
+// programWatchHeard reports whether anybody would get a message of the watch.
+func programWatchHeard() bool { return utils.DiscordAnyConfigured(programWatchKinds...) }
+
 // programWatchEnabled returns whether the watch should act on a refresh. It's a
-// no-op when no webhook is configured or PROGRAM_MONITOR=off.
-func programWatchEnabled() bool {
-	if !utils.DiscordConfigured("new_scopes") {
-		return false
+// no-op when none of its kinds has a place on Discord or PROGRAM_MONITOR=off.
+func programWatchEnabled() bool { return programWatchHeard() && settingOn("PROGRAM_MONITOR") }
+
+// programWatchTell sends one message and reports whether it went out. A kind that is
+// muted or has no place is no failure: the others go on without it.
+func programWatchTell(kind, msg, what string) bool {
+	err := programWatchSend(kind, msg)
+	if err != nil && utils.DiscordConfigured(kind) {
+		logger.GetLogger().Infof("[PROGRAM-WATCH] %s send failed: %v", what, err)
 	}
-	return settingOn("PROGRAM_MONITOR")
+	return err == nil
 }
 
 // canonicalWatchPlatform maps platform names/aliases to the ProgramSummary
@@ -724,7 +737,8 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 		lastList[pl] = max(lastList[pl], e.T)
 	}
 
-	var alerts []string
+	type alert struct{ kind, msg string }
+	var alerts []alert
 	var newPrograms []ProgramSummary // announced as new: each gets an engagement
 	dropped := 0
 	for i := range programs {
@@ -765,7 +779,7 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 				if u := discordSafeURL(p.URL); u != "" {
 					msg += "\n" + u
 				}
-				alerts = append(alerts, msg)
+				alerts = append(alerts, alert{"programs_new", msg})
 				newPrograms = append(newPrograms, p)
 			}
 			st.Programs[key] = pauseEntry{S: cur, T: nowUnix}
@@ -801,7 +815,7 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 			if u := discordSafeURL(p.URL); u != "" {
 				msg += "\n" + u
 			}
-			alerts = append(alerts, msg)
+			alerts = append(alerts, alert{"programs_state", msg})
 		}
 		st.Programs[key] = pauseEntry{S: cur, T: nowUnix}
 	}
@@ -823,12 +837,13 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 	}
 
 	if len(alerts) > 0 {
-		for _, msg := range alerts {
-			if err := programWatchSend(msg); err != nil {
-				logger.GetLogger().Infof("[PROGRAM-WATCH] pause-alert send failed: %v", err)
+		sent := 0
+		for _, a := range alerts {
+			if programWatchTell(a.kind, a.msg, "pause-alert") {
+				sent++
 			}
 		}
-		logger.GetLogger().Infof("[PROGRAM-WATCH] %d new-program/pause/return alert(s) sent", len(alerts))
+		logger.GetLogger().Infof("[PROGRAM-WATCH] %d of %d new-program/pause/return alert(s) sent", sent, len(alerts))
 	}
 	if dropped > 0 {
 		logger.GetLogger().Infof("[PROGRAM-WATCH] %d new-program/pause/return alert(s) over the per-cycle cap — deferred to the next cycle", dropped)
@@ -1182,11 +1197,9 @@ func sendProgramIntroDiscord(p ProgramSummary) {
 	if u := discordSafeURL(p.URL); u != "" {
 		msg += "\n" + u
 	}
-	if err := programWatchSend(msg); err != nil {
-		logger.GetLogger().Infof("[PROGRAM-WATCH] intro send failed: %v", err)
-		return
+	if programWatchTell("new_scopes", msg, "intro") {
+		programWatchSessionN++
 	}
-	programWatchSessionN++
 }
 
 func sendProgramUpdateDiscord(p ProgramSummary) {
@@ -1201,11 +1214,9 @@ func sendProgramUpdateDiscord(p ProgramSummary) {
 	if u := discordSafeURL(p.URL); u != "" {
 		msg += "\n" + u
 	}
-	if err := programWatchSend(msg); err != nil {
-		logger.GetLogger().Infof("[PROGRAM-WATCH] update send failed for %s: %v", p.Handle, err)
-		return
+	if programWatchTell("scope_new", msg, p.Handle+": update") {
+		programWatchSessionN++
 	}
-	programWatchSessionN++
 }
 
 // sendAssetTouchDiscord announces an edit to EXISTING scope — asset set
@@ -1224,11 +1235,9 @@ func sendAssetTouchDiscord(p ProgramSummary) {
 	if u := discordSafeURL(p.URL); u != "" {
 		msg += "\n" + u
 	}
-	if err := programWatchSend(msg); err != nil {
-		logger.GetLogger().Infof("[PROGRAM-WATCH] asset-touch send failed for %s: %v", p.Handle, err)
-		return
+	if programWatchTell("scope_updated", msg, p.Handle+": asset-touch") {
+		programWatchSessionN++
 	}
-	programWatchSessionN++
 }
 
 func programWatchName(p ProgramSummary) string {
@@ -1296,7 +1305,7 @@ func CurrentProgramWatchStatus() ProgramWatchStatus {
 
 	watermark, _ := db.GetSetting(programWatchWatermarkKey)
 	st := ProgramWatchStatus{
-		WebhookConfigured: utils.DiscordConfigured("new_scopes"),
+		WebhookConfigured: programWatchHeard(),
 		Enabled:           programWatchEnabled(),
 		IntroSent:         introSent,
 		AlertsThisSession: sessionN,
@@ -1330,16 +1339,19 @@ func apiProgramWatchStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, CurrentProgramWatchStatus())
 }
 
-// POST /api/scope/watch-test — send an immediate test message to the channel of the programs
-// so the operator can confirm Discord delivery without waiting for the next refresh.
+// POST /api/scope/watch-test — send an immediate test message to the channel of the programs,
+// or of the first kind of the watch that has one, so the operator can confirm Discord delivery
+// without waiting for the next refresh.
 func apiProgramWatchTest(c *gin.Context) {
-	if !utils.DiscordConfigured("new_scopes") {
+	kinds := append([]string{"new_scopes"}, programWatchKinds...)
+	i := slices.IndexFunc(kinds, utils.DiscordConfigured)
+	if i < 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "no Discord channel for Programs and scope (Settings ▸ Notifications), or it is muted"})
 		return
 	}
 	msg := fmt.Sprintf("[OK] **Test: scope watch** — this channel works. Sent at %s.",
 		time.Now().UTC().Format(time.RFC3339))
-	if err := programWatchSend(msg); err != nil {
+	if err := programWatchSend(kinds[i], msg); err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": err.Error()})
 		return
 	}

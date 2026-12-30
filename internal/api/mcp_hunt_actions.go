@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -58,6 +59,7 @@ type huntAction struct {
 //	all              what is deleted with a hunt (huntDeletesToo)
 //	spread           an object whose fields are the request's own
 //	form             such an object that stays one, in a field
+//	wait             seconds to wait for an answer, never sent (mcp_hunt_talk.go)
 type huntArg struct {
 	Name, Field, Type string
 	Must              bool
@@ -198,8 +200,15 @@ func (t *huntTool) help(q string) map[string]any {
 	return mcpText("An argument in [ ] may be left out. A change keeps what is left out.\n" + strings.Join(lines, "\n"))
 }
 
-func (t *huntTool) call(role, actor, _ string, args map[string]any) map[string]any {
+func (t *huntTool) call(role, actor, base string, args map[string]any) map[string]any {
 	name := strings.ToLower(strings.TrimSpace(argStr(args, "action")))
+	if says := huntDecisions[name]; says != "" && t.other[name] == "decide" {
+		if d := huntWord(args["decision"]); d != "" && d != says {
+			return mcpErr(fmt.Errorf("action=%s and decision=%s do not fit together: nothing was decided", name, clipStr(d, 40)))
+		}
+		args = maps.Clone(args)
+		args["decision"] = says
+	}
 	name = cmp.Or(t.other[name], name)
 	if why := huntNever[name]; why != "" {
 		return mcpErr(errors.New(why))
@@ -215,7 +224,7 @@ func (t *huntTool) call(role, actor, _ string, args map[string]any) map[string]a
 	if actor == mcpInAppAgent && !a.reads() {
 		return mcpErr(errors.New("the assistant inside AutoAR only reads hunts: a person changes them on the AutoAi pages, or an agent of theirs does it over MCP"))
 	}
-	h := &huntActionCall{tool: t, action: a, actor: actor, role: huntTokenRole(role)}
+	h := &huntActionCall{tool: t, action: a, actor: actor, role: huntTokenRole(role), base: base}
 	var err error
 	if h.cl, err = huntMCPClient(); err != nil {
 		return mcpErr(err)
@@ -229,6 +238,9 @@ func (t *huntTool) call(role, actor, _ string, args map[string]any) map[string]a
 	}
 	return mcpText(text)
 }
+
+// huntDecisions are the actions that are a decision in one word.
+var huntDecisions = map[string]string{"approve": "allowed", "allow": "allowed", "deny": "denied", "refuse": "denied"}
 
 // huntTokenRole is the engine's role of a token.
 func huntTokenRole(role string) string {
@@ -257,6 +269,7 @@ type huntActionCall struct {
 	action huntAction
 	actor  string
 	role   string
+	base   string // the address the caller reached AutoAR at
 	given  map[string]any
 }
 
@@ -304,6 +317,13 @@ func (h *huntActionCall) run(args map[string]any) (string, error) {
 	if query != "" {
 		path += "?" + query
 	}
+	talk, answersLater := h.talk()
+	since := int64(0)
+	if answersLater && h.waits() > 0 {
+		if since, err = h.lastEntry(talk); err != nil {
+			return "", h.failure(err)
+		}
+	}
 	raw, err := h.send(h.role, method, path, body)
 	if err != nil {
 		return "", h.failure(err)
@@ -313,6 +333,12 @@ func (h *huntActionCall) run(args map[string]any) (string, error) {
 	}
 	if h.action.Name == "create" || h.action.Name == "create_free" {
 		raw = huntPageOf(raw)
+	}
+	if h.action.Name == "browser_code" {
+		raw = huntBrowserLink(raw, h.base)
+	}
+	if answersLater {
+		return h.answer(talk, raw, since), nil
 	}
 	if huntChangesCode.MatchString(path) && h.action.Name != "hook_test" {
 		raw = huntOnly(raw, "id", "name", "enabled", "version", "load_error", "ok", "deleted")
@@ -350,6 +376,17 @@ func (h *huntActionCall) check() error {
 	}
 	if some, _ := h.given["hosts"].([]any); h.action.Name == "open_host" && huntWord(h.given["host"]) == "" && len(some) == 0 {
 		return fmt.Errorf("open_host needs host, or hosts for several of them. It takes: %s", h.tool.usage(h.action))
+	}
+	if n := h.action.Name; h.tool.name == "hunt_runs" && (n == "browsers" || n == "browser_code") {
+		hunt, platform, handle := huntWord(h.given["id"]) != "", huntWord(h.given["platform"]) != "", huntWord(h.given["handle"]) != ""
+		if hunt == (platform || handle) || platform != handle {
+			return fmt.Errorf("%s needs either id, for a hunt that is there, or platform and handle, for a hunt that is not started yet", n)
+		}
+	}
+	if w := h.given["wait"]; w != nil && slices.Contains(known, "wait") {
+		if n, err := strconv.Atoi(huntWord(w)); err != nil || n < 0 || n > huntWaitMax {
+			return fmt.Errorf("wait is a number of seconds from 0 to %d", huntWaitMax)
+		}
 	}
 	if h.tool.numbers && slices.Contains(known, "id") && h.given["id"] != nil {
 		if n, err := strconv.ParseInt(huntWord(h.given["id"]), 10, 64); err != nil || n <= 0 {
@@ -489,7 +526,7 @@ func (h *huntActionCall) body() (map[string]any, error) {
 			put(a.Field, "mcp-"+rand.Text())
 		case a.Fixed != nil:
 			put(a.Field, a.Fixed)
-		case a.Type == "same":
+		case a.Type == "same", a.Type == "wait":
 		case a.Type == "all":
 			words, _ := v.([]any)
 			for _, w := range words {
@@ -503,12 +540,7 @@ func (h *huntActionCall) body() (map[string]any, error) {
 			props, _ := h.tool.props[a.Name].(map[string]any)
 			inner, _ := props["properties"].(map[string]any)
 			m, _ := v.(map[string]any)
-			for _, k := range slices.Sorted(maps.Keys(m)) {
-				if inner[k] == nil {
-					return nil, fmt.Errorf("%s does not have %q. It has: %s", a.Name, k, strings.Join(slices.Sorted(maps.Keys(inner)), ", "))
-				}
-			}
-			if err := mcpFitProps(a.Name, inner, m); err != nil {
+			if _, err := huntFit(a.Name, props, m); err != nil {
 				return nil, err
 			}
 			if h.action.Name == "create_free" {
@@ -553,6 +585,76 @@ func (h *huntActionCall) body() (map[string]any, error) {
 		}
 	}
 	return out, nil
+}
+
+// huntFit gives a value of a form the type that its schema names, and says where that fails.
+// The request drops a field it does not know, and of a wrong type it says only that something is.
+func huntFit(at string, prop map[string]any, v any) (any, error) {
+	want, _ := prop["type"].(string)
+	fits := want == ""
+	switch x := v.(type) {
+	case nil:
+		return nil, nil
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(x)); want == "integer" && err == nil {
+			return float64(n), nil
+		}
+		fits = fits || want == "string"
+	case float64:
+		if want == "string" {
+			return huntWord(x), nil
+		}
+		fits = fits || want == "number" || want == "integer" && x == math.Trunc(x)
+	case bool:
+		fits = fits || want == "boolean"
+	case []any:
+		if fits = fits || want == "array"; want != "array" {
+			break
+		}
+		items, _ := prop["items"].(map[string]any)
+		for i := range x {
+			one, err := huntFit(fmt.Sprintf("%s[%d]", at, i), items, x[i])
+			if err != nil {
+				return nil, err
+			}
+			x[i] = one
+		}
+	case map[string]any:
+		inner, _ := prop["properties"].(map[string]any)
+		if fits = fits || want == "object"; !fits || inner == nil {
+			break
+		}
+		has := strings.Join(slices.Sorted(maps.Keys(inner)), ", ")
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			if inner[k] == nil {
+				return nil, fmt.Errorf("%s does not have %q. It has: %s", at, clipStr(k, 80), has)
+			}
+		}
+		if err := mcpFitProps(at, inner, x); err != nil {
+			return nil, err
+		}
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			p, _ := inner[k].(map[string]any)
+			one, err := huntFit(at+"."+k, p, x[k])
+			if err != nil {
+				return nil, err
+			}
+			x[k] = one
+		}
+		needs, _ := prop["required"].([]string)
+		for _, k := range needs {
+			if x[k] == nil || x[k] == "" {
+				return nil, fmt.Errorf("%s needs %s. It has: %s", at, k, has)
+			}
+		}
+	default:
+		return v, nil
+	}
+	if !fits {
+		return nil, fmt.Errorf("%s must be %s", at, cmp.Or(map[string]string{"string": "a text", "integer": "a whole number", "number": "a number",
+			"boolean": "true or false", "array": "a list", "object": "an object"}[want], want))
+	}
+	return v, nil
 }
 
 // huntFreeForm makes the form of a hunt without a program what the engine takes, as the page
@@ -866,6 +968,22 @@ func huntPageOf(raw []byte) []byte {
 	if path, _ := made["path"].(string); path != "" {
 		made["page"] = huntPagePrefix + path
 		delete(made, "path")
+	}
+	out, _ := json.Marshal(made)
+	return out
+}
+
+// huntBrowserLink makes the address of a code's page whole, for the person to open.
+func huntBrowserLink(raw []byte, base string) []byte {
+	var made map[string]any
+	if json.Unmarshal(raw, &made) != nil {
+		return raw
+	}
+	if path, _ := made["path"].(string); path != "" {
+		if at := dashboardAt(base); at != "" {
+			made["link"] = at + path
+			delete(made, "path")
+		}
 	}
 	out, _ := json.Marshal(made)
 	return out

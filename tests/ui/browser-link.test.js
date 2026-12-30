@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const { pathToFileURL } = require('node:url');
 
 const dir = path.resolve(__dirname, '../../internal/browserlink/extension');
@@ -144,6 +145,7 @@ async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`],
 test('the manifest asks for no site at install and lets no page or other extension in', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
   assert.equal(manifest.name, 'AutoAR Browser Link');
+  assert.equal(manifest.version, '1.1.0');
   assert.deepEqual(manifest.permissions, ['activeTab', 'alarms', 'cookies', 'debugger', 'storage', 'webRequest']);
   assert.deepEqual(manifest.optional_host_permissions, ['*://*/*']);
   for (const key of ['host_permissions', 'content_scripts', 'externally_connectable', 'web_accessible_resources', 'content_security_policy']) {
@@ -229,16 +231,115 @@ test('the address of the tab is found also while Chrome hides it, and read anew 
   const targets = [
     { type: 'worker', tabId: 7, url: 'https://app.example.com/worker.js' },
     { type: 'page', tabId: 8, url: 'https://shop.example.net/' },
-    { type: 'page', tabId: 7, url: shown },
+    { type: 'page', tabId: 7, url: shown, title: 'Acme' },
   ];
   assert.deepEqual(await here(open({ id: 7, url: 'chrome://newtab/' }, targets)), { id: 7, url: 'chrome://newtab/' }, 'what Chrome shows counts');
-  assert.deepEqual(await here(open({ id: 7 }, targets)), { id: 7, url: shown });
+  assert.deepEqual(await here(open({ id: 7 }, targets)), { id: 7, url: shown, title: 'Acme' });
   assert.equal((await here(open({ id: 9 }, targets))).url, undefined);
   assert.equal((await here(open({ id: 7 }))).url, undefined);
   assert.equal(await here(open()), undefined);
 
   const popup = fs.readFileSync(path.join(dir, 'popup.js'), 'utf8');
   assert.match(popup, /async function ask\(type, more\) \{\s+tab = await here\(chrome\);/, 'the page can go on while the popup is open');
+});
+
+// linkPage opens AutoAR's page /browser-link with a pretended document.
+function linkPage(hash) {
+  const page = path.join(dir, '../page');
+  const html = fs.readFileSync(path.join(page, 'index.html'), 'utf8');
+  const element = (id) => {
+    assert.ok(html.includes(`id="${id}"`), `the page has no ${id}`);
+    return (h.elements[id] ??= { textContent: '', hidden: false });
+  };
+  const h = { elements: {}, on: {}, timers: [], location: { hash, pathname: '/browser-link' }, went: [], now: Date.UTC(2030, 0, 1, 12) };
+  h.document = { title: /<title>(.*)<\/title>/.exec(html)[1], getElementById: element };
+  class Clock extends Date {
+    constructor(...given) { super(...(given.length ? given : [h.now])); }
+    static now() { return h.now; }
+  }
+  vm.runInNewContext(fs.readFileSync(path.join(page, 'page.js'), 'utf8'), {
+    document: h.document, location: h.location, URLSearchParams, Date: Clock,
+    history: { replaceState: (_state, _title, url) => { h.went.push(url); h.location.hash = ''; } },
+    addEventListener: (name, fn) => { h.on[name] = fn; },
+    setTimeout: (fn, ms) => h.timers.push({ fn, ms }), clearTimeout: (id) => { if (id) h.timers[id - 1].fn = () => {}; },
+  });
+  return h;
+}
+
+test('the page of a link takes the code out of the address and offers it to the popup alone', async () => {
+  const { offered } = await load('tab.js');
+  const until = Date.UTC(2030, 0, 1, 12, 10) / 1000;
+  const h = linkPage(`#browser-link=K7QD-M2XR&name=account+3&until=${until}`);
+  assert.deepEqual(h.went, ['/browser-link']);
+  assert.equal(h.elements.code.textContent, 'K7QD-M2XR');
+  assert.deepEqual([h.elements.ready.hidden, h.elements.none.hidden], [false, true]);
+  const tab = (url, title = h.document.title) => ({ id: 7, url, title });
+  assert.deepEqual({ ...offered(tab(`${SERVER}/browser-link`), SERVER) }, { code: 'K7QD-M2XR', name: 'account 3' });
+  for (const other of ['https://app.example.com/browser-link', `${SERVER}/ui/`, `${SERVER}/browser-link/more`, `${SERVER}.example.net/browser-link`, 'chrome://newtab/', undefined]) {
+    assert.equal(offered(tab(other), SERVER), null, String(other));
+  }
+  assert.equal(offered(tab(`${SERVER}/browser-link`), ''), null, 'a copy that does not know its AutoAR');
+  assert.equal(offered(undefined, SERVER), null);
+  for (const title of ['AutoAR Browser Link', 'AutoAR Browser Link K7QD-M2XR ', 'K7QD-M2XR attacker', undefined]) {
+    assert.equal(offered({ id: 7, url: `${SERVER}/browser-link`, title }, SERVER), null, String(title));
+  }
+
+  // The next link in the same tab, and the end of a code.
+  h.location.hash = `#browser-link=abcd-efgh&until=${until}`;
+  h.on.hashchange();
+  assert.deepEqual({ ...offered(tab(`${SERVER}/browser-link`), SERVER) }, { code: 'ABCD-EFGH', name: 'attacker' });
+  assert.equal(h.timers.at(-1).ms, 600_000);
+  h.timers.at(-1).fn();
+  assert.equal(h.document.title, 'AutoAR Browser Link');
+  assert.match(h.elements.none.textContent, /has run out/);
+  assert.deepEqual([h.elements.ready.hidden, h.elements.none.hidden], [true, false]);
+});
+
+test('the page of a link without a code that works offers nothing', () => {
+  for (const [hash, says] of [['', /no code here/], ['#browser-link=', /no code here/], ['#browser-link=<b>x</b>&until=1893499200', /no code here/],
+    ['#browser-link=K7QD-M2XR&until=1', /has run out/], ['#browser-link=K7QD-M2XR', /has run out/], ['#browser-link=K7QD-M2XR&until=soon', /has run out/]]) {
+    const h = linkPage(hash);
+    assert.equal(h.document.title, 'AutoAR Browser Link', hash);
+    assert.match(h.elements.none.textContent, says, hash);
+    assert.equal(h.location.hash, '');
+  }
+  const long = linkPage(`#browser-link=K7QD-M2XR&until=1893499800&name=${'n'.repeat(90)}`);
+  assert.equal(long.document.title.length, 'AutoAR Browser Link K7QD-M2XR '.length + 40);
+  const code = ['page.js', 'index.html'].map((f) => fs.readFileSync(path.join(dir, '../page', f), 'utf8')).join('\n');
+  assert.doesNotMatch(code, /innerHTML|\beval\(|fetch\(|localStorage|https?:\/\/| — |style="/);
+  assert.ok(!code.includes('<script>'), 'scripts come from files only');
+});
+
+// The popup itself, with a pretended document: it fills the form from the page and connects nothing.
+test('the popup fills in the code of the page once, and only the person connects', async () => {
+  const html = fs.readFileSync(path.join(dir, 'popup.html'), 'utf8');
+  const elements = {};
+  const element = (id) => {
+    assert.ok(html.includes(`id="${id}"`), `the popup has no ${id}`);
+    return (elements[id] ??= { id, value: '', textContent: '', hidden: false, disabled: false, on: {}, classList: { toggle() {} }, setAttribute() {}, replaceChildren() {},
+      addEventListener(name, fn) { this.on[name] = fn; }, focus() { h.focus = id; } });
+  };
+  const h = { asked: [], link: null, focus: '', polls: [] };
+  const was = { document: globalThis.document, setInterval: globalThis.setInterval, chrome: globalThis.chrome };
+  globalThis.document = { getElementById: element, createElement: () => element('sites') };
+  globalThis.setInterval = (fn) => { h.polls.push(fn); };
+  globalThis.chrome = {
+    tabs: { query: async () => [{ id: 7, url: `${SERVER}/browser-link`, title: 'AutoAR Browser Link K7QD-M2XR victim' }] },
+    runtime: { sendMessage: async (message) => {
+      h.asked.push(message.type);
+      return { link: h.link, server: SERVER, sites: [], notice: '', error: '', recording: { tabId: null }, tab: { host: 'autoar.example.com', own: true, origin: '' } };
+    } },
+  };
+  try {
+    await load('popup.js', `?popup${++runs}`);
+    assert.deepEqual([elements.code.value, elements.name.value, elements['connect-button'].disabled, h.focus], ['K7QD-M2XR', 'victim', false, 'connect-button']);
+    assert.deepEqual(h.asked, ['state', 'refresh'], 'nothing connects by itself');
+    elements.code.value = 'typed';
+    await h.polls[0]();
+    assert.equal(elements.code.value, 'typed', 'what the person types stays');
+  } finally {
+    Object.assign(globalThis, was);
+  }
 });
 
 test('keep signed in: all that the browser sends to the site goes to the hunt at once', async (t) => {

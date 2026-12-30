@@ -207,7 +207,7 @@ func runSwagger(scanID string, urls []string, changes bool) error {
 // the scan's own webhook.
 func tellSwaggerHits(scanID string, d apidocs.Document) {
 	if open := d.Open(); len(open) > 0 {
-		utils.QueueScanDiscord(scanID, "scans", swaggerCard(scanID, d, open))
+		utils.QueueScanDiscord(scanID, "api_audits", swaggerCard(scanID, d, open))
 	}
 }
 

@@ -102,7 +102,7 @@ func TestEveryHuntRouteIsReachableOverMCP(t *testing.T) {
 
 // The tables are written by hand, so they are held to their own rules.
 func TestHuntActionTablesAreComplete(t *testing.T) {
-	types := []string{"", "int", "ints", "x60", "page0", "skip", "none", "on", "kept", "word", "list", "same", "all", "spread", "form"}
+	types := []string{"", "int", "ints", "x60", "page0", "skip", "none", "on", "kept", "word", "list", "same", "all", "spread", "form", "wait"}
 	keeps := maps.Clone(huntKeeps)
 	for _, h := range huntTools {
 		if len(h.about) > 2000 {

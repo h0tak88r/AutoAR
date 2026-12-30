@@ -58,6 +58,7 @@ function applyRoleNav(me) {
  if (window.HuntEnginePage) window.HuntEnginePage.clearSessionState();
  if (window.AnnouncementsPage) window.AnnouncementsPage.clearSessionState();
  if (window.TestAccountsPage) window.TestAccountsPage.clearSessionState();
+ if (window.QuickHuntsPage) window.QuickHuntsPage.clearSessionState();
  if (window.ProgramsPage) window.ProgramsPage.clearSessionState();
  if (window.AssetsPage) window.AssetsPage.clearSessionState();
  // Keep only the public config; the full payload is re-fetched after sign-in.

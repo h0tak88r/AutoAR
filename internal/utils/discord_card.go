@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strings"
@@ -110,7 +111,7 @@ func (c DiscordCard) messages(category DiscordCategory, base string) []map[strin
 			embed["description"] = part
 		}
 		if i == 0 {
-			embed["author"] = map[string]any{"name": category.Name}
+			embed["author"] = map[string]any{"name": cmp.Or(category.area, category.Name)}
 			if t := cutDiscordTitle(c.Title); t != "" {
 				embed["title"] = t
 				if link != "" {
@@ -377,5 +378,5 @@ func SendScanNotification(event, scanID, target, scanType, status string, findin
 	default:
 		return
 	}
-	QueueScanDiscord(scanID, "scans", c)
+	QueueScanDiscord(scanID, "scan_runs", c)
 }
