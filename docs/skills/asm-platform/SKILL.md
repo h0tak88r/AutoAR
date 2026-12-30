@@ -157,13 +157,20 @@ the agents, which are the admin's. Passwords stay hidden.
 - `hunt_runs`: one hunt and everything in it. Read with `action=list | status |
   observations | coverage | activity | blockers | scope | findings | usage |
   report`; steer with `create` (the New hunt form goes in `hunt`), `pause`,
-  `resume`, `extend`, `message`, `goal_add`, `rule_add`, `scope_add`,
+  `resume`, `extend`, `message`, `ask`, `goal_add`, `rule_add`, `scope_add`,
   `check_pause`, `finding_retest` and others. The schema lists every
   action with its arguments. `archive` puts a hunt away; `delete` is final
   and wants the hunt's number again in `confirm`. `schedule` starts a hunt later
   (`at`, `timezone`, `repeat`), only when the person asks for a time or a repeat;
   `schedules`, `schedule_edit`, `schedule_run` and `schedule_delete` go with it.
-- `hunt_approvals`: what waits for a person. `list`, `decide`, `blockers`,
+  `status` and `credentials` read back what a hunt was created with. `message`
+  and `ask` take `wait=60` (up to 120 seconds) and then bring the answer in the
+  same call. `browser_code` prepares the link of the person's own browser, for a
+  hunt that is there (`id`) or before you create one (`platform`, `handle`):
+  give them the `link` from the answer. They open it and press Connect in the
+  extension; never press it for them.
+- `hunt_approvals`: what waits for a person. `list`, `decide` (or `approve` and
+  `deny`), `blockers`,
   `answer`, `history`. `blockers` is all that one hunt waits for: a host
   (`kind=host`) is settled with `decide` and its id, everything else with
   `answer` or `not_needed`. One of these with a `host` asks for that closed
@@ -275,7 +282,8 @@ Control the whole ASM instance:
   runs, the watchers and the limits the server's file or the default counts again. Read-only here: the hosts every hunt may reach, AutoAR's public address, all mail
   for hunts, and the approvals of CVE scans and reviews. The auth/signing secrets and the MCP token
   are neither read nor written. `channels` lists what the Discord bot sees, `test_discord`
-  sends a test message to one category's channel.
+  sends a test message to one category's channel. `discord` names the categories: one with a `parent`, such as
+  `scope_updated` with `new_scopes`, uses the parent's channel, webhook and mute until `set_discord` gives it its own.
 - Re-scan and digest: `rescan_digest_status` shows them; change them with `settings
   action=set key=rescan_digest_config` and only the fields to change, such as
   `value={"rescan_enabled":true}`.

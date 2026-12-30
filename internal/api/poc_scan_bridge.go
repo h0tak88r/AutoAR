@@ -165,7 +165,7 @@ func pocScanLaunchSweep(cve string, cvss float64, t pdcpTemplate, approved bool)
 			logger.GetLogger().Infof("[POC-SCAN] %s: scan %s waits in line like the others: %v", cve, scanID, err)
 		}
 	}
-	utils.SendDiscordText("cves", fmt.Sprintf(
+	utils.SendDiscordText("cves_runs", fmt.Sprintf(
 		"[BRIDGE] **PoC→Scan bridge** — radar-confirmed **%s** (CVSS %.1f): running on all live targets with %s `%s` (scan `%s`)…",
 		cve, cvss, stage, t.ID, scanID))
 	revs := map[string]string{t.ID: nucleiTemplateRevKey(t.ID, t.Raw)}

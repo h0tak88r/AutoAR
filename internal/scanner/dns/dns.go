@@ -484,7 +484,7 @@ func runNucleiTakeover(domainDir, findingsDir, subsFile string) error {
 			count, _ := countLines(out)
 			if count > 0 {
 				logger.GetLogger().Infof("[OK] Nuclei public takeover found %d candidates", count)
-				utils.QueueDiscordText("scans", fmt.Sprintf("**Takeover candidates**\nTarget: %s\nCandidates: %d\nTemplates: public", utils.DiscordEscape(filepath.Base(domainDir)), count))
+				utils.QueueDiscordText("takeovers", fmt.Sprintf("**Takeover candidates**\nTarget: %s\nCandidates: %d\nTemplates: public", utils.DiscordEscape(filepath.Base(domainDir)), count))
 			}
 		}
 	} else {
@@ -518,7 +518,7 @@ func runNucleiTakeover(domainDir, findingsDir, subsFile string) error {
 			count, _ := countLines(out)
 			if count > 0 {
 				logger.GetLogger().Infof("[OK] Nuclei custom takeover found %d candidates", count)
-				utils.QueueDiscordText("scans", fmt.Sprintf("**Takeover candidates**\nTarget: %s\nCandidates: %d\nTemplates: custom", utils.DiscordEscape(filepath.Base(domainDir)), count))
+				utils.QueueDiscordText("takeovers", fmt.Sprintf("**Takeover candidates**\nTarget: %s\nCandidates: %d\nTemplates: custom", utils.DiscordEscape(filepath.Base(domainDir)), count))
 			}
 		}
 	}

@@ -167,7 +167,7 @@ func pocdayWorker() {
 var (
 	pocdayRequeueFn = pocdayEnqueue
 	pocdayResolveFn = pocdayResolveTemplate
-	pocdayNotify    = func(msg string) { utils.SendDiscordText("cves", msg) }
+	pocdayNotify    = utils.SendDiscordText // (kind, message)
 	pocdayNow       = func() time.Time { return time.Now().UTC() }
 )
 
@@ -280,7 +280,7 @@ func pocdayResolveStep(run *db.PocdayRun, rec *db.CVERecord, job pocdayJob, quie
 	if tpl == nil {
 		save(pocdayNoTemplate, note)
 		if run.Attempts == 1 && !quiet {
-			pocdayNotify(fmt.Sprintf("[WAIT] **PoC-day** — `%s` (CVSS %.1f): no usable template yet: %s. AutoAR tries again for %d days.",
+			pocdayNotify("cves_runs", fmt.Sprintf("[WAIT] **PoC-day** — `%s` (CVSS %.1f): no usable template yet: %s. AutoAR tries again for %d days.",
 				rec.CVEID, rec.CVSSScore, utils.DiscordEscapeTrunc(note, 300), int(pocdayRetryTTL.Hours()/24)))
 		}
 		return nil

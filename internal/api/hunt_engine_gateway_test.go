@@ -116,7 +116,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 	srv, token, ran := huntGateway(t, `echo '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your session limit"}'; exit 1`)
 	engine := newFakeEngine(t)
 	sent, old := make(chan string, 10), huntNotifyChannel
-	huntNotifyChannel = func(c utils.DiscordCard) { sent <- c.Title + "|" + c.Text }
+	huntNotifyChannel = func(_ string, c utils.DiscordCard) { sent <- c.Title + "|" + c.Text }
 	t.Cleanup(func() { huntNotifyChannel = old })
 	call := func() {
 		t.Helper()

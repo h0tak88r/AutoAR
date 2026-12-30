@@ -168,9 +168,9 @@ func wp2shellSQLiConfirm(client *http.Client, base string) bool {
 }
 
 // wp2shellNotify sends a live Discord message for a vulnerable host, if a
-// channel for scans is set. Fire-and-forget so it never blocks the scan.
+// channel for high hits is set. Fire-and-forget so it never blocks the scan.
 func wp2shellNotify(f WP2ShellFinding) {
-	if !utils.DiscordConfigured("scans") {
+	if !utils.DiscordConfigured(utils.DiscordHitKind(f.Severity)) {
 		return
 	}
 	var msg string
@@ -179,7 +179,7 @@ func wp2shellNotify(f WP2ShellFinding) {
 	} else {
 		msg = fmt.Sprintf("**wp2shell route-confusion** (CVE-2026-63030) — precondition present\n%s", f.URL)
 	}
-	go utils.SendDiscordText("scans", msg)
+	go utils.SendDiscordText(utils.DiscordHitKind(f.Severity), msg)
 }
 
 // wp2shellGatherHosts resolves the target host list from opts: explicit URLs, a

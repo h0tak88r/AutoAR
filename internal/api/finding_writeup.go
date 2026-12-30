@@ -38,8 +38,17 @@ const (
 
 // writeupBrain asks an AI. Tests replace it.
 var writeupBrain = func(ctx context.Context, system, user string) (string, error) {
-	return brain.Complete(ctx, system, user, brain.Options{MaxTokens: 12000, Timeout: writeupCall, JSON: true, Feature: "report", Usable: brain.HasObject})
+	opt := brain.Options{MaxTokens: 12000, Timeout: writeupCall, JSON: true, Feature: "report", Usable: brain.HasObject}
+	if ctx.Value(noFallback{}) != nil {
+		r, err := brain.Active().ChatReply(ctx, system, []brain.Message{{Role: "user", Content: user}}, opt)
+		return r.Text, err
+	}
+	return brain.Complete(ctx, system, user, opt)
 }
+
+// noFallback marks the calls that only the active AI answers: the hits an unlimited plan
+// looks at are too many for a fallback that is paid by the call.
+type noFallback struct{}
 
 // ── What belongs to a report ────────────────────────────────────────────
 
@@ -534,36 +543,55 @@ func writeupAccounts(f *db.Finding) ([]*db.TargetTestAccount, error) {
 	return out, nil
 }
 
-// ── Writing, one at a time ──────────────────────────────────────────────
+// ── Writing them ────────────────────────────────────────────────────────
+
+// writeupsAtOnce is how many reports an unlimited plan writes side by side.
+const writeupsAtOnce = 3
 
 var (
 	writeupOnce sync.Once
 	writeupWake = make(chan struct{}, 1)
 )
 
-// StartFindingWriteups writes the reports in the queue, one after the other.
+// StartFindingWriteups writes the reports in the queue.
 func StartFindingWriteups() {
 	writeupOnce.Do(func() {
 		go func() {
 			if err := db.RequeueFindingWriteups(); err != nil {
 				log.Printf("[reports] queue: %v", err)
 			}
-			for {
-				w, err := db.NextFindingWriteup()
-				if err != nil {
-					log.Printf("[reports] queue: %v", err)
-				}
-				if w != nil && err == nil {
-					runFindingWriteup(w)
-					continue
-				}
-				select {
-				case <-writeupWake:
-				case <-time.After(20 * time.Second):
-				}
-			}
+			writeQueued(context.Background())
 		}()
 	})
+}
+
+// writeQueued writes one report after the other, and up to writeupsAtOnce side by side on an
+// unlimited plan. A finding asked for again while it has its turn gets the next one after it.
+func writeQueued(ctx context.Context) {
+	running, done := map[int64]bool{}, make(chan int64, writeupsAtOnce)
+	for {
+		if len(running) == 0 || len(running) < writeupsAtOnce && unlimitedAI() {
+			w, err := db.NextFindingWriteup(slices.Collect(maps.Keys(running))...)
+			if err != nil {
+				log.Printf("[reports] queue: %v", err)
+			} else if w != nil {
+				running[w.FindingID] = true
+				go func() {
+					defer func() { done <- w.FindingID }()
+					runFindingWriteup(w)
+				}()
+				continue
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case id := <-done:
+			delete(running, id)
+		case <-writeupWake:
+		case <-time.After(20 * time.Second):
+		}
+	}
 }
 
 // askWriteup queues a report.
@@ -680,8 +708,12 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 	if w.Ask == db.WriteupWrite && parts.own {
 		w.Ask = db.WriteupCheck
 	}
-	if w.Ask == db.WriteupHit && (parts.own || byAI || parts.in.Hit == nil) { // somebody was faster
+	unlimited := unlimitedAI()
+	if w.Ask == db.WriteupHit && (parts.own || byAI || parts.in.Hit == nil || !hitWanted(f, unlimited)) { // somebody was faster, or the AI is a paid one by now
 		return db.FinishFindingWriteup(f.ID, "")
+	}
+	if w.Ask == db.WriteupHit && unlimited {
+		ctx = context.WithValue(ctx, noFallback{}, true)
 	}
 	in, hide := parts.in, parts.secrets.hide
 	ask := func(ctx context.Context, system, user string) (string, error) {
@@ -707,15 +739,17 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 		res = writeup.Triage(ctx, ask, in, d, text)
 	default:
 		in.Unchecked = w.Ask == db.WriteupHit
-		if in.Hit != nil && !in.Unchecked {
+		if in.Hit != nil && (!in.Unchecked || unlimited && severe(f, "medium")) {
 			in.Material.Exchanges = withAnswer(ctx, f, in.Material.Exchanges)
 			for i := range in.Material.Exchanges {
 				e := &in.Material.Exchanges[i]
 				e.RespHead, e.RespBody = hide(e.RespHead), hide(e.RespBody)
 			}
 		}
-		in.Search = findSimilar(ctx, f, in, hide)
-		in.Dedup = in.Search(parts.base)
+		if !in.Unchecked { // nobody reads that search of a report that is not checked
+			in.Search = findSimilar(ctx, f, in, hide)
+			in.Dedup = in.Search(parts.base)
+		}
 		res = writeup.Make(ctx, ask, in, parts.base)
 	}
 	if ctx.Err() != nil {
@@ -804,6 +838,16 @@ func storeWriteup(w *db.FindingWriteup, f *db.Finding, res writeup.Result, parts
 	next.Draft, next.Material, next.Verdict, next.Ready, next.Error = raw(res.Draft), raw(res.Material), res.Verdict, false, ""
 	next.Secrets = parts.secrets.vault.Values
 	next.Checked = ""
+	switch {
+	case res.NotShown != "":
+		next.Look = db.LookNotThisBug
+	case res.Shown:
+		next.Look = db.LookConfirmed
+	case res.Looked:
+		next.Look = db.LookUndecided
+	case w.Look == db.LookNotThisBug:
+		res.NotShown = cur.AILookWhy // a check of the text says nothing about the hit
+	}
 	unchecked := w.Ask == db.WriteupDraft || w.Ask == db.WriteupHit && res.NotShown == ""
 	if !unchecked {
 		next.Checked, next.Ready = raw(res), res.Verdict == writeup.Ready
@@ -844,7 +888,7 @@ func storeWriteup(w *db.FindingWriteup, f *db.Finding, res writeup.Result, parts
 	if edit.CVSS != nil {
 		as.CVSS = *edit.CVSS
 	}
-	if !unchecked {
+	if !unchecked && w.Ask != db.WriteupHit {
 		if notes := withDuplicateNote(now.Notes, res.Dedup, time.Now()); notes != now.Notes {
 			edit.Notes, as.Notes = &notes, withDuplicateNote(cur.Notes, res.Dedup, time.Now())
 		}

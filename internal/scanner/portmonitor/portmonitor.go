@@ -212,7 +212,7 @@ func sortPorts(ps []db.PortMonitorPort) {
 var (
 	scanFunc       = naabuScan
 	liveHostsFunc  = knownLiveHosts
-	webhookFunc    = func(msg string) error { return utils.DiscordText("monitoring", msg) }
+	webhookFunc    = func(msg string) error { return utils.DiscordText("monitor_ports", msg) }
 	nowFunc        = time.Now
 	corpusPortFunc = db.UpsertHostPort
 )

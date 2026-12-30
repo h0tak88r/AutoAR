@@ -166,7 +166,7 @@ func versionOnlyLabeledPass(templates []pdcpTemplate) {
 			Name:        "version-only · " + name,
 			Description: "accepts-version-only labeled pass across " + strings.Join(progNames, ", "),
 		}
-		utils.SendDiscordText("cves", fmt.Sprintf(
+		utils.SendDiscordText("cves_runs", fmt.Sprintf(
 			"[LABELED] **accepts-version-only pass** — version-only **%s** is fleet-suppressed, but %d labeled program(s) pay for it: running `%s` against %d scope host(s) of %s (scan `%s`)…",
 			firstNonEmptyStr(cve, t.ID), len(programs), t.ID, len(hosts), strings.Join(progNames, ", "), scanID))
 		logger.GetLogger().Infof("[VERSION-ONLY-LABELED] %s: targeted pass over %d host(s) of %d labeled program(s)", t.ID, len(hosts), len(programs))

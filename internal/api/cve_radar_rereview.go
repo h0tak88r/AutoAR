@@ -71,7 +71,7 @@ var (
 		rows, _, err := db.ListCVEs(db.CVEFilter{PoCOnly: true, Limit: 500})
 		return rows, err
 	}
-	cveRereviewSend = func(msg string) error { return utils.DiscordText("cves", msg) }
+	cveRereviewSend = func(msg string) error { return utils.DiscordText("cves_poc", msg) }
 )
 
 // apiCVERereviewStart serves POST /api/cve-radar/rereview.
@@ -102,8 +102,8 @@ func apiCVERereviewStart(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no AI provider has a key: set one in Settings ▸ AI Providers"})
 		return
 	}
-	if send && !utils.DiscordConfigured("cves") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "no monitoring webhook configured (or pass send:false)"})
+	if send && !utils.DiscordConfigured("cves_poc") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no Discord channel for CVEs with a PoC (Settings ▸ Notifications), or it is muted; send:false goes without one"})
 		return
 	}
 	items, err := cveRereviewCandidates(days, limit, time.Now())

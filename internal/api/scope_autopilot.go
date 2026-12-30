@@ -55,7 +55,7 @@ const (
 var (
 	autopilotComplete = brain.Complete
 	autopilotLaunchFn = launchScanByType
-	autopilotSend     = func(msg string) error { return utils.DiscordText("new_scopes", msg) }
+	autopilotSend     = func(msg string) error { return utils.DiscordText("scope_scans", msg) }
 	autopilotNow      = func() time.Time { return time.Now().UTC() }
 )
 
@@ -203,7 +203,9 @@ func scopeAutopilotObserve(p ProgramSummary, newScope, seenBefore bool) {
 		// List-only snapshot (no asset list): the latest target is the best
 		// signal of what was added.
 		if newScope && strings.TrimSpace(p.LatestTarget) != "" {
-			scopeAutopilotEnqueue(p, []db.ScopeAsset{{Asset: strings.TrimSpace(p.LatestTarget)}})
+			added := []db.ScopeAsset{{Asset: strings.TrimSpace(p.LatestTarget)}}
+			scopeAutopilotEnqueue(p, added)
+			quickNoticeScope(p, added)
 		}
 		return
 	}
@@ -221,6 +223,11 @@ func scopeAutopilotObserve(p ProgramSummary, newScope, seenBefore bool) {
 	prev, prevDigest, ok, err := db.GetAssetSnapshot(key)
 	if err != nil {
 		return
+	}
+	// What was in the scope before the new ones: a platform may report that once more.
+	now := time.Now()
+	if !same {
+		quickNoteScope(p, append(prev[:len(prev):len(prev)], cur...), now)
 	}
 	if newScope {
 		var added []db.ScopeAsset
@@ -244,6 +251,7 @@ func scopeAutopilotObserve(p ProgramSummary, newScope, seenBefore bool) {
 		}
 		if len(added) > 0 {
 			scopeAutopilotEnqueue(p, added)
+			quickNoticeScope(p, added)
 		}
 	}
 	if !ok || prevDigest != digest {

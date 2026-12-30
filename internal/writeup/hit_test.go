@@ -108,7 +108,7 @@ func TestAHitWrittenByAnAI(t *testing.T) {
 	if s := strings.Join(parts(res.Report), "|"); s != "# Acme Mail admin API on mail.acme.example lists every mail account without a login|## Summary|## Steps to reproduce|## PoC|## Impact" {
 		t.Errorf("parts = %s", s)
 	}
-	if len(asked) != 1 || !strings.Contains(asked[0], "user01@acme.example") || res.NoAI != "" {
+	if len(asked) != 1 || !strings.Contains(asked[0], "user01@acme.example") || res.NoAI != "" || !res.Looked || !res.Shown {
 		t.Errorf("asked %d times, %q", len(asked), res.NoAI)
 	}
 
@@ -128,13 +128,13 @@ func TestAHitWrittenByAnAI(t *testing.T) {
 	}
 	// Useless twice: the plain text, and why.
 	res, _ = run(true, "I cannot help with that.", "{}")
-	if res.NoAI == "" || !strings.Contains(res.Report, "returns the full account list as JSON") {
+	if res.NoAI == "" || res.Looked || !strings.Contains(res.Report, "returns the full account list as JSON") {
 		t.Errorf("%q %s", res.NoAI, res.Report)
 	}
 
 	// The answer is not the bug.
 	res, _ = run(false, hitJSON(map[string]any{"shown": false, "why_not": "It is a login page."}))
-	if res.Verdict != DoNot || !strings.Contains(Missing(res.Points), "It is a login page.") {
+	if res.Verdict != DoNot || !strings.Contains(Missing(res.Points), "It is a login page.") || strings.Contains(Missing(res.Points), "other reports") || !res.Looked || res.Shown {
 		t.Errorf("%s %+v", res.Verdict, res.Points)
 	}
 	// Asked for, it is checked too, by rules that want no more than these parts.
@@ -144,8 +144,16 @@ func TestAHitWrittenByAnAI(t *testing.T) {
 	}
 	h, list = hitSample("")
 	res, _ = run(false, hitJSON(nil), `{"verdict":"READY TO SUBMIT"}`)
-	if res.Verdict != NeedsFix || !strings.Contains(Missing(res.Points), "no request with its answer") {
+	if res.Verdict != NeedsFix || !strings.Contains(Missing(res.Points), "no request with its answer") || !res.Looked || res.Shown {
 		t.Errorf("%s %+v", res.Verdict, res.Points)
+	}
+	// Without an answer nothing is proven, and only what the scan wrote down can rule a bug out.
+	if res, _ = run(true, hitJSON(map[string]any{"shown": false, "why_not": "It is an example."})); res.NotShown != "" || !res.Looked || res.Shown {
+		t.Errorf("%+v", res)
+	}
+	h.Record = `{"key":"EXAMPLE"}`
+	if res, _ = run(true, hitJSON(map[string]any{"shown": false, "why_not": "It is an example."})); res.NotShown != "It is an example." || !strings.Contains(Missing(res.Points), "What the scan wrote down does not show this bug: It is an example.") {
+		t.Errorf("%+v", res)
 	}
 }
 

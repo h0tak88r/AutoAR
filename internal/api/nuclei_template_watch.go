@@ -402,8 +402,8 @@ func nucleiTemplateWatchCycle() {
 		nucleiWatchSaveMerged(templateAddition{At: time.Now()})
 		nucleiWatchSaveState(templates[0].CreatedAt, templates)
 		logger.GetLogger().Infof("[NUCLEI-WATCH] baseline set to %s", templates[0].CreatedAt)
-		if utils.DiscordConfigured("cves") {
-			utils.SendDiscordText("cves", fmt.Sprintf(
+		if utils.DiscordConfigured("cves_templates") {
+			utils.SendDiscordText("cves_templates", fmt.Sprintf(
 				"[WATCH] **Nuclei template watch active** — baseline `%s`. New templates will be announced here%s.",
 				templates[0].CreatedAt, ternaryStr(autorun, " and merged ones auto-run against all live hosts", "")))
 		}
@@ -621,7 +621,7 @@ func nucleiWatchCatchup(key string, only func(pdcpTemplate) bool, banner string)
 	// would have done with them had the gate worked.
 	_ = db.SetSetting(key, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	logger.GetLogger().Infof("[NUCLEI-WATCH] catch-up (%s): sweeping %d template(s) auto-run missed", key, len(missed))
-	utils.SendDiscordText("cves", fmt.Sprintf(banner, len(missed)))
+	utils.SendDiscordText("cves_runs", fmt.Sprintf(banner, len(missed)))
 	nucleiWatchLaunch(missed)
 }
 
@@ -701,7 +701,7 @@ func startWatchSweep(batch []pdcpTemplate, s watchSweep) bool {
 	if err != nil || len(downloaded) == 0 {
 		cleanup()
 		logger.GetLogger().Infof("[NUCLEI-WATCH] staging templates failed: %v", err)
-		utils.SendDiscordText("cves", "[WARNING] **Nuclei template watch** — failed to stage the new templates, skipping auto-run.")
+		utils.SendDiscordText("cves_runs", "[WARNING] **Nuclei template watch** — failed to stage the new templates, skipping auto-run.")
 		return false
 	}
 	// Revision keys of what was staged: mass-FP verdicts stick to these exact
@@ -722,7 +722,7 @@ func startWatchSweep(batch []pdcpTemplate, s watchSweep) bool {
 			_ = db.MarkCVEScanState(id, "merged", scanID)
 		}
 	}
-	utils.SendDiscordText("cves", s.Banner(scanID, len(downloaded)))
+	utils.SendDiscordText("cves_runs", s.Banner(scanID, len(downloaded)))
 	utils.SafeGo("nuclei-watch:sweep", func() {
 		defer s.OnEnd()
 		var fnRan atomic.Bool
@@ -1178,7 +1178,7 @@ func nucleiWatchQuietAlert(indexed string, merged templateAddition, ghErr error)
 			at(indexEnd), discordCode(merged.Path, 200), at(newest), days)
 	}
 	_ = db.SetSetting(nucleiWatchQuietAlertKey, strconv.FormatInt(newest.Unix(), 10))
-	_ = utils.DiscordText("cves", msg)
+	_ = utils.DiscordText("cves_templates", msg)
 }
 
 // nucleiWatchLoadSeen reads the templates that were handled ("id@date"), each with
@@ -1265,7 +1265,7 @@ func nucleiWatchNotifyOnce(fresh []pdcpTemplate, seen map[string]int64) {
 
 // nucleiWatchNotify posts the Discord alert listing the new templates.
 func nucleiWatchNotify(fresh []pdcpTemplate) {
-	if !utils.DiscordConfigured("cves") {
+	if !utils.DiscordConfigured("cves_templates") {
 		return
 	}
 	var b strings.Builder
@@ -1327,7 +1327,7 @@ func nucleiWatchNotify(fresh []pdcpTemplate) {
 	if len(fresh) > len(listed) {
 		fmt.Fprintf(&b, "• …and %d more\n", len(fresh)-len(listed))
 	}
-	utils.SendDiscordText("cves", b.String())
+	utils.SendDiscordText("cves_templates", b.String())
 }
 
 // nucleiUnsafeNameRE matches every character not allowed in a staged template
@@ -1626,5 +1626,5 @@ func suspectFPQuantify(scanID string, totalHosts int, revs map[string]string) {
 		fmt.Fprintf(&b, "• `%s` matched **%d** distinct host(s) — this revision is SKIPPED on future auto-runs until validated\n", nucleiSafeToken(f.key), f.hosts)
 	}
 	b.WriteString("Validate before trusting these hits (fingerprint discriminators). To permanently block: add to NUCLEI_TEMPLATE_IGNORE. To re-enable auto-run: clear NUCLEI_SUSPECT_FP_IDS in Settings.")
-	utils.SendDiscordText("cves", b.String())
+	utils.SendDiscordText("cves_runs", b.String())
 }

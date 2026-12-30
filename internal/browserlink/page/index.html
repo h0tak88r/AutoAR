@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>AutoAR Browser Link</title>
+  <link rel="stylesheet" href="/browser-link/page.css">
+</head>
+<body>
+  <main>
+    <h1>Link this browser to a hunt</h1>
+    <div id="ready" hidden>
+      <p class="code"><strong id="code"></strong> for <span id="name"></span></p>
+      <ol>
+        <li>Press the icon of the extension AutoAR Browser Link in this browser’s toolbar.</li>
+        <li>The code and the name are filled in. Press <b>Connect</b>.</li>
+      </ol>
+      <p class="hint">The code works once, until <span id="until"></span>. If the popup does not fill it in, type it there.</p>
+      <p class="hint">No such icon, or a version before 1.1.0? In AutoAR, open New hunt or Credentials of a hunt, press Connect browser, and download the extension.</p>
+      <p class="hint">If the popup shows another hunt, press Disconnect there first.</p>
+      <p class="hint">Do this only if you asked for the link: the hunt’s agents then use the sign-ins that you keep signed in with the extension.</p>
+    </div>
+    <p id="none" role="status">There is no code here.</p>
+  </main>
+  <script src="/browser-link/page.js"></script>
+</body>
+</html>

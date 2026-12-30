@@ -538,7 +538,7 @@ func execute(ctx context.Context, s *Session, b boundary, caller Caller, tool st
 		if !caller.IsAdmin() {
 			who = "**AI agent (member " + firstNonBlank(caller.User, "unknown") + ")**"
 		}
-		utils.SendDiscordText("hunts", who+" — "+msg)
+		utils.SendDiscordText("hunts_agent", who+" — "+msg)
 		return "sent to discord"
 	case "list_skills":
 		return listSkills()

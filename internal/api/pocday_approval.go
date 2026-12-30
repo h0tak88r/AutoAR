@@ -80,7 +80,7 @@ func pocdayAwaitApproval(run *db.PocdayRun, rec *db.CVERecord, tpl *pocdayTempla
 	// Auto-race backlog runs only ring the dashboard bell (a batch of them
 	// would flood Discord); everything else also alerts Discord.
 	if !quiet {
-		pocdayNotify(fmt.Sprintf("[APPROVE] **PoC-day** — `%s` (CVSS %.1f): %s template `%s` is ready to run on all live targets. Nothing runs until you approve it on the CVE Radar page.",
+		pocdayNotify("cves_approval", fmt.Sprintf("[APPROVE] **PoC-day** — `%s` (CVSS %.1f): %s template `%s` is ready to run on all live targets. Nothing runs until you approve it on the CVE Radar page.",
 			rec.CVEID, rec.CVSSScore, pocdaySourceLabel(tpl.Source), nucleiSafeToken(tpl.T.ID)))
 	}
 	if err := db.CreateNotification(db.Notification{

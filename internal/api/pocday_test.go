@@ -223,7 +223,7 @@ func setupPocday(t *testing.T, tpl *pocdayTemplate, note string, matches int) *p
 		_ = db.UpdateScanStats(id, matches, 0)
 		return id, true
 	}
-	pocdayNotify = func(m string) { f.mu.Lock(); f.notes = append(f.notes, m); f.mu.Unlock() }
+	pocdayNotify = func(_, m string) { f.mu.Lock(); f.notes = append(f.notes, m); f.mu.Unlock() }
 	pocdayRequeueFn = func(cve, reason string, force bool) bool {
 		f.requeued = append(f.requeued, cve+":"+reason)
 		return true

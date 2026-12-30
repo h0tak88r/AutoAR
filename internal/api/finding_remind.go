@@ -1,8 +1,8 @@
 package api
 
 // A reminder on a finding: at a day and time, once or again and again, its card goes to
-// the findings channel on Discord and a line to the bell. For example to ask for news on
-// a report, or for a CVE that a program only accepts 30-90 days after publication.
+// Discord and a line to the bell. For example to ask for news on a report, or for a CVE
+// that a program only accepts 30-90 days after publication.
 
 import (
 	"context"
@@ -194,8 +194,8 @@ func fireDueReminders(now time.Time) bool {
 		if r.At = next; next > 0 {
 			card.Fields = append(card.Fields, utils.DiscordField{Name: "Next reminder", Value: remindWhen(r)})
 		}
-		if utils.DiscordConfigured("findings") {
-			if err := utils.SendDiscord(context.Background(), "findings", card); err != nil {
+		if utils.DiscordConfigured("findings_reminders") {
+			if err := utils.SendDiscord(context.Background(), "findings_reminders", card); err != nil {
 				logger.GetLogger().Warnf("[reminders] finding %d: Discord: %v", f.ID, err)
 				if now.Unix()-f.RemindAt < int64(remindRetry.Seconds()) {
 					ok = false

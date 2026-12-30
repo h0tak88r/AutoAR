@@ -28,6 +28,20 @@ const (
 	WriteupRewrite = "rewrite"
 )
 
+// What an AI said about a scan's hit when it looked at it: FindingWriteup.Look, "" before.
+const (
+	LookConfirmed  = "confirmed"    // the server's answer shows the bug
+	LookNotThisBug = "not_this_bug" // it shows something else, Finding.AILookWhy says what
+	LookUndecided  = "undecided"    // there was no answer to go by
+	LookNone       = "not_looked"   // only a filter: no AI looked at this hit yet
+)
+
+// AILooks are the values of FindingFilter.AILook.
+var AILooks = []string{LookConfirmed, LookNotThisBug, LookUndecided, LookNone}
+
+// findingScanHitCond is a hit of a scan: the findings an AI looks at.
+const findingScanHitCond = `f.source LIKE 'scan:%' AND f.module NOT IN ('hunt', 'platform-report')`
+
 // FindingWriteup is the report of one finding, apart from its text.
 type FindingWriteup struct {
 	FindingID int64
@@ -39,6 +53,7 @@ type FindingWriteup struct {
 	Verdict   string
 	Ready     bool   // every point of the readiness check is there, for the text as it is now
 	Written   string // WriteupHash of the text AutoAR wrote: another one now is a person's
+	Look      string // of a scan's hit: what the AI said about it, one of the Look values
 	State     string // "", queued or running
 	Ask       string // what is or was asked last
 	ByAdmin   bool   // an admin asked, or started the hunt: their Claude plan may answer
@@ -53,7 +68,7 @@ type FindingWriteup struct {
 
 const (
 	writeupSealName = "finding-writeup"
-	writeupCols     = `finding_id, source, traffic, draft, material, checked, verdict, ready, written, state, ask, by_admin, error, queued_at, updated_at, secrets`
+	writeupCols     = `finding_id, source, traffic, draft, material, checked, verdict, ready, written, state, ask, by_admin, error, queued_at, updated_at, secrets, look`
 	// MaxFindingReport caps a stored report: the captured requests are in it.
 	MaxFindingReport = 400000
 )
@@ -75,9 +90,27 @@ var findingWriteupSchema = []string{
 		error TEXT NOT NULL DEFAULT '',
 		queued_at BIGINT NOT NULL DEFAULT 0,
 		updated_at BIGINT NOT NULL DEFAULT 0,
-		secrets TEXT NOT NULL DEFAULT ''
+		secrets TEXT NOT NULL DEFAULT '',
+		look TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_finding_writeups_state ON finding_writeups(state)`,
+}
+
+// addWriteupLook adds the column for what the AI said about a hit, and fills it for the hits
+// it looked at before there was one.
+func addWriteupLook(c triageConn) error {
+	if err := c.exec(`ALTER TABLE finding_writeups ADD COLUMN look TEXT NOT NULL DEFAULT ''`); err != nil {
+		if alreadyThere(err) {
+			return nil
+		}
+		return err
+	}
+	_ = c.exec(`UPDATE finding_writeups w SET look = CASE
+			WHEN w.checked LIKE '%The answer does not show this bug: %' THEN '` + LookNotThisBug + `'
+			WHEN w.material LIKE '%"resp_head":"HTTP/%' THEN '` + LookConfirmed + `' ELSE '` + LookUndecided + `' END
+		FROM findings f WHERE f.id = w.finding_id AND ` + findingScanHitCond + ` AND w.ask IN ('hit', 'write', 'rewrite')
+			AND w.state = '' AND w.error = '' AND w.written <> '' AND w.checked NOT LIKE '%"no_ai":"%'`)
+	return nil
 }
 
 // WriteupHash stands for a report's text.
@@ -93,7 +126,7 @@ func scanWriteup(r rowScanner, w *FindingWriteup) error {
 	var ready, admin int
 	var secrets string
 	if err := r.Scan(&w.FindingID, &w.Source, &w.Traffic, &w.Draft, &w.Material, &w.Checked, &w.Verdict, &ready, &w.Written, &w.State, &w.Ask, &admin,
-		&w.Error, &w.QueuedAt, &w.UpdatedAt, &secrets); err != nil {
+		&w.Error, &w.QueuedAt, &w.UpdatedAt, &secrets, &w.Look); err != nil {
 		return err
 	}
 	w.Ready, w.ByAdmin, w.ForHunt = ready != 0, admin != 0, admin == writeupByAdminHunt
@@ -209,20 +242,30 @@ func queueFindingWriteup(id int64, ask string, by int, instead bool) error {
 }
 
 // NextFindingWriteup takes the next report out of the queue, the quick ones first and those
-// nobody asked for last; nil when there is none.
-func NextFindingWriteup() (*FindingWriteup, error) {
+// nobody asked for last, the worst hits of these first; nil when there is none. running are
+// the findings that have a turn now: one that was asked for again waits for its end.
+func NextFindingWriteup(running ...int64) (*FindingWriteup, error) {
 	writeupMu.Lock()
 	defer writeupMu.Unlock()
 	c, _, err := findingDB()
 	if err != nil {
 		return nil, err
 	}
+	where, args := "", make([]any, len(running))
+	if len(running) > 0 {
+		where = " AND finding_id NOT IN (?" + strings.Repeat(",?", len(running)-1) + ")"
+	}
+	for i, id := range running {
+		args[i] = id
+	}
 	var out *FindingWriteup
-	err = c.query(`SELECT `+writeupCols+` FROM finding_writeups WHERE state = 'queued'
-		ORDER BY CASE ask WHEN 'draft' THEN 0 WHEN 'hit' THEN 2 ELSE 1 END, queued_at, finding_id LIMIT 1`, func(r rowScanner) error {
+	err = c.query(`SELECT `+writeupCols+` FROM finding_writeups WHERE state = 'queued'`+where+`
+		ORDER BY CASE ask WHEN 'draft' THEN 0 WHEN 'hit' THEN 2 ELSE 1 END,
+			CASE WHEN ask = 'hit' THEN (SELECT CASE LOWER(f.severity) WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END
+				FROM findings f WHERE f.id = finding_id) END, queued_at, finding_id LIMIT 1`, func(r rowScanner) error {
 		out = &FindingWriteup{}
 		return scanWriteup(r, out)
-	})
+	}, args...)
 	if err != nil || out == nil {
 		return nil, err
 	}
@@ -323,14 +366,14 @@ func SaveFindingWriteup(w *FindingWriteup, before string, text *string) error {
 	// text meanwhile waits for it, and takes ready away after that (reportChanged).
 	at, same := time.Now().UTC().Unix(), false
 	if err := c.query(`WITH same AS (UPDATE findings SET report_md = ?, updated_at = ? WHERE id = ? AND report_md = ? RETURNING id),
-		saved AS (UPDATE finding_writeups SET draft = ?, material = ?, checked = ?, verdict = ?, written = ?, secrets = ?, error = ?, updated_at = ?, ready = ?,
+		saved AS (UPDATE finding_writeups SET draft = ?, material = ?, checked = ?, verdict = ?, written = ?, secrets = ?, error = ?, updated_at = ?, ready = ?, look = ?,
 			state = CASE WHEN state = 'running' THEN '' ELSE state END FROM same WHERE finding_id = same.id)
 		SELECT id FROM same`, func(r rowScanner) error {
 		same = true
 		var id int64
 		return r.Scan(&id)
 	}, now, at, w.FindingID, before,
-		w.Draft, w.Material, w.Checked, w.Verdict, w.Written, secrets, clipText(w.Error, 1000), at, boolInt(w.Ready)); err != nil {
+		w.Draft, w.Material, w.Checked, w.Verdict, w.Written, secrets, clipText(w.Error, 1000), at, boolInt(w.Ready), w.Look); err != nil {
 		return err
 	}
 	if !same {

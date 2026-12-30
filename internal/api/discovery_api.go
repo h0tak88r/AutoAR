@@ -51,7 +51,7 @@ func launchAssetDiscovery(rawRoot, name, actor string) (string, string, error) {
 	}
 	scanID := "discover-" + time.Now().Format("20060102150405") + "-" + generateScanID(nil)[:8]
 	recordScanName(scanID, name)
-	utils.DiscordText("scans", "[DISCOVERY] **Asset discovery** — `"+root+"` ("+nonEmptyStr(name, scanID)+") launched.")
+	utils.DiscordText("scan_runs", "[DISCOVERY] **Asset discovery** — `"+root+"` ("+nonEmptyStr(name, scanID)+") launched.")
 	if err := startAssetDiscovery(scanID, root, actor); err != nil {
 		return "", "", err
 	}
@@ -93,7 +93,7 @@ func startAssetDiscovery(scanID, root, actor string) error {
 			newN = 0
 		}
 		stdLog(scanID, "[OK] discovery complete: %d subdomain(s), %d live, %d NEW asset(s)", len(subs), liveN, newN)
-		utils.SendDiscordText("scans", fmt.Sprintf(
+		utils.SendDiscordText("scan_runs", fmt.Sprintf(
 			"[DISCOVERY] **Asset discovery complete** — `%s`\nSubdomains: %d · Live: %d · **New: %d**",
 			root, len(subs), liveN, newN))
 		return nil

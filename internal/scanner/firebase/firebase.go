@@ -408,8 +408,8 @@ func scanHost(client *http.Client, host string, aggressive bool) []Finding {
 	// Alert on confirmed exposure (and failed write-probe cleanups). Project IDs
 	// and bucket names come from the target's own config — escape them.
 	for _, f := range findings {
-		if (f.Severity == "critical" || f.Severity == "high") && utils.DiscordConfigured("scans") {
-			go utils.SendDiscordText("scans", fmt.Sprintf("**Firebase exposure** [%s]\n**%s**\n%s\n%s",
+		if (f.Severity == "critical" || f.Severity == "high") && utils.DiscordConfigured("api_audits") {
+			go utils.SendDiscordText("api_audits", fmt.Sprintf("**Firebase exposure** [%s]\n**%s**\n%s\n%s",
 				strings.ToUpper(f.Severity), utils.DiscordEscapeTrunc(f.Title, 300), utils.DiscordEscape(host), utils.DiscordEscapeTrunc(f.URL, 300)))
 		}
 	}

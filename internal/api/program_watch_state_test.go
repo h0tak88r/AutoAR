@@ -2,11 +2,17 @@ package api
 
 import (
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
+	"github.com/h0tak88r/AutoAR/internal/utils"
+	"github.com/tidwall/gjson"
 )
 
 // setupWatchTestDB opens a database of its own for t, swaps the Discord sender for a
@@ -21,7 +27,7 @@ func setupWatchTestDB(t *testing.T) *[]string {
 	t.Setenv("PROGRAM_WATCH_ASSET_TOUCH", "")
 	var sent []string
 	prevSend, prevIntro := programWatchSend, programWatchIntroSent
-	programWatchSend = func(msg string) error { sent = append(sent, msg); return nil }
+	programWatchSend = func(_, msg string) error { sent = append(sent, msg); return nil }
 	programWatchIntroSent = true // keep the boot intro out of the assertions
 	programPauseStatesInvalidate()
 	t.Cleanup(func() {
@@ -29,6 +35,76 @@ func setupWatchTestDB(t *testing.T) *[]string {
 		programPauseStatesInvalidate()
 	})
 	return &sent
+}
+
+// New scope and updated scope are two kinds of news, and so are a new program and one that
+// pauses. Each goes to its own channel, also when the programs themselves have none.
+func TestProgramWatchNewsHaveTheirOwnChannels(t *testing.T) {
+	setupWatchTestDB(t)
+	for _, k := range utils.DiscordEnvKeys() {
+		t.Setenv(k, "")
+	}
+	var got []string
+	discord := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got = append(got, strings.TrimPrefix(r.URL.Path, "/hook/")+": "+gjson.GetBytes(raw, "embeds.0.title").Str)
+	}))
+	t.Cleanup(discord.Close)
+	programWatchSend = utils.DiscordText
+	program := ProgramSummary{Platform: "h1", Handle: "acme", Name: "Acme", SubmissionState: "open", ScopeTargets: 1,
+		LatestTarget: "a.example.com", Assets: []string{"a.example.com"}, LatestTargetUpdatedAt: isoAgo(48 * time.Hour)}
+	tells := func(want string, check func()) {
+		t.Helper()
+		got = nil
+		check()
+		if s := strings.Join(got, " | "); !strings.HasPrefix(s, want) || (want == "") != (s == "") || len(got) > 1 {
+			t.Errorf("sent %q, want %q", s, want)
+		}
+	}
+	scope := func() { programWatchScope([]ProgramSummary{program}, time.Now()) }
+	state := func() { programWatchPauseDiff([]ProgramSummary{program}, time.Now()) }
+
+	if programWatchEnabled() {
+		t.Error("the watch is on, and nobody would hear of anything")
+	}
+	t.Setenv("WEBHOOK_SCOPE_UPDATED", discord.URL+"/hook/updated")
+	if !programWatchEnabled() || !CurrentProgramWatchStatus().WebhookConfigured {
+		t.Error("one kind has a channel, and the watch is off")
+	}
+	tells("", scope) // the first look
+	tells("", state)
+	add := func(asset string, at time.Duration) {
+		program.Assets, program.ScopeTargets = append(slices.Clone(program.Assets), asset), program.ScopeTargets+1
+		program.LatestTarget, program.LatestTargetUpdatedAt = asset, isoAgo(at)
+	}
+	add("b.example.com", 40*time.Minute)
+	tells("", scope) // new scope has no channel: it is not told in the one for updated scope
+	program.LatestTargetUpdatedAt = isoAgo(30 * time.Minute)
+	tells("updated: ", scope)
+
+	t.Setenv("WEBHOOK_SCOPE_NEW", discord.URL+"/hook/new")
+	add("c.example.com", 20*time.Minute)
+	tells("new: ", scope)
+	program.LatestTargetUpdatedAt = isoAgo(10 * time.Minute)
+	tells("updated: ", scope)
+
+	t.Setenv("WEBHOOK_NEW_SCOPES", discord.URL+"/hook/programs")
+	t.Setenv("WEBHOOK_PROGRAMS_STATE", discord.URL+"/hook/state")
+	program.SubmissionState = "paused"
+	tells("state: ", state)
+	program.SubmissionState = "open"
+	tells("state: ", state)
+	tells("programs: ", func() {
+		other := program
+		other.Handle, other.Name = "acme-two", "Acme Two"
+		programWatchPauseDiff([]ProgramSummary{program, other}, time.Now())
+	})
+	// One that is muted is quiet, and the others go on.
+	t.Setenv("WEBHOOK_SCOPE_UPDATED_MUTED", "1")
+	program.LatestTargetUpdatedAt = isoAgo(5 * time.Minute)
+	tells("", scope)
+	add("d.example.com", time.Minute)
+	tells("new: ", scope)
 }
 
 func isoAgo(d time.Duration) string { return time.Now().Add(-d).UTC().Format(time.RFC3339) }

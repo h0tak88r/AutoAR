@@ -409,8 +409,8 @@ func cveRadarCycle() {
 		cveRadarSaveSeen(seen)
 		_ = db.SetSetting(cveRadarWatermarkKey, strconv.FormatInt(now.Unix(), 10))
 		logger.GetLogger().Infof("[CVE-RADAR] baseline silent (%d CVEs marked seen)", len(seen))
-		if utils.DiscordConfigured("cves") {
-			utils.SendDiscordText("cves", fmt.Sprintf(
+		if utils.DiscordConfigured("cves_poc") {
+			utils.SendDiscordText("cves_poc", fmt.Sprintf(
 				"[CVE RADAR] **CVE Radar active** — baseline silent (%d recent CVEs marked seen). "+
 					"Fresh publications land here for manual checks: CVSS ≥%.1f any product, ≥%.1f on watched products.",
 				len(seen), cveRadarCriticalMin(), cveRadarHighMin()))
@@ -1173,10 +1173,10 @@ func cveRadarPasses(desc string, score float64, kwRE *regexp.Regexp) bool {
 // instead of marking them seen with no alert ever delivered. No webhook
 // configured = nothing to deliver (nil).
 func cveRadarNotify(confirmed []cveRadarItem, pendingCount int) error {
-	if !utils.DiscordConfigured("cves") {
+	if !utils.DiscordConfigured("cves_poc") {
 		return nil
 	}
-	return utils.DiscordText("cves", cveRadarAlertText(confirmed, pendingCount))
+	return utils.DiscordText("cves_poc", cveRadarAlertText(confirmed, pendingCount))
 }
 
 // cveRadarAlertText renders the alert. Each line opens with the review tags,
@@ -1457,7 +1457,7 @@ func cveRadarTokenFailAlert() {
 	}
 	_ = db.SetSetting(cveRadarGHAuthAlertKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	msg := fmt.Sprintf("[WARNING] **CVE radar: GITHUB_TOKEN rejected %d times in a row (401).** PoC searches are running UNAUTHENTICATED as a fallback (lower rate limits). Rotate GITHUB_TOKEN in Settings — this exact failure class lost the CVE-2026-21589 race (7 public PoC repos existed, every token-authed search failed silently).", fails)
-	if err := utils.DiscordText("cves", msg); err != nil {
+	if err := utils.DiscordText("cves_poc", msg); err != nil {
 		logger.GetLogger().Errorf("[CVE-RADAR] token-fail alert send failed: %v", err)
 	}
 }

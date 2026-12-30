@@ -85,6 +85,7 @@
  </div>
  <div class="nav-subitems" id="hunt-subnav" role="menu" aria-label="AutoAi">
  <div class="nav-subitem" data-hunt-path="/function/tasks/" data-label="AutoAi runs" role="menuitem">AutoAi runs</div>
+ <div class="nav-subitem" id="nav-quick-hunts" data-label="Quick hunts" role="menuitem">Quick hunts<span class="nav-badge" id="quick-hunts-badge" hidden></span></div>
  <div class="nav-subitem" data-hunt-path="/system/intercept/" data-label="Approvals" role="menuitem">Approvals<span class="nav-badge" id="hunt-approvals-badge" hidden></span></div>
  <div class="nav-subitem" data-hunt-path="/function/traffic/" data-label="Evidence" role="menuitem">Evidence</div>
  <div class="nav-subitem" data-hunt-path="/system/agents/" data-label="Agents" role="menuitem">Agents</div>
@@ -471,6 +472,7 @@
  <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm">Report <span class="fx-n" id="fx-report-n"></span><svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="eg-menu" id="fx-report-menu"></div></details>
  <select id="fx-program" aria-label="Program"><option value="">All programs</option></select>
  <select id="fx-finder" aria-label="Found by"><option value="">Found by anyone</option></select>
+ <select id="fx-look" aria-label="Looked at"><option value="">AI: anything</option></select>
  <div id="fx-tags"></div>
  </div>
  <div class="eg-toolbar" id="fx-picked" hidden></div>
@@ -806,6 +808,37 @@
  <div id="hunt-body"><div class="hunt-state" id="hunt-state" role="status" aria-live="polite" hidden></div></div>
  </div>
 
+ <!-- VIEW: Quick hunts (hunts on one new address, started by AutoAR) -->
+ <div class="view" id="view-quick-hunts">
+ <div class="view-header">
+ <h1 class="view-title">Quick hunts</h1>
+ <p class="view-subtitle">A quick hunt is a full hunt on one new address, without a time limit. AutoAR starts them by itself, and asks you here first when it is not sure that an address is new.</p>
+ <div class="view-head-actions"><button type="button" class="btn btn-primary btn-sm" data-qh="add">Quick hunt</button></div>
+ </div>
+ <div class="qh-ready" id="qh-ready" role="status" hidden></div>
+ <div class="qh-bar">
+ <label title="Hunt every new live subdomain of the domains AutoAR knows"><input type="checkbox" role="switch" class="st-switch" data-qh-set="subdomains" disabled>New subdomains</label>
+ <label title="Hunt every address that a platform adds to the scope of a program"><input type="checkbox" role="switch" class="st-switch" data-qh-set="scope" disabled>New scope</label>
+ <label title="How many quick hunts run at the same time">At once<select data-qh-set="at_once" disabled><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+ <button type="button" class="btn btn-ghost btn-sm" id="qh-never" data-qh="never" aria-expanded="false" aria-controls="qh-skip" title="Programs that AutoAR starts no quick hunt on" disabled>Never on</button>
+ </div>
+ <div class="qh-skip" id="qh-skip" hidden>
+ <p>AutoAR starts no quick hunt on these programs.</p>
+ <div class="qh-skip-list" id="qh-skip-list"></div>
+ <form id="qh-skip-form">
+ <div class="tk-suggest-wrap"><input id="qh-skip-in" aria-label="Program" placeholder="Program name, or h1 acme" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="qh-skip-hits"><div class="tk-suggest" id="qh-skip-hits" role="listbox" hidden></div></div>
+ <button type="submit" class="btn btn-ghost btn-sm">Add</button>
+ </form>
+ </div>
+ <section id="qh-asks" hidden></section>
+ <div class="qh-head">
+ <nav class="eg-views qh-tabs" id="qh-tabs" aria-label="State"></nav>
+ <input type="search" id="qh-search" placeholder="Search" aria-label="Search quick hunts" autocomplete="off" spellcheck="false">
+ </div>
+ <div id="qh-list"><div class="empty-state"><div class="empty-title"><span class="t-shimmer" data-text="Loading…">Loading…</span></div></div></div>
+ <div class="fx-pager" id="qh-pager" hidden></div>
+ </div><!-- /view-quick-hunts -->
+
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <!-- VIEW: Money Management -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
@@ -1042,6 +1075,7 @@
 <script defer src="/ui/pages/notifications.js"></script>
 <script defer src="/ui/pages/sidebar-customize.js"></script>
 <script defer src="/ui/pages/hunt-engine.js"></script>
+<script defer src="/ui/pages/quick-hunts.js"></script>
 <script defer src="/ui/pages/global-search.js"></script>
 
 <!-- Local auth: no external SDK needed -->

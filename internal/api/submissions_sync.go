@@ -227,7 +227,7 @@ func submissionsAnnounce(c db.SubmissionChange) {
 	if c.Awarded {
 		card.Level = "ok"
 	}
-	utils.TellDiscord("reports", card)
+	utils.TellDiscord("reports_news", card)
 }
 
 func submissionsGetJSON(u string, header http.Header, out any) error {

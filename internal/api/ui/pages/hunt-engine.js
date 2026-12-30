@@ -107,24 +107,30 @@
     return PAGES.filter(listed).map((page) => ({ url: BASE + page.path, title: page.title, group: page.area.name }));
   }
 
-  // The entry of the menu that is lit for the frame.
+  // The entry of the menu that is lit for the frame, or for AutoAR's own page in the group.
   let lit = null;
 
   function highlight(page) {
     const area = page?.area;
-    const on = !area ? null : area.view ? $(`nav-${area.view}`) : items().find((el) => el.dataset.huntPath === area.pages[0][0]);
+    if (!area) light(null);
+    else if (area.view) light($(`nav-${area.view}`));
+    else light(items().find((el) => el.dataset.huntPath === area.pages[0][0]), true);
+  }
+
+  // light lights the entry on. inGroup says that it is one of the AutoAi group, which opens for it.
+  function light(on, inGroup = false) {
     if (on !== lit) {
       lit?.classList.remove('active');
       lit?.removeAttribute('aria-current');
       lit = on;
       if (on) {
-        if (!area.view) unfold();
+        if (inGroup) unfold();
         setTimeout(() => on.scrollIntoView({ block: 'nearest' }), UNFOLD_MS);
       }
     }
     lit?.classList.add('active');
     lit?.setAttribute('aria-current', 'page');
-    $('nav-group-hunt')?.classList.toggle('has-active-child', !!area && !area.view);
+    $('nav-group-hunt')?.classList.toggle('has-active-child', inGroup);
   }
 
   // fill writes the links of a box when they have changed, and leaves the focus on the same one.
@@ -151,18 +157,34 @@
     fill(el, html);
   }
 
-  function setBadge(id, n) {
+  function setBadge(id, n, title) {
     const el = $(id);
     if (!el) return;
     el.hidden = !(n > 0);
     el.textContent = n > 99 ? '99+' : String(n || '');
-    el.title = n > 0 ? `${n} waiting for approval` : '';
+    el.title = n > 0 ? title : '';
+  }
+
+  // The folded head counts both kinds that wait below it.
+  function paintBadges(pending, quick) {
+    const approvals = `${pending} waiting for approval`;
+    const quickHunts = `${quick} quick ${quick === 1 ? 'hunt waits' : 'hunts wait'} for your decision`;
+    setBadge('hunt-approvals-badge', pending, approvals);
+    setBadge('quick-hunts-badge', quick, quickHunts);
+    setBadge('hunt-head-badge', pending + quick, [pending && approvals, quick && quickHunts].filter(Boolean).join(', '));
+  }
+
+  // quickWaiting is the count of the Quick hunts page, which knows it before the next status does.
+  function quickWaiting(n) {
+    if (!status?.enabled) return;
+    status.quick_waiting = n;
+    paintBadges(Number(status.pending_approvals) || 0, n);
   }
 
   function applyMenu(enabled, s) {
     const count = (n) => (enabled && Number(n)) || 0;
     const pending = count(s?.pending_approvals);
-    ['hunt-approvals-badge', 'hunt-head-badge'].forEach((id) => setBadge(id, pending));
+    paintBadges(pending, count(s?.quick_waiting));
     const card = $('stat-card-hunts'); // on the Overview
     if (card) {
       card.style.display = enabled ? '' : 'none';
@@ -403,7 +425,8 @@
   // leave runs when another view opens. The frame stays loaded behind it.
   function leave() {
     clearTimeout(navTimer);
-    highlight(null);
+    if (window.state.view === 'quick-hunts') light($('nav-quick-hunts'), true);
+    else highlight(null);
     if (baseTitle) document.title = baseTitle;
   }
 
@@ -422,5 +445,5 @@
     applyMenu(false, null);
   }
 
-  window.HuntEnginePage = { init, show, open, pages, reload, leave, clearSessionState, currentURL, safePath, loadStatus };
+  window.HuntEnginePage = { init, show, open, pages, reload, leave, clearSessionState, currentURL, safePath, loadStatus, quickWaiting };
 })();

@@ -10,15 +10,18 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
@@ -43,6 +46,7 @@ const (
 	browserTrafficBody   = 32 << 20 // as the engine (artex/server/traffic_ingest.go)
 	browserTrafficBatch  = 50
 	browserHostsMax      = 200 // hosts in one request
+	browserLinkPagePath  = "/browser-link"
 
 	browserLinkGone = "This browser is not linked to a hunt any more. Link it again with a new code from AutoAR."
 )
@@ -53,6 +57,8 @@ func registerBrowserLinkRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	g.GET("", apiBrowserLinks)
 	g.DELETE("/:id", apiBrowserLinkRemove)
 	r.GET("/api/browser-link/extension", auth, apiBrowserLinkExtension)
+	r.GET(browserLinkPagePath, browserLinkPage)
+	r.GET(browserLinkPagePath+"/:file", browserLinkPage)
 
 	r.POST("/api/browser-link/claim", claimBrowserLink)
 	l := r.Group("/api/browser-link", browserLinkOnly)
@@ -161,10 +167,16 @@ func apiBrowserLinkCode(c *gin.Context) {
 		Task     int64  `json:"task"`
 		Platform string `json:"platform"` // and the handle, for a hunt that is not started
 		Handle   string `json:"handle"`
+		Name     string `json:"name"` // of the account, for the link to the page
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<12)
 	if err := c.ShouldBindJSON(&in); err != nil || in.Task <= 0 && in.Handle == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Name the hunt."})
+		return
+	}
+	name := hitText(in.Name)
+	if utf8.RuneCountInString(name) > browserLinkName {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("The name of the account can have %d characters at most.", browserLinkName)})
 		return
 	}
 	if _, err := huntengine.Keys(); err != nil {
@@ -211,7 +223,54 @@ func apiBrowserLinkCode(c *gin.Context) {
 	}
 	auditBrowserLink(who, hunt.Task, "code", "")
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusCreated, gin.H{"code": code, "expires_at": expires.UTC().Format(time.RFC3339)})
+	name = cmp.Or(name, freeBrowserName(links))
+	c.JSON(http.StatusCreated, gin.H{"code": code, "expires_at": expires.UTC().Format(time.RFC3339), "name": name,
+		"path": fmt.Sprintf("%s#browser-link=%s&name=%s&until=%d", browserLinkPagePath, code, url.QueryEscape(name), expires.Unix())})
+}
+
+// freeBrowserName is a name for the next account of a hunt: attacker, victim, account 3.
+func freeBrowserName(links []db.BrowserLink) string {
+	names := []string{"attacker", "victim"}
+	for i := 0; ; i++ {
+		if i >= len(names) {
+			names = append(names, fmt.Sprintf("account %d", i+1))
+		}
+		if !slices.ContainsFunc(links, func(l db.BrowserLink) bool { return strings.EqualFold(l.Name, names[i]) }) {
+			return names[i]
+		}
+	}
+}
+
+// browserLinkPage is the page behind the link with a code. Its script hands the code to the
+// extension's popup, so that a person only has to press Connect. The code stands after the #,
+// which no browser sends: the page is the same for everybody, and nobody has to sign in for it.
+func browserLinkPage(c *gin.Context) {
+	name := cmp.Or(c.Param("file"), "index.html")
+	content, err := browserlink.Files.ReadFile("page/" + name)
+	if err != nil {
+		c.String(http.StatusNotFound, "Not found")
+		return
+	}
+	h := c.Writer.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-cache")
+	c.Data(http.StatusOK, mime.TypeByExtension(path.Ext(name)), content)
+}
+
+// dashboardAt is the address of the dashboard for a request that came in at base. A proxy in
+// front can leave out that it speaks TLS; the address the operator set for AutoAR says so then.
+func dashboardAt(base string) string {
+	u, err := url.Parse(publicOrigin())
+	if err != nil || u.Host == "" {
+		return base
+	}
+	if at, err := url.Parse(base); base == "" || err == nil && strings.EqualFold(u.Host, at.Host) {
+		return u.Scheme + "://" + u.Host
+	}
+	return base
 }
 
 // apiBrowserLinks lists the linked browsers of a hunt, without any value.
@@ -300,13 +359,7 @@ func apiBrowserLinkRemove(c *gin.Context) {
 // apiBrowserLinkExtension hands out the extension. It knows this dashboard's address, so
 // nobody has to type it.
 func apiBrowserLinkExtension(c *gin.Context) {
-	// The address this signed-in browser is at. A proxy in front can leave out that it
-	// speaks TLS; the address the operator set for AutoAR says so then.
-	server := mcpBaseURL(c)
-	if u, err := url.Parse(publicOrigin()); err == nil && u.Host != "" && strings.EqualFold(u.Host, c.Request.Host) {
-		server = u.Scheme + "://" + u.Host
-	}
-	config, _ := json.Marshal(gin.H{"server": server})
+	config, _ := json.Marshal(gin.H{"server": dashboardAt(mcpBaseURL(c))}) // where this signed-in browser is
 	files, err := fs.Sub(browserlink.Files, "extension")
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "The extension could not be read."})

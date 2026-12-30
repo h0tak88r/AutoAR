@@ -136,7 +136,8 @@ func mcpWriteReport(role string, args map[string]any) map[string]any {
 	if err != nil {
 		return mcpErr(err)
 	}
-	if action == "" && (w == nil || w.State == "" && w.Checked == "" || args["requests"] != nil) {
+	unasked := w != nil && w.State == "queued" && w.Ask == db.WriteupHit // others of its scan can be before it
+	if action == "" && (w == nil || unasked || w.State == "" && w.Checked == "" || args["requests"] != nil) {
 		action = db.WriteupWrite
 	}
 	if action != "" {

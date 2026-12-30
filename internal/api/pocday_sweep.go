@@ -178,7 +178,7 @@ func pocdaySettleSweep(cve string) {
 	if r.Status == pocdayError {
 		tag = "[WARNING]"
 	}
-	pocdayNotify(fmt.Sprintf("%s **PoC-day** — `%s`: %s · PoC→result %s (scan `%s`).",
+	pocdayNotify("cves_runs", fmt.Sprintf("%s **PoC-day** — `%s`: %s · PoC→result %s (scan `%s`).",
 		tag, r.CVEID, utils.DiscordEscapeTrunc(r.Note, 300), pocdayAgo(r.PoCAt, time.Unix(r.FinishedAt, 0)), r.SweepScanID))
 }
 

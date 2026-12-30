@@ -176,9 +176,8 @@ func sendBlindXSSAlert(payloadName string, r *db.BlindXSSReport) {
 	if r.Cookies != "" {
 		msg += fmt.Sprintf("\n**Cookies:** ```%s```", truncate(r.Cookies, 500))
 	}
-	// A fire is a hit: it goes to the Scans & Hits channel with the live
-	// nuclei hits, through the same queued, rate-limit-safe sender.
-	utils.QueueDiscordText("scans", msg)
+	// Through the same queued, rate-limit-safe sender as the hits of nuclei.
+	utils.QueueDiscordText("blind_xss", msg)
 }
 
 func truncate(s string, n int) string {

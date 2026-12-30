@@ -1,11 +1,12 @@
 import { press } from './press.js';
-import { here } from './tab.js';
+import { here, offered } from './tab.js';
 
 const $ = (id) => document.getElementById(id);
 const STATES = { planned: 'Not started', running: 'Running', paused: 'Paused', over: 'Over' };
 let tab; // the one the popup stands on
 let state;
 let listed; // the rows as they are, so that a poll does not take the focus from them
+let filled; // the code taken from the tab, once: what the person types then stays
 
 // The page can still be loading when the popup opens, or go on while it is open.
 async function ask(type, more) {
@@ -43,11 +44,21 @@ function show(next) {
     $('hunt-state').hidden = !STATES[link.hunt.state];
     text('account', link.name);
     showTab(state.tab, sites, recording);
-  }
+  } else fill(offered(tab, state.server));
   $('kept').hidden = !sites.length;
   const now = JSON.stringify([sites, sites.map((s) => ago(s.sent))]);
   if (now !== listed) $('sites').replaceChildren(...sites.map(row));
   listed = now;
+}
+
+// fill takes the code from the page that an agent's link opened. Only the person connects.
+function fill(offer) {
+  if (!offer || offer.code === filled) return;
+  filled = offer.code;
+  $('code').value = offer.code;
+  $('name').value = offer.name;
+  complete();
+  $('connect-button').focus();
 }
 
 function showTab({ host, own, origin }, sites, recording) {
@@ -119,6 +130,6 @@ $('disconnect').addEventListener('click', () => ask('disconnect'));
 
 await ask('state');
 complete();
-if (!state.link) $('code').focus();
+if (!state.link && !filled) $('code').focus();
 await ask('refresh');
 setInterval(() => ask('state'), 1500);
