@@ -2,7 +2,7 @@
 //
 // One provider is active at a time, picked by AI_PROVIDER (Settings ▸ AI
 // Providers). The official DeepSeek API is the default; OpenCode Zen, OpenCode
-// Go, Command Code, Vercel, 100millionseek, OpenRouter, Z.ai and Gemini are
+// Go, Command Code, OpenScale, Vercel, 100millionseek, OpenRouter, Z.ai and Gemini are
 // opt-in alternatives. There is no silent fallback: a request goes to the provider the operator chose,
 // and only when the operator lists fallback providers in AI_FALLBACK (empty by
 // default) is a failed request retried on those, in that order. Every failure
@@ -205,6 +205,18 @@ var providers = []Provider{
 		modelsURL:    "https://api.commandcode.ai/provider/v1/models",
 		quotaURL:     "https://api.commandcode.ai/alpha/billing/credits",
 		headers:      map[string]string{commandCodeSessionHeader: processSession},
+	},
+	{
+		// The key of an Unlimited plan ("sk-openscale-plan-…") answers only for DeepSeek V4.1
+		// Flash and never uses the balance. No API tells the balance or the plan.
+		ID:           "openscale",
+		Name:         "OpenScale",
+		KeyEnv:       "OPENSCALE_API_KEY",
+		ModelEnv:     "OPENSCALE_MODEL",
+		DefaultModel: "deepseek/deepseek-v4.1-flash",
+		KeyURL:       "https://app.openscale.so/app/keys",
+		endpoint:     "https://api.openscale.so/v1/chat/completions",
+		modelsURL:    "https://api.openscale.so/v1/models",
 	},
 	{
 		// Vercel's AI Gateway. Its Token Pass is a monthly allowance that no API tells the
@@ -949,9 +961,10 @@ type listedModel struct {
 	Pricing json.RawMessage `json:"pricing"` // OpenRouter
 
 	// How much it reads, whether it takes tools, and what it is, in each list's own words.
-	Length       json.RawMessage `json:"context_length"` // OpenRouter, Command Code
-	Window       json.RawMessage `json:"context_window"` // Vercel
-	Limit        json.RawMessage `json:"limit"`          // OpenCode
+	Length       json.RawMessage `json:"context_length"`   // OpenRouter, Command Code
+	Window       json.RawMessage `json:"context_window"`   // Vercel
+	Limit        json.RawMessage `json:"limit"`            // OpenCode
+	Inputs       json.RawMessage `json:"input_modalities"` // OpenScale
 	Parameters   json.RawMessage `json:"supported_parameters"`
 	Type         json.RawMessage `json:"type"`
 	Capabilities json.RawMessage `json:"capabilities"` // OpenCode

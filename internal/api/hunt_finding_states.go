@@ -108,11 +108,14 @@ func syncHuntStates(ctx context.Context, cl *huntengine.Client, listed map[strin
 
 // syncHuntState compares both sides with what they were the last time. The side that
 // changed counts, and AutoAR when both did. The engine's own check of the proof is no word
-// about the status: the copy goes by it as long as nobody has said anything in AutoAR.
+// about the status: the copy goes by it as long as nobody has said anything in AutoAR. The
+// hunt's page leaves a proven finding on Pending, so it is told Confirmed, and Pending when
+// the check takes that back. Who sets another status there has the last word.
 func syncHuntState(ctx context.Context, cl *huntengine.Client, s db.HuntFindingState, f huntFinding) error {
 	here, there := huntState{s.Status, s.Report}, huntState{f.Status, firstNonEmptyStr(f.ReportState, huntUntouched[1])}
 	means := huntState{huntBugStatus[there[0]], there[1]} // what there is, in AutoAR's words
 	said, seen, first := readHuntState(s.Said), readHuntState(s.Seen), s.Seen == ""
+	check, changed := f.own(s.Sent), there[0] != seen[0] && huntHasFromAutoAR(s.Sent, 0, seen[0])
 	var pull [2]*string
 	sent, change := huntState{}, map[string]string{}
 	for i, field := range []string{"status", "report_state"} {
@@ -121,22 +124,30 @@ func syncHuntState(ctx context.Context, cl *huntengine.Client, s db.HuntFindingS
 			sent[i] = there[i]
 		}
 		untouched := ours || there[i] == huntUntouched[i]
-		push := false
+		word := "" // what the hunt's page is told
 		switch {
 		case means[i] == "" || here[i] == means[i]:
-		case i == 0 && !s.Spoken && here[0] == f.bugStatus(): // the copy of the hunt's own check
+		case i == 0 && !s.Spoken && !changed && here[0] == check.bugStatus(): // the copy of the hunt's own check
+			want := huntUntouched[0]
+			if here[0] == "confirmed" {
+				want = here[0]
+			}
+			if untouched && there[0] != want {
+				word = want
+			}
 		case first: // nobody can tell which word is the later one: it goes where nothing is said yet
-			push = untouched && s.Spoken
-			if !push && !s.Linked && here[i] == huntUntouched[i] {
+			if untouched && s.Spoken {
+				word = here[i]
+			} else if !s.Linked && here[i] == huntUntouched[i] {
 				pull[i] = &means[i]
 			}
 		case here[i] != said[i]:
-			push = true
+			word = here[i]
 		case there[i] != seen[i]:
 			pull[i] = &means[i]
 		}
-		if push {
-			change[field], sent[i] = here[i], here[i]
+		if word != "" {
+			change[field], sent[i] = word, word
 		}
 	}
 	if len(change) > 0 {

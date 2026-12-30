@@ -113,8 +113,13 @@ func (s *Server) autoarFindingQuestion(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "the task does not run")
 		return
 	}
-	hint := fmt.Sprintf("AutoAR checked the report of finding %d (%s) and asks: %s A recorded request that answers it belongs to the evidence of that finding.",
-		*f.NodeID, preview(cmp.Or(f.Name, f.VulnClass), 160), preview(req.Question, questionMax))
+	// The answer reaches the report as a fact that names the finding (db.LaterProofs): no agent
+	// but the report writer can add to the evidence of a finding, and it has run already.
+	hint := fmt.Sprintf("AutoAR checked the report of finding %d (%s) and asks: %s "+
+		"Look among the recorded requests first and send only what is missing. "+
+		"Record the answer as a verified fact that begins with \"Answer to AutoAR's question about finding %d:\" and names the ids of the recorded requests. "+
+		"AutoAR adds it to the report. Do not submit this finding again.",
+		*f.NodeID, preview(cmp.Or(f.Name, f.VulnClass), 160), preview(req.Question, questionMax), *f.NodeID)
 	if _, err := t.Store.AddNode(db.KindHint, map[string]any{"text": hint}, 0, "active", "human", nil); err != nil {
 		log.Printf("[autoar] question about finding %d: %v", req.Finding, err)
 		writeErr(w, 500, "the question could not be saved")

@@ -196,7 +196,7 @@ func TestListModels(t *testing.T) {
 }
 
 // Every list says in its own way what a model reads and whether it takes tools. The rows have
-// the fields of OpenRouter, Command Code, Vercel and OpenCode.
+// the fields of OpenRouter, Command Code, Vercel, OpenCode and OpenScale.
 func TestToolModels(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"data":[
@@ -206,6 +206,8 @@ func TestToolModels(t *testing.T) {
 			{"id":"vendor/language","type":"language","context_window":1000000},
 			{"id":"zen-no-tools","capabilities":{"tools":{"supported":false}},"limit":{"context":200000}},
 			{"id":"zen","capabilities":{"tools":{"supported":true}},"limit":{"context":200000}},
+			{"id":"scale","input_modalities":[{"type":"text","supported_inputs":{"max_context_length":{"value":1048568,"unit":"token"}}},{"type":"image"}]},
+			{"id":"words","context_length":8000,"input_modalities":["text","image"]},
 			{"id":"bare"}]}`)
 	}))
 	defer srv.Close()
@@ -213,10 +215,11 @@ func TestToolModels(t *testing.T) {
 	t.Setenv("DEEPSEEK_API_KEY", "k")
 	p, _ := ProviderByID("deepseek")
 	got, err := p.ToolModels(context.Background())
-	if want := []ToolModel{{ID: "bare"}, {ID: "vendor/language", Context: 1000000}, {ID: "vendor/works", Context: 131072}, {ID: "zen", Context: 200000}}; err != nil || !slices.Equal(got, want) {
+	if want := []ToolModel{{ID: "bare"}, {ID: "scale", Context: 1048568}, {ID: "vendor/language", Context: 1000000}, {ID: "vendor/works", Context: 131072},
+		{ID: "words", Context: 8000}, {ID: "zen", Context: 200000}}; err != nil || !slices.Equal(got, want) {
 		t.Fatalf("%+v, %v", got, err)
 	}
-	for id, takes := range map[string]bool{"deepseek": true, "vercel": true, "zai": true, "openrouter": true, "gemini": false, ClaudeCodeID: false} {
+	for id, takes := range map[string]bool{"deepseek": true, "openscale": true, "vercel": true, "zai": true, "openrouter": true, "gemini": false, ClaudeCodeID: false} {
 		if p, ok := ProviderByID(id); !ok || p.TakesChat() != takes {
 			t.Errorf("%s takes chat: %v", id, !takes)
 		}

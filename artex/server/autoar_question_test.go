@@ -50,7 +50,8 @@ func TestAutoarFindingQuestion(t *testing.T) {
 		t.Fatalf("a running hunt: %d", code)
 	}
 	list := hints()
-	if len(list) != 1 || !strings.Contains(string(list[0].Payload), fmt.Sprintf("finding %d (Invoices of others can be changed)", node)) || !strings.Contains(string(list[0].Payload), "before the change?") {
+	if len(list) != 1 || !strings.Contains(string(list[0].Payload), fmt.Sprintf("finding %d (Invoices of others can be changed)", node)) || !strings.Contains(string(list[0].Payload), "before the change?") ||
+		!strings.Contains(string(list[0].Payload), fmt.Sprintf("question about finding %d:", node)) {
 		t.Fatalf("hints: %+v", list)
 	}
 	if got := task.drainTriggers(); len(got) != 1 || got[0].Kind != "hint" {

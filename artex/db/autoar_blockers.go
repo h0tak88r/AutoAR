@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -38,8 +39,8 @@ type Blocker struct {
 // Blockers lists what waits for a person in this exploration, the newest first, each need
 // once (needsPerson). ask is what the text of a question to a person starts with. A fact is
 // no longer open once a person answered it (AnswerBlocker), wrote to its intent, which goes
-// on in the same conversation, or closed that intent as not needed. While its intent asks a
-// question, only the question is listed.
+// on in the same conversation, or closed that intent as not needed, or once a later result of
+// the hunt replaces it. While its intent asks a question, only the question is listed.
 func (s *ExplorationStore) Blockers(ctx context.Context, ask string) ([]Blocker, error) {
 	var task int64
 	if err := s.db.QueryRowContext(ctx, `SELECT id FROM tasks WHERE exploration_id=$1`, s.expID).Scan(&task); err != nil && err != sql.ErrNoRows {
@@ -91,7 +92,37 @@ ORDER BY since DESC, 1 DESC LIMIT 1000`, s.expID, ask)
 		b.Asked = asked.Time
 		out = append(out, b)
 	}
-	return needsPerson(out, hosts), rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	settled, err := s.supersededFacts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out = slices.DeleteFunc(out, func(b Blocker) bool { return b.Kind == BlockerFact && settled[b.ID] })
+	return needsPerson(out, hosts), nil
+}
+
+// supersededFacts are the facts that a later result of this exploration replaces.
+func (s *ExplorationStore) supersededFacts(ctx context.Context) (map[int64]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, payload->>'summary' FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='fact' AND state='confirmed' AND payload->>'outcome' IN ('verified','negative') AND payload->>'summary' ~* '\msupersed(es|ing)\M'`, s.expID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		var summary string
+		if err := rows.Scan(&id, &summary); err != nil {
+			return nil, err
+		}
+		for _, old := range supersededBy(id, summary) {
+			out[old] = true
+		}
+	}
+	return out, rows.Err()
 }
 
 // blockerNodes is the condition for every node that is or was a blocker, and for what

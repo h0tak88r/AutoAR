@@ -29,6 +29,7 @@ func TestHuntCosts(t *testing.T) {
 	peak := time.Date(2026, 10, 16, 9, 59, 0, 0, time.UTC)    // Friday
 	evening := time.Date(2026, 10, 16, 10, 0, 0, 0, time.UTC) // the same day, after the peak
 	saturday := time.Date(2026, 10, 17, 7, 0, 0, 0, time.UTC) // an hour of the peak on a weekday
+	scale, scalePlan := hunt("scale"), hunt("scalePlan")
 	paid, plan, sold, none, vercel, moat := hunt("paid"), hunt("plan"), hunt("sold"), hunt("none"), hunt("vercel"), hunt("moat")
 	call(paid, "deepseek/deepseek-v4.1-flash", peak, 1_000_000, 400_000, 500_000)     // 0.7824
 	call(paid, "deepseek-v4.1-flash", evening, 1_000_000, 400_000, 500_000)           // 0.3912
@@ -43,8 +44,12 @@ func TestHuntCosts(t *testing.T) {
 	call(none, "vendor/some-model", peak, 0, 0, 0) // it failed
 	call(vercel, "vercel/deepseek/deepseek-v4.1-flash", peak, 1_000_000, 400_000, 500_000)
 	call(vercel, "vercel/deepseek/deepseek-v4.1-flash", evening, 1_000_000, 400_000, 500_000)
-	call(moat, "moat/deepseek/deepseek-v4.1-flash", peak, 1_000_000, 400_000, 500_000)    // 0.31296
-	call(moat, "moat/deepseek/deepseek-v4.1-flash", evening, 1_000_000, 400_000, 500_000) // 0.15648
+	call(moat, "moat/deepseek/deepseek-v4.1-flash", peak, 1_000_000, 400_000, 500_000)       // 0.31296
+	call(moat, "moat/deepseek/deepseek-v4.1-flash", evening, 1_000_000, 400_000, 500_000)    // 0.15648
+	call(scale, "openscale/deepseek/deepseek-v4.1-flash", peak, 1_000_000, 400_000, 500_000) // 0.1572
+	call(scale, "openscale/deepseek/deepseek-v4.1-flash", saturday, 1_000_000, 400_000, 500_000)
+	call(scale, "openscale/vendor/some-model", peak, 1_000_000, 0, 0)
+	call(scalePlan, "openscale-plan/deepseek/deepseek-v4.1-flash", peak, 1_000_000, 400_000, 500_000)
 
 	costs, err := d.HuntCosts(t.Context())
 	if err != nil {
@@ -58,6 +63,12 @@ func TestHuntCosts(t *testing.T) {
 	}
 	if c := costs[moat]; math.Abs(c.USD-0.46944) > 1e-6 {
 		t.Errorf("MOAT costs 40%%: %+v", c)
+	}
+	if c := costs[scale]; math.Abs(c.USD-0.3144) > 1e-6 || c.Unpriced != 1 {
+		t.Errorf("OpenScale has its own price at all hours: %+v", c)
+	}
+	if c := costs[scalePlan]; c != (HuntCost{}) {
+		t.Errorf("OpenScale's plan bills no call: %+v", c)
 	}
 	if c := costs[plan]; c != (HuntCost{Plan: 1}) {
 		t.Errorf("plan: %+v", c)

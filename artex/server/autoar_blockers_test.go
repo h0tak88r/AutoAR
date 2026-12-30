@@ -378,6 +378,29 @@ func TestOneAnswerForTheSameNeed(t *testing.T) {
 	}
 }
 
+// What the hunt settled by itself later waits for nobody.
+func TestSettledBlockerIsGone(t *testing.T) {
+	b := newBlockerTest(t)
+	check := b.check(t, "Compare the scopes of two tokens", "done", "")
+	settled := b.blocked(t, check, "no token with fewer rights", "a token with fewer rights from the operator")
+	left := b.blocked(t, check, "the export was not tested", "one paid order")
+	result := func(outcome, summary string) {
+		t.Helper()
+		if _, err := b.task.Store.AddNode(db.KindFact, map[string]any{"summary": summary, "outcome": outcome}, 5, "confirmed", "work#1", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result("incomplete", fmt.Sprintf("Half of it was tested, superseding fact %d", settled))
+	result("negative", fmt.Sprintf("This supersedes the part of fact %d about the list", left))
+	if open := b.open(t); len(open) != 2 {
+		t.Fatalf("both wait: %+v", open)
+	}
+	result("negative", fmt.Sprintf("Both servers check the scope of a token, superseding fact %d.", settled))
+	if open := b.open(t); len(open) != 1 || open[i64s(left)].ID != i64s(left) {
+		t.Fatalf("open: %+v", open)
+	}
+}
+
 // Two people answer one blocker with the opposite. The hunt works with the first answer, and
 // the second person learns who gave it.
 func TestSecondAnswerIsRefused(t *testing.T) {

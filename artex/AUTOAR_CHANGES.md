@@ -15,7 +15,7 @@ also where ARTEX replaces a prompt once after an update (`seedOrchestrationTools
 What an agent can read of ours: a few lines about the network it is in (`agent/netguard.go`), the notes `[Scope guard]` and
 `[Delete check]` below the output of a command that was refused, what `network_access` answers behind the scope guard, a note
 below the description of `ask_operator` in a task in Turbo mode (`server/autoar_person.go`), what `Skill` answers about a skill
-that is not offered (`server/autoar_offer.go`), four sentences about the reservation of a host in what its tools answer
+that is not offered (`server/autoar_offer.go`), a skill of yours that fits a check (`agent/autoar_start_skill.go`), four sentences about the reservation of a host in what its tools answer
 (`intercept/autoar_lease_queue.go`, `intercept/autoar_soft_call.go`), the notes at the end of "What the agents know" below and one message to a check that was put back for it (`server/autoar_lease.go`), the first
 check that AutoAR gives a task, the data of its task, the tool `signup_mail` in a task that may sign up, the tool
 `browser_session` of its workers, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started on a program and not
@@ -78,8 +78,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   answered a session last.
 - **Blockers** (`server/autoar_blockers.go`, `db/autoar_blockers.go`, `db/autoar_needs.go`): `GET /api/tasks/{id}/blockers` lists what waits
   for a person: a question of a worker, a host that waits for a click, a check that ended with an error, and a fact with the outcome
-  `blocked` that names something a person can give. A fact about what the target does not offer, or that only waits for the reservation of
-  its host, is left out, by careful rules on its text; what is unclear is listed. Checks with the same need are one entry (`same`), and
+  `blocked` that names something a person can give. A fact about what the target does not offer, that only waits for the reservation of
+  its host, that the hunt gets by itself, or that a later result replaces, is left out, by careful rules on its text; what is unclear is listed. Checks with the same need are one entry (`same`), and
   one answer closes them. `Store.Blockers` is the one source for all of this. The tab Broadcast shows them on top and takes the answer with `POST /api/tasks/{id}/blockers/{node}`; a host is
   decided as every approval is. The answer goes to the worker as a message, or to the planner as a hint of a person. A hunt that is paused, queued or over is not started by it: the worker gets the answer when its intent runs next.
   A blocker that asks for one closed host names it (`host`), several stand in `hosts`. The answer opens one with `open`, and the others wait on, or all
@@ -136,6 +136,11 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   that lack a program, an MCP server or a private network. An MCP server that waits for its skill (`server/mcp_lazy.go`) counts as there.
   This is decided for each run; the tables and the skills stay the original's. `ghidra_*` without Ghidra the original leaves out itself. `GET /api/skills` says the reason in
   `not_offered`, and the page Skill shows it. The places in ARTEX's files: `server/assembly.go` and `server/server_mgmt.go`.
+- **A check starts with the skill that fits it** (`server/autoar_fitting_skill.go`, `agent/autoar_start_skill.go`): a skill whose header has the
+  field `fits`, a list of words, is put into the instructions of a check that clearly fits it, before the intent, which wins where the two
+  differ. The choice compares words and asks no model. The activity of the task and the usage of the skill note it. No skill of the original
+  has the field, so the agents of a new installation read what they read before. One line each in `agent/assembly.go`, `agent/worker.go` and
+  `server/assembly.go`.
 - **Assets shared with AutoAR** (`server/autoar_assets.go`, `db/autoar_assets.go`): what AutoAR knows about hosts is put into the assets of a
   task with the source `autoar`, with `known_hosts` when it is created or later with `POST /api/autoar/assets`. `GET /api/autoar/assets` gives
   what tasks recorded. The fields are in AutoAR's `docs/HUNT_ENGINE.md`. An asset that only AutoAR knows starts no work: coverage, the
@@ -213,9 +218,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   at its end is closed. Tests of the original pin some of its refusals, so this is on only behind AutoAR (`agent.FitCalls`). A fifth Python session closes one
   whose check has ended (`agent/py_exec.go`).
 - **Later proofs** (`db/autoar_proofs.go`, `server/autoar_updates.go`): `GET /api/autoar/updates` also gives the verified facts that name a finding of the task
-  and add to it, with the requests they name. The status of the finding is not written again.
+  and add to it, or answer a question about it, with the requests they name. The status of the finding is not written again.
 - **Questions of the report check** (`server/autoar_reports.go`, `POST /api/autoar/finding-question`): AutoAR's check of a report asks a running task for a proof
-  it misses, as a hint of AutoAR.
+  it misses, as a hint of AutoAR. The answer is a fact that names the finding, which comes back as a later proof: only the report writer can link requests.
 - **A write below the level that confirms** (`server/autoar_write_shown.go`): the note of such a finding says so when a linked request changed something, the
   target took it, and the quote stands in it word for word. The finding stays unverified.
 - **Clean results** (`db/autoar_updates.go`): coverage of a check whose own fact says "blocked" or "incomplete" says so to AutoAR.
@@ -336,6 +341,10 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   - The planner also hears of the decoys of the last 16 hosts, read one by one beside it (`server/autoar_decoys.go`). Its other
     signals, the proxies and the causal leads are those of all scope entries, as in the original.
   - The note of a retest does not replace such a doubt (`db/finding_retests.go`).
+- **One finding per bug** (`agent/autoar_same_finding.go`, `db/autoar_finding_assets.go`, two hooks in `agent/tools.go`): `prove_goal` sends
+  the planner back to `report_finding` when a finding has no asset or no traffic. The original compares the assets and one path, so the
+  second report with the missing asset became a second finding. A report with the class and the name of an open finding of the same hunt
+  now joins it and brings its assets. The name must say where the bug is, and neither the assets nor the hosts may contradict.
 - **How much source was read** (`agent/source_exposure.go`): the source is measured as the user of the run, like every other file of it.
 
 ## Database

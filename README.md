@@ -735,7 +735,7 @@ autoar catalog-sync        Run one program-catalog sync pass
 
 ## AI-assisted security workflows
 
-AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-flash`). One provider is active at a time; OpenCode Zen, OpenCode Go, Command Code, Vercel, 100millionseek, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. **Free models** is a choice of its own that switches between everything they offer for free. There is no silent fallback — requests go to the provider you picked, and only providers you list as fallbacks are tried after it (see **Fallback** below); every failure is reported.
+AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-flash`). One provider is active at a time; OpenCode Zen, OpenCode Go, Command Code, OpenScale, Vercel, 100millionseek, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. **Free models** is a choice of its own that switches between everything they offer for free. There is no silent fallback — requests go to the provider you picked, and only providers you list as fallbacks are tried after it (see **Fallback** below); every failure is reported.
 
 ### What the AI powers
 
@@ -761,7 +761,7 @@ Scan evidence sent to the model is treated as untrusted (it comes from the targe
 ### Setting it up (env seed)
 
 ```env
-# deepseek | opencode | opencode-go | commandcode | vercel | 100millionseek | openrouter | zai | gemini | free
+# deepseek | opencode | opencode-go | commandcode | openscale | vercel | 100millionseek | openrouter | zai | gemini | free
 AI_PROVIDER=deepseek
 DEEPSEEK_API_KEY=sk-...
 # Optional; defaults to deepseek-flash
@@ -782,6 +782,7 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 | `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4.1-flash-free` |
 | `opencode-go` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_MODEL` | `deepseek-v4.1-flash` |
 | `commandcode` | `COMMANDCODE_API_KEY` | `COMMANDCODE_MODEL` | `deepseek/deepseek-v4.1-flash` |
+| `openscale` | `OPENSCALE_API_KEY` | `OPENSCALE_MODEL` | `deepseek/deepseek-v4.1-flash` |
 | `vercel` | `AI_GATEWAY_API_KEY` | `VERCEL_MODEL` | `deepseek/deepseek-v4.1-flash` |
 | `100millionseek` | `MILLIONSEEK_API_KEY` | `MILLIONSEEK_MODEL` | `deepseek-v4.1-flash-free` |
 | `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` |

@@ -24,10 +24,11 @@ type step struct{ provider, model string }
 
 var vercel = step{"vercel", "deepseek/deepseek-v4.1-flash"}
 
-// providers are asked in this order: the plans of the first two are paid for already,
+// providers are asked in this order: the plans of the first three are paid for already,
 // the others bill every call.
 var providers = []step{
 	{"commandcode", "deepseek/deepseek-v4.1-flash"},
+	{"openscale", "deepseek/deepseek-v4.1-flash"},
 	vercel,
 	{"openrouter", "deepseek/deepseek-v4.1-flash-1214"},
 	{"opencode", "deepseek-v4.1-flash"},
@@ -55,12 +56,17 @@ func workerChain() []step {
 }
 
 // billedAs is the name of the model that the engine keeps with a call. It works out from
-// it what a hunt cost (artex/db/autoar_cost.go): Vercel has no peak hours, and Command
-// Code's MOAT is cheaper. A name that starts with "claude-" is a call on the Claude plan.
+// it what a hunt cost (artex/db/autoar_cost.go): Vercel has no peak hours, Command Code's
+// MOAT is cheaper, OpenScale has its own prices, and its Unlimited plan bills no call. A name
+// that starts with "claude-" is a call on the Claude plan.
 func billedAs(p brain.Provider, model string) string {
 	switch {
 	case p.ID == vercel.provider:
 		return "vercel/" + model
+	case p.ID == "openscale" && strings.HasPrefix(p.Key(), "sk-openscale-plan-"):
+		return "openscale-plan/" + model
+	case p.ID == "openscale":
+		return "openscale/" + model
 	case p.ID == "commandcode" && brain.UsesMOAT():
 		return "moat/" + model
 	case isClaude(model):
@@ -577,7 +583,7 @@ func bodyFailure(p brain.Provider, c *chunk, raw []byte) error {
 }
 
 // unknownModelRE spots a missing model reported as a plain 400.
-var unknownModelRE = regexp.MustCompile(`(?i)\bmodel\b.{0,80}(?:not (?:found|exist|supported|available|valid)|does not exist|unknown|unsupported)|(?:unknown|invalid|unsupported) model|no endpoints? found`)
+var unknownModelRE = regexp.MustCompile(`(?i)\bmodel\b.{0,80}(?:not (?:found|exist|supported|available|valid|included)|does not exist|unknown|unsupported)|(?:unknown|invalid|unsupported) model|no endpoints? found`)
 
 var (
 	// emptyRE is what only an empty account says. The brain package also takes words

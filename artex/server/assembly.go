@@ -354,6 +354,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			GlobalNames:              globalNames,
 			Unlock:                   unlock,
 			UnlockSkill:              unlockSkill,
+			FittingSkill:             fittingSkill(pg, reg, a.Key, agent.RunInfoFrom(ctx)), // AutoAR
 			SkillIndex:               agent.SkillIndexBlock(skillNames) + mcpAbout(about),
 		}
 		return extra, def, cleanup
