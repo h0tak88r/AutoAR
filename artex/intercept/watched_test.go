@@ -15,8 +15,8 @@ func TestDeleteRulesWhileRequestsAreWatched(t *testing.T) {
 	i.SetRequestsWatched(func() bool { return watched })
 	denied := func(tool, cmd string) bool {
 		t.Helper()
-		dec, ok := i.Match(tool, toolInput(t, map[string]string{"command": cmd}))
-		_, main := i.MatchBuiltin(tool, toolInput(t, map[string]string{"command": cmd}))
+		dec, ok := i.Match(tool, commandCall(t, map[string]string{"command": cmd}))
+		_, main := i.MatchBuiltin(tool, commandCall(t, map[string]string{"command": cmd}))
 		if (ok && dec.Action == "deny") != main {
 			t.Fatalf("%s %s: worker and main agent differ", tool, cmd)
 		}
@@ -42,7 +42,7 @@ func TestDeleteRulesWhileRequestsAreWatched(t *testing.T) {
 		}
 	}
 	for _, watched = range []bool{true, false} {
-		code := toolInput(t, map[string]string{"code": `http.delete("https://app.example.com/api/items/5")`})
+		code := commandCall(t, map[string]string{"code": `http.delete("https://app.example.com/api/items/5")`})
 		if _, hit := i.MatchBuiltin("py_exec", code); hit == watched {
 			t.Errorf("py_exec, watched %v: refused %v", watched, hit)
 		}

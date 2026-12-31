@@ -16,7 +16,7 @@ func TestScopeGuardReplacesTheTextCheck(t *testing.T) {
 	guarded, recorded := true, true
 	g.ic.SetNetworkGuarded(func() bool { return guarded })
 	g.ic.SetRequestsWatched(func() bool { return recorded })
-	origin := toolInput(t, map[string]string{"command": `curl https://app.example.com/ -H 'Origin: http://attacker.test'`})
+	origin := commandCall(t, map[string]string{"command": `curl https://app.example.com/ -H 'Origin: http://attacker.test'`})
 	asks := func(tool string, input []byte) bool {
 		t.Helper()
 		reqs, res := g.ic.CheckTargets(t.Context(), g.scope, tool, input)
@@ -37,7 +37,7 @@ func TestScopeGuardReplacesTheTextCheck(t *testing.T) {
 	}
 	// A block rule about a path is the text's while nobody records.
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "fuzzy_url", Pattern: "app.example.com/admin"}}
-	admin := toolInput(t, map[string]string{"command": `curl https://app.example.com/admin`})
+	admin := commandCall(t, map[string]string{"command": `curl https://app.example.com/admin`})
 	if _, res := g.ic.CheckTargets(t.Context(), g.scope, "Bash", admin); res.Code != TargetRuleBlocked {
 		t.Errorf("a blocked path without recording: %+v", res)
 	}
@@ -84,7 +84,7 @@ func TestCallbackAddressIsNoTarget(t *testing.T) {
 	t.Cleanup(func() { SetCallbackHost(nil) })
 	const u = "https://autoar.example.com/c/abcdefghijklmnopqrstuvwx"
 	call := func(tool, text string) verdict {
-		return g.check(tool, string(toolInput(t, map[string]string{"text": text})))
+		return g.check(tool, string(commandCall(t, map[string]string{"text": text})))
 	}
 	script := `<script src="` + u + `.js"></script>`
 	if v := call("mcp__playwright__browser_type", script); len(v.reqs) != 1 {

@@ -237,7 +237,7 @@ func TestBeginCallWarnsOnFirstTurnOverBudget(t *testing.T) {
 	// in-place element rewrite.
 	wantSystem := slices.Clone(req.System)
 	wantMessages := cloneMessages(req.Messages)
-	_, c := r.beginCall(ctx, req)
+	_, c := r.startCall(ctx, req)
 	if c.worker != "worker" {
 		t.Fatalf("worker lane = %q, want worker", c.worker)
 	}

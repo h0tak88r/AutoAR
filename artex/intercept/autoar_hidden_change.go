@@ -179,13 +179,13 @@ func (c shellReader) programHides(prog string, rest, words []callWord, redirs []
 		}
 		return file != "activate" && !strings.HasSuffix(file, ".env")
 	case prog == "find":
-		return c.depth > 3 || slices.ContainsFunc(findExecChildren(rest), func(child []callWord) bool {
-			return shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
+		return c.depth > 3 || slices.ContainsFunc(findExecChildren(rest), func(child execChild) bool {
+			return shellReader{c.depth + 1, c.declared, c.options}.hides(child.words, nil)
 		})
 	case prog == "parallel":
 		children := parallelChildren(rest)
-		return c.depth > 3 || len(children) == 0 || slices.ContainsFunc(children, func(child []callWord) bool {
-			return shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
+		return c.depth > 3 || len(children) == 0 || slices.ContainsFunc(children, func(child execChild) bool {
+			return shellReader{c.depth + 1, c.declared, c.options}.hides(child.words, nil)
 		})
 	case prog == "awk" || prog == "gawk" || prog == "mawk":
 		return slices.ContainsFunc(rest, func(w callWord) bool { return awkRunsRe.MatchString(callWordText(w)) })
