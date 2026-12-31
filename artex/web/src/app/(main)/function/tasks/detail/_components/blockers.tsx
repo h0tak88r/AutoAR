@@ -14,7 +14,7 @@ import { api } from "@/lib/api";
 import { ApiError } from "@/lib/api-fetch";
 import { formatShortDateTime, relTime } from "@/lib/format";
 import { updateQuery } from "@/lib/navigation";
-import type { Blocker, BlockerHost, ChatAttachment, HuntSignups, HuntTestAccount } from "@/lib/types";
+import type { AnsweredBlocker, Blocker, BlockerHost, ChatAttachment, HuntSignups, HuntTestAccount } from "@/lib/types";
 
 import { SavedAccounts } from "./saved-accounts";
 
@@ -56,10 +56,15 @@ function blockerTexts(blocker: Blocker, standsStill: boolean): { result: string;
       };
     case "host":
       return {
-        result: join(t("The host is closed for this hunt."), !blocker.listed && t("The program does not list it.")),
+        result: join(
+          t("The host is closed for this AutoAi run."),
+          !blocker.listed && t("The program does not list it."),
+        ),
         need: blocker.call
-          ? t("Your decision: Allow lets this hunt test the host and runs the waiting call, Deny keeps it closed.")
-          : t("Your decision: Allow lets this hunt test the host, Deny keeps it closed."),
+          ? t(
+              "Your decision: Allow lets this AutoAi run test the host and runs the waiting call, Deny keeps it closed.",
+            )
+          : t("Your decision: Allow lets this AutoAi run test the host, Deny keeps it closed."),
       };
     default:
       return { result: blocker.text, need: blocker.needs ?? t("Say how to go on, or close it as not needed.") };
@@ -273,7 +278,7 @@ function BlockerRow({
   const fileInput = React.useRef<HTMLInputElement>(null);
   const empty = !answer.trim() && files.length === 0;
   const again = blocker.kind === "failed" && empty; // needs no words to run again
-  let sendLabel = again ? t("Re-run") : t("Send to the hunt");
+  let sendLabel = again ? t("Re-run") : t("Send to the AutoAi run");
   if (standsStill) sendLabel = t("Save for when it runs again");
 
   const run = async (action: () => Promise<string>) => {
@@ -291,12 +296,12 @@ function BlockerRow({
       const attachments = notNeeded ? [] : files;
       const { saved } = await api.answerBlocker(taskId, blocker.id, answer.trim(), notNeeded, { attachments });
       if (notNeeded) return t("Closed as not needed");
-      return saved ? t("Saved for the next run of the hunt") : t("Sent to the hunt");
+      return saved ? t("Saved for the next run of the AutoAi run") : t("Sent to the AutoAi run");
     });
   const open = (host: string) =>
     run(async () => {
       await api.answerBlocker(taskId, blocker.id, answer.trim(), false, { open: host, attachments: files });
-      return t("{host} is open for this hunt", { host });
+      return t("{host} is open for this AutoAi run", { host });
     });
   const openSelected = (hosts: string[]) =>
     run(async () => {
@@ -306,14 +311,16 @@ function BlockerRow({
       });
       const failed = Object.entries(closed).map(([host, why]) => `${host} (${why})`);
       if (failed.length > 0) toast.warning(t("Did not open: {hosts}", { hosts: failed.join("; ") }));
-      return t("Open for this hunt now: {hosts}", { hosts: hosts.filter((host) => !(host in closed)).join(", ") });
+      return t("Open for this AutoAi run now: {hosts}", {
+        hosts: hosts.filter((host) => !(host in closed)).join(", "),
+      });
     });
   const allowMore = () =>
     run(async () => {
       const more = await raiseSignups(taskId, signups?.limit ?? 0);
       onSignups(more); // first: when the answer fails, a second click must not allow 5 more again
       await tellMoreSignups(taskId, blocker.id, more);
-      return t("The hunt has {count} more sign-ups", { count: MORE_SIGNUPS });
+      return t("The AutoAi run has {count} more sign-ups", { count: MORE_SIGNUPS });
     });
   // As in the chat of the hunt: the files are there for its agents at once, and the answer names them.
   const upload = async (picked: File[]) => {
@@ -335,7 +342,7 @@ function BlockerRow({
   const give = (account: HuntTestAccount) =>
     run(async () => {
       await giveAccount(taskId, blocker.id, account);
-      return t("The hunt has the account");
+      return t("The AutoAi run has the account");
     });
   const { result, need } = blockerTexts(blocker, standsStill);
   const closedHosts = blocker.hosts ?? (blocker.host ? [{ host: blocker.host, listed: blocker.listed }] : []);
@@ -475,9 +482,150 @@ function BlockerRow({
   );
 }
 
+function AnsweredRow({
+  item,
+  taskId,
+  standsStill,
+  offerSaved,
+  now,
+  onChanged,
+}: {
+  item: AnsweredBlocker;
+  taskId: string;
+  standsStill: boolean;
+  offerSaved: boolean;
+  now: number;
+  onChanged: () => Promise<void>;
+}) {
+  const [answering, setAnswering] = React.useState(false);
+  const [answer, setAnswer] = React.useState(item.answer ?? "");
+  const [files, setFiles] = React.useState<ChatAttachment[]>([]);
+  const [uploading, setUploading] = React.useState(false);
+  const [sending, setSending] = React.useState(false);
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  const empty = !answer.trim() && files.length === 0;
+  const sendLabel = standsStill ? t("Save for when it runs again") : t("Send to the AutoAi run");
+
+  const run = async (action: () => Promise<string>) => {
+    setSending(true);
+    try {
+      toast.success(await action());
+      setAnswering(false);
+    } catch (e) {
+      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+    }
+    await onChanged(); // also after an error: someone else may have changed it
+    setSending(false);
+  };
+  const change = (notNeeded: boolean) =>
+    run(async () => {
+      const attachments = notNeeded ? [] : files;
+      const { saved } = await api.answerBlocker(taskId, item.id, answer.trim(), notNeeded, {
+        reopen: true,
+        attachments,
+      });
+      if (notNeeded) return t("Closed as not needed");
+      return saved ? t("Saved for the next run of the AutoAi run") : t("Sent to the AutoAi run");
+    });
+  const openAgain = () =>
+    run(async () => {
+      await api.reopenBlocker(taskId, item.id);
+      return t("The blocker is open again");
+    });
+  const upload = async (picked: File[]) => {
+    if (picked.length === 0) return;
+    setUploading(true);
+    try {
+      const { attachments } = await api.chatUpload("task", taskId, picked);
+      setFiles((before) => [...before, ...attachments]);
+    } catch (e) {
+      toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
+    }
+    setUploading(false);
+  };
+
+  return (
+    <li className="flex flex-col gap-2 border-t px-4 py-3 text-sm">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs">
+        <span className="shrink-0 rounded bg-orange-500/15 px-1.5 py-0.5 font-medium text-orange-700 dark:text-orange-400">
+          {KIND_LABEL[item.kind]}
+        </span>
+        <span className="min-w-0 break-words text-foreground">{item.text}</span>
+        <span className="ms-auto shrink-0">{relTime(Date.parse(item.at), now)}</span>
+        {item.by && <span className="shrink-0">{t("by {name}", { name: item.by })}</span>}
+      </div>
+      <div className="min-w-0 whitespace-pre-wrap break-words">{item.not_needed ? t("Not needed") : item.answer}</div>
+      {offerSaved && (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={sending || uploading}
+            onClick={() => {
+              setAnswer(item.answer ?? "");
+              setFiles([]);
+              setAnswering(true);
+            }}
+          >
+            {t("Change answer")}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={sending || uploading} onClick={() => void openAgain()}>
+            {t("Open again")}
+          </Button>
+        </div>
+      )}
+      {offerSaved && answering && (
+        <div className="flex flex-wrap items-end gap-2">
+          <Textarea
+            rows={1}
+            maxLength={4000}
+            className="min-h-8 min-w-48 flex-1 basis-72 py-1.5"
+            value={answer}
+            onChange={(e) => setAnswer(e.target.value)}
+            placeholder={t("What did you do or what should it know?")}
+            aria-label={t("What did you do or what should it know?")}
+          />
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? []); // the list is emptied with the value
+              e.target.value = "";
+              void upload(picked);
+            }}
+          />
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            disabled={sending || uploading}
+            onClick={() => fileInput.current?.click()}
+            title={t("Upload file")}
+            aria-label={t("Upload file")}
+          >
+            {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
+          </Button>
+          <Button size="sm" disabled={sending || uploading || empty} onClick={() => void change(false)}>
+            {sendLabel}
+          </Button>
+          <Button size="sm" variant="outline" disabled={sending} onClick={() => void change(true)}>
+            {t("Not needed")}
+          </Button>
+        </div>
+      )}
+    </li>
+  );
+}
+
 // Blockers is what stopped checks of a hunt until a person does something about it. The answer
 // goes back into the hunt; what was solved stays in the broadcast, under the filter Blocker.
-export function Blockers({ blockers, offerSaved, ...props }: BlockersProps & { blockers: Blocker[] }) {
+export function Blockers({
+  blockers,
+  answered = [],
+  offerSaved,
+  ...props
+}: BlockersProps & { blockers: Blocker[]; answered?: AnsweredBlocker[] }) {
   const [all, setAll] = React.useState(false);
   const [saved, setSaved] = React.useState<HuntTestAccount[]>([]);
   const { taskId } = props;
@@ -514,31 +662,55 @@ export function Blockers({ blockers, offerSaved, ...props }: BlockersProps & { b
       clearTimeout(again);
     };
   }, [taskId, usedUp]);
-  if (blockers.length === 0) return null;
+  if (blockers.length === 0 && answered.length === 0) return null;
   return (
     <section className="-mb-(--card-spacing) border-b bg-orange-500/5">
-      <h2 className="flex items-center gap-2 px-4 py-2.5 font-medium text-sm">
-        <OctagonAlertIcon className="size-4 text-orange-500" />
-        {t("Blockers")}
-        <span className="text-muted-foreground tabular-nums">{blockers.length}</span>
-      </h2>
-      <ul>
-        {blockers.map((blocker, i) => (
-          <BlockerRow
-            key={blocker.kind + blocker.id}
-            blocker={blocker}
-            folded={!all && i >= FOLDED}
-            saved={offerSaved ? saved : []}
-            signups={offerSaved ? signups : undefined}
-            onSignups={setSignups}
-            {...props}
-          />
-        ))}
-      </ul>
-      {blockers.length > FOLDED && (
-        <Button variant="ghost" size="sm" className="w-full rounded-none border-t" onClick={() => setAll(!all)}>
-          {all ? t("Collapse") : t("Show all {count}", { count: blockers.length })}
-        </Button>
+      {blockers.length > 0 && (
+        <>
+          <h2 className="flex items-center gap-2 px-4 py-2.5 font-medium text-sm">
+            <OctagonAlertIcon className="size-4 text-orange-500" />
+            {t("Blockers")}
+            <span className="text-muted-foreground tabular-nums">{blockers.length}</span>
+          </h2>
+          <ul>
+            {blockers.map((blocker, i) => (
+              <BlockerRow
+                key={blocker.kind + blocker.id}
+                blocker={blocker}
+                folded={!all && i >= FOLDED}
+                saved={offerSaved ? saved : []}
+                signups={offerSaved ? signups : undefined}
+                onSignups={setSignups}
+                {...props}
+              />
+            ))}
+          </ul>
+          {blockers.length > FOLDED && (
+            <Button variant="ghost" size="sm" className="w-full rounded-none border-t" onClick={() => setAll(!all)}>
+              {all ? t("Collapse") : t("Show all {count}", { count: blockers.length })}
+            </Button>
+          )}
+        </>
+      )}
+      {answered.length > 0 && (
+        <details className="border-t">
+          <summary className="cursor-pointer px-4 py-2 text-muted-foreground text-xs">
+            {t("Answered ({count})", { count: answered.length })}
+          </summary>
+          <ul>
+            {answered.map((item) => (
+              <AnsweredRow
+                key={item.kind + item.id}
+                item={item}
+                taskId={props.taskId}
+                standsStill={props.standsStill}
+                offerSaved={offerSaved}
+                now={props.now}
+                onChanged={props.onChanged}
+              />
+            ))}
+          </ul>
+        </details>
       )}
     </section>
   );

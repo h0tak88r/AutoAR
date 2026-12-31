@@ -26,7 +26,6 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/traffic"
-	"golang.org/x/net/publicsuffix"
 )
 
 // The scope guard (package scopeguard) lets every process of a hunt reach the
@@ -84,7 +83,7 @@ func StartScopeGuard(sandboxMode string, p ExecPrivilege, proxyAddr string, port
 		}
 	}
 	if err != nil {
-		problem = fmt.Sprintf("the scope guard, which keeps the commands of a hunt inside its scope, could not be set up: %v. No hunt starts without it. To run hunts unprotected, set %s=off.", err, envScopeGuard)
+		problem = fmt.Sprintf("the scope guard, which keeps the commands of an AutoAi run inside its scope, could not be set up: %v. No run starts without it. To run without protection, set %s=off.", err, envScopeGuard)
 		log.Print("[scope] ERROR: " + problem)
 		return nil, problem
 	}
@@ -186,6 +185,7 @@ func (s *Server) startScopeGuard() {
 	s.m.interceptor.SetNetworkGuarded(func() bool { return true })
 	s.m.interceptor.SetBrowserGuarded(s.runsOwnBrowsers)
 	s.m.interceptor.SetGuardLets(s.guardLets(never))
+	s.m.interceptor.SetGuardAddresses(s.guardAddresses(never))
 	deletes := s.watchDeletes()
 	if tr := s.m.Traffic(); tr != nil {
 		tr.SetOwnerCheck(s.checkRewritten(never))
@@ -268,8 +268,12 @@ func (s *Server) checkRaw(ctx context.Context, o scopeguard.Owner, p *sandbox.Eg
 		return err
 	}
 	if named := (&url.URL{Host: h.Get("Host")}).Hostname(); !strings.EqualFold(named, u.Hostname()) && publicName(named) {
+		// Many sites share one front end, and it answers for the name in the Host header: the
+		// request would reach whoever owns that name.
 		if err := p.CheckName(ctx, named, sandbox.AnyPort); err != nil {
-			return fmt.Errorf("the Host header: %w", err)
+			return fmt.Errorf("the Host header: %w. A front end that several companies share would hand the request to the owner of %s. "+
+				"To test how %s treats a Host that is not its own, name one that nobody owns, such as check.invalid, or an internal one: those are sent. "+
+				"No person has to open anything for that, so this is no blocker", err, named, u.Hostname())
 		}
 	}
 	hunt, task := s.huntOf(o), ""
@@ -307,13 +311,7 @@ func (s *Server) checkRewritten(never []netip.Prefix) traffic.OwnerCheck {
 
 // publicName reports whether host is a name or an address of the Internet. Any other, such
 // as admin.internal, can only be a virtual host of the server the request goes to.
-func publicName(host string) bool {
-	if a, err := netip.ParseAddr(host); err == nil {
-		return a.Unmap().IsGlobalUnicast() && !a.Unmap().IsPrivate()
-	}
-	suffix, icann := publicsuffix.PublicSuffix(strings.Trim(strings.ToLower(host), "."))
-	return icann || strings.Contains(suffix, ".")
-}
+func publicName(host string) bool { return intercept.PublicName(host) }
 
 // guardLets tells the target gate what the guard lets a chat or a hunt reach, so that nobody
 // is asked for it.

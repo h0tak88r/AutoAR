@@ -321,7 +321,7 @@ func TestMemberBellHidesMoney(t *testing.T) {
 	for _, n := range []db.Notification{
 		{Kind: "money_statement", Title: "QNB statement due"}, {Kind: "money_budget", Title: "Monthly budget exceeded"},
 		{Kind: "credentials", Title: "creds claimed"}, {Kind: "leaked_key", Title: "a key that opens something", Link: "/hunts/function/tasks/detail/?id=1"},
-		{Kind: "hunt_model", Title: "An AI provider stopped working for the hunts"}, {Kind: "health", Title: "System health: degraded", Link: "/settings"},
+		{Kind: "hunt_model", Title: "An AI provider stopped working for the AutoAi runs"}, {Kind: "health", Title: "System health: degraded", Link: "/settings"},
 		{Kind: "hunt_operator", Title: "AutoAi needs you"},
 	} {
 		if err := db.CreateNotification(n); err != nil {

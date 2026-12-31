@@ -152,7 +152,9 @@ function AgentModelForm({ providers, agent }: { providers: ModelProvider[]; agen
     onSuccess: ({ note }) => {
       if (note) toast.warning(note);
       else if (choice.provider)
-        toast.success(t("Saved. {name} uses it from its next run, also in hunts under way.", { name: agent.name }));
+        toast.success(
+          t("Saved. {name} uses it from its next run, also in AutoAi runs under way.", { name: agent.name }),
+        );
       else toast.success(t("Saved. {name} uses the automatic model again.", { name: agent.name }));
       return refreshQueries(queryClient, { queryKey: queryKeys.agentModels() });
     },
@@ -164,7 +166,9 @@ function AgentModelForm({ providers, agent }: { providers: ModelProvider[]; agen
   if (!choice.provider) {
     about = PLANNING.includes(agent.key)
       ? t("Right now that is {model}.", { model: usual })
-      : t("The model chosen for the hunt or chat, if there is one. Otherwise {model} right now.", { model: usual });
+      : t("The model chosen for the AutoAi run or chat, if there is one. Otherwise {model} right now.", {
+          model: usual,
+        });
   } else if (!changed && agent.trouble) {
     about = t("It does not answer right now: {reason}. The automatic model works in its place.", {
       reason: agent.trouble,
@@ -256,7 +260,7 @@ export function DreamerCard() {
   const dreamer = useDreamer();
   if (!dreamer) return null;
   const about = t(
-    "Reads the notes of a hunt in the background and adds facts and open questions. You switch it on in a hunt.",
+    "Reads the notes of an AutoAi run in the background and adds facts and open questions. You switch it on in a run.",
   );
   return (
     <>

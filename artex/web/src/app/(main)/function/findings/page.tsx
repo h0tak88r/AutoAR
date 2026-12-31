@@ -640,7 +640,7 @@ export default function FindingsPage() {
     onSuccess: (result) => {
       toast.success(
         result.queued
-          ? t("Deepen intent #{id} has entered the hunt queue", { id: result.intent_id })
+          ? t("Deepen intent #{id} has entered the AutoAi run queue", { id: result.intent_id })
           : t("Created high-priority worker intent #{id}", { id: result.intent_id }),
       );
       refreshFindings();
@@ -740,7 +740,7 @@ export default function FindingsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{t("Findings")}</h1>
-          <p className="text-muted-foreground text-sm">{t("Cross-hunt vulnerability overview")}</p>
+          <p className="text-muted-foreground text-sm">{t("Vulnerabilities of all AutoAi runs")}</p>
         </div>
         <Tabs
           value={view}
@@ -752,7 +752,7 @@ export default function FindingsPage() {
         >
           <TabsList>
             <TabsTrigger value="flat">{t("All findings")}</TabsTrigger>
-            <TabsTrigger value="grouped">{t("By hunt")}</TabsTrigger>
+            <TabsTrigger value="grouped">{t("By AutoAi run")}</TabsTrigger>
             <TabsTrigger value="asset">{t("By asset")}</TabsTrigger>
           </TabsList>
         </Tabs>
@@ -887,20 +887,20 @@ export default function FindingsPage() {
           </Select>
 
           <Select value={task} onValueChange={(v) => dispatch({ type: "filterChanged", patch: { task: v } })}>
-            <SelectTrigger size="sm" className="w-48" aria-label={t("Hunt")}>
-              <SelectValue placeholder={t("Hunt")} />
+            <SelectTrigger size="sm" className="w-48" aria-label={t("AutoAi run")}>
+              <SelectValue placeholder={t("AutoAi run")} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">{t("All hunts")}</SelectItem>
-              <SelectItem value={UNASSIGNED_TASK}>{t("Unlinked / hunt deleted")}</SelectItem>
+              <SelectItem value="all">{t("All AutoAi runs")}</SelectItem>
+              <SelectItem value={UNASSIGNED_TASK}>{t("Unlinked / AutoAi run deleted")}</SelectItem>
               {task !== "all" &&
                 task !== UNASSIGNED_TASK &&
                 !(stats.tasks ?? []).some((option) => String(option.id) === task) && (
-                  <SelectItem value={task}>{t("Hunt #{id}", { id: task })}</SelectItem>
+                  <SelectItem value={task}>{t("AutoAi run #{id}", { id: task })}</SelectItem>
                 )}
               {(stats.tasks ?? []).map((option) => {
                 const id = String(option.id);
-                const label = option.name || option.description || t("Hunt #{id} (deleted)", { id });
+                const label = option.name || option.description || t("AutoAi run #{id} (deleted)", { id });
                 return (
                   <SelectItem key={id} value={id}>
                     <span className="flex w-full items-center gap-2">
@@ -1076,13 +1076,13 @@ export default function FindingsPage() {
                         <div className="flex min-w-0 flex-col gap-1">
                           <CardTitle className="truncate text-sm">
                             {group.task_id === null
-                              ? t("Unlinked / hunt deleted")
+                              ? t("Unlinked / AutoAi run deleted")
                               : group.task_name
-                                ? t("{name} (hunt #{id})", { name: group.task_name, id: group.task_id })
-                                : t("Hunt #{id}", { id: group.task_id })}
+                                ? t("{name} (AutoAi run #{id})", { name: group.task_name, id: group.task_id })
+                                : t("AutoAi run #{id}", { id: group.task_id })}
                           </CardTitle>
                           <CardDescription className="truncate" title={group.task_description}>
-                            {group.task_description || t("Source hunt unavailable")}
+                            {group.task_description || t("Source AutoAi run unavailable")}
                           </CardDescription>
                         </div>
                       </button>
@@ -1105,7 +1105,7 @@ export default function FindingsPage() {
                           <Button size="icon-sm" variant="ghost" asChild>
                             <Link
                               href={`/function/tasks/detail?id=${encodeURIComponent(group.task_id)}`}
-                              aria-label={t("View hunt #{id}", { id: group.task_id })}
+                              aria-label={t("View AutoAi run #{id}", { id: group.task_id })}
                             >
                               <ArrowUpRightIcon />
                             </Link>
@@ -1189,7 +1189,7 @@ export default function FindingsPage() {
             <DialogTitle>{t("Deepen exploitation")}</DialogTitle>
             <DialogDescription className="break-words">
               {t(
-                "A priority-10 worker intent will be created in the original hunt #{id} to run secondary verification based on this vulnerability:",
+                "A priority-10 worker intent will be created in the original AutoAi run #{id} to run secondary verification based on this vulnerability:",
                 { id: deepenFinding?.task_id ?? "" },
               )}{" "}
               {deepenFinding?.name || deepenFinding?.vulnclass || deepenFinding?.summary}

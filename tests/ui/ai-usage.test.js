@@ -58,7 +58,7 @@ test('renders tiles, balance, chart and feature breakdown', () => {
   assert.ok(html.includes('$0.0021'), 'today');
   assert.ok(html.includes('$0.0315'), '30 days');
   assert.ok(html.includes('$9.87'), 'live balance');
-  assert.ok(html.includes('AI Agent') && html.includes('(2 failed)'));
+  assert.ok(html.includes('AutoAR Agent') && html.includes('(2 failed)'));
   assert.equal((html.match(/class="au-col"/g) || []).length, 2, 'one hover column per day');
   assert.ok(html.includes('<details class="au-details"><summary>Daily table'), 'table view exists');
   assert.match(els['ai-usage-meta'].textContent, /off-peak now: \$0\.15 in \/ \$0\.6 out per 1M/);

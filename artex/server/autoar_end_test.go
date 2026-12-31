@@ -66,7 +66,7 @@ func TestHuntCanBeResumedAfterTheMostChecks(t *testing.T) {
 	if !e.huntOver(context.Background(), task) {
 		t.Fatal("goes on after the limit")
 	}
-	want := "Paused: 1000 checks are the most one run of a hunt makes. Resume it for another 1000."
+	want := "Paused: 1000 checks are the most one start of a run makes. Resume it for another 1000."
 	if lc := task.lifecycleSnapshot(); !lc.Paused || lc.PauseReason != want || lastNote(t, e, task) != want {
 		t.Fatalf("paused %v, status %q, reason %q, note %q", lc.Paused, lc.Status, lc.PauseReason, lastNote(t, e, task))
 	}
@@ -312,7 +312,7 @@ func TestHuntStartedInAnOutageWaits(t *testing.T) {
 	}
 	waitUntil(t, "the hunt to wait", waits)
 	if note, st := lastNote(t, s.engine, task), m.TaskStatus(task.ID); st != "running" ||
-		note != "No model answers. The hunt waits and tries again in 60 min. Last error: No AI model is available right now." {
+		note != "No model answers. The run waits and tries again in 60 min. Last error: No AI model is available right now." {
 		t.Fatalf("status %q, note %q", st, note)
 	}
 	before := asked.Load()
@@ -383,7 +383,7 @@ func TestHoldForModelReopensTheCheck(t *testing.T) {
 	if err != nil || n.State != "open" {
 		t.Fatalf("state %v %v", n, err)
 	}
-	if note := lastNote(t, e, task); note != "No model answers. The hunt waits and tries again in 1 min. Last error: 502 no provider answered." {
+	if note := lastNote(t, e, task); note != "No model answers. The run waits and tries again in 1 min. Last error: 502 no provider answered." {
 		t.Fatalf("note %q", note)
 	}
 }

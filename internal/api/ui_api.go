@@ -419,7 +419,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	if hosts, address := values[huntAllowHostsEnv], values[publicURLEnv]; hosts != "" || address != "" {
 		hosts, address = cmp.Or(hosts, settingValue(huntAllowHostsEnv)), cmp.Or(address, publicOrigin())
 		if h := cmp.Or(opensAutoAR(hosts, address), opensAutoAR(hosts, mcpBaseURL(c))); h != "" {
-			refuse(fmt.Errorf("%s: %s among the hosts for every hunt opens AutoAR itself, which no hunt may reach", huntAllowHostsEnv, h))
+			refuse(fmt.Errorf("%s: %s among the hosts for every AutoAi run opens AutoAR itself, which no run may reach", huntAllowHostsEnv, h))
 			return
 		}
 	}

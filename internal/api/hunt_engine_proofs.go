@@ -178,7 +178,7 @@ func reportIsOurs(f *db.Finding, w *db.FindingWriteup) (bool, error) {
 // besideHuntReport puts proofs into one comment on the finding.
 func besideHuntReport(f *db.Finding, state string, proofs []db.HuntProof) error {
 	b := strings.Builder{}
-	b.WriteString("The hunt proved more of this bug later. The report was left as it is.")
+	b.WriteString("The AutoAi run proved more of this bug later. The report was left as it is.")
 	each := max(600, 7000/len(proofs))
 	for _, p := range proofs {
 		b.WriteString("\n\n" + clipRunes(p.Text, each))
@@ -205,7 +205,7 @@ func reportProofs(findingID int64) (notes string, requests []writeupTraffic, ask
 		return "", nil, false, nil
 	}
 	b := strings.Builder{}
-	b.WriteString("Proven later by the hunt, of the same root cause. Show the one with the most impact among the proofs, and name the others:")
+	b.WriteString("Proven later by the AutoAi run, of the same root cause. Show the one with the most impact among the proofs, and name the others:")
 	for _, p := range all {
 		asked = asked || p.State == db.HuntProofAsked
 		b.WriteString("\n\n- " + clipRunes(p.Text, max(500, huntProofText/len(all))))

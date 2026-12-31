@@ -195,6 +195,9 @@ func (s *Server) sessionTools(ctx context.Context) []actool.CoreTool {
 				Account string `json:"account"`
 			}
 			_ = json.Unmarshal(in, &req)
+			if s.noAccountsHunt(run.TaskID) {
+				return actool.Text(noAccountsReply), nil
+			}
 			host := hostOnly(req.Host)
 			if host == "" {
 				return actool.Errorf("browser_session: name the one host the requests go to"), nil

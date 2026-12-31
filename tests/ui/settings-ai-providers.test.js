@@ -101,7 +101,7 @@ test('a provider that hunts leave alone says why, until a test succeeds', async 
   const html = await renderPanel();
   const tags = html.match(/<span [^>]*id="ai-out-[^>]*>[^<]*<\/span>/g) || [];
   assert.equal(tags.length, 1);
-  assert.match(tags[0], /id="ai-out-openrouter" title="HTTP 402: &quot;empty&quot; &lt;b&gt;\. Hunts try it again with the next call, or at once after a successful Test\.">no credit</);
+  assert.match(tags[0], /id="ai-out-openrouter" title="HTTP 402: &quot;empty&quot; &lt;b&gt;\. AutoAi runs try it again with the next call, or at once after a successful Test\.">no credit</);
 });
 
 test('Test says apart whether the hunts can use the provider: they have their own model', async () => {
@@ -110,10 +110,10 @@ test('Test says apart whether the hunts can use the provider: they have their ow
   const used = { ok: false, error: 'used up.', result };
   for (const [answer, toast, badge] of [
     [{ ok: true, result }, 'success | OpenRouter works | free replied in 5 ms: "pong".', false],
-    [{ ok: true, result, hunts: works }, 'success | OpenRouter works | free replied in 5 ms: "pong". Hunts use flash: it replied.', false],
-    [{ ok: true, result, hunts: empty }, 'warning | OpenRouter works, but not for the hunts | free replied in 5 ms: "pong". Hunts use flash: no credit.', true],
-    [{ ...used, hunts: works }, 'warning | OpenRouter works for the hunts only | used up. Hunts use flash: it replied.', false],
-    [{ ...used, hunts: empty }, 'error | OpenRouter failed | used up. Hunts use flash: no credit.', true],
+    [{ ok: true, result, hunts: works }, 'success | OpenRouter works | free replied in 5 ms: "pong". AutoAi runs use flash: it replied.', false],
+    [{ ok: true, result, hunts: empty }, 'warning | OpenRouter works, but not for the AutoAi runs | free replied in 5 ms: "pong". AutoAi runs use flash: no credit.', true],
+    [{ ...used, hunts: works }, 'warning | OpenRouter works for the AutoAi runs only | used up. AutoAi runs use flash: it replied.', false],
+    [{ ...used, hunts: empty }, 'error | OpenRouter failed | used up. AutoAi runs use flash: no credit.', true],
     [used, 'error | OpenRouter failed | used up.', true],
   ]) assert.deepEqual(await renderPanel(providers, answer), { toast, badge });
 });
@@ -157,7 +157,7 @@ test('the hunts: one switch per plan, and the models are chosen on the Agents pa
   assert.match(html, /You choose the provider and the model of each agent on the <a href="\/hunts\/system\/agents\/" data-hunt-link>Agents page<\/a>\./);
   assert.match(html, /On Automatic, the planner runs <code>claude-opus-5-6<\/code>/);
   assert.match(html, /and the others DeepSeek V4\.1 Flash\. Claude models use/);
-  assert.match(html, /id="ai-hunt_planner_max_calls" aria-label="Planning calls per hunt" value="50" placeholder="200"/);
+  assert.match(html, /id="ai-hunt_planner_max_calls" aria-label="Planning calls per AutoAi run" value="50" placeholder="200"/);
   assert.doesNotMatch(html, /made_up|ai-hunt_(planner|brainstorm|worker)_model/);
   const claude = providers.hunt_models.map((m) => (m.field === 'hunt_worker_model' ? { ...m, model: 'claude-"x"' } : m));
   assert.match(await renderPanel({ ...providers, hunt_models: claude }), /and the others <code>claude-&quot;x&quot;<\/code>\./);
@@ -168,11 +168,11 @@ test('the hunts: one switch per plan, and the models are chosen on the Agents pa
     const plan = await renderPanel({ ...providers, [field]: true });
     assert.match(box(plan, field), / checked>$/);
     assert.match(plan, new RegExp(`The agents on Automatic run on your ${name} plan\\. When a key is at its limit, the next one goes on\\. When none is left, your other providers do\\.`));
-    assert.match(row(plan, 'Planning calls per hunt'), />50</, 'an agent can be on the Claude plan by choice');
+    assert.match(row(plan, 'Planning calls per AutoAi run'), />50</, 'an agent can be on the Claude plan by choice');
   }
   const keys = (n) => Array.from({ length: n }, (_, i) => ({ n: i + 1, mask: '••••aaaa' }));
   const both = await renderPanel({ ...providers, providers: [...providers.providers, { ...providers.providers[0], id: 'commandcode', keys: keys(3) }], hunt_opencode_go: true, hunt_commandcode: true });
-  assert.match(both, /The agents on Automatic run on your plans: hunts ask OpenCode Go first, then Command Code\. /);
+  assert.match(both, /The agents on Automatic run on your plans: AutoAi runs ask OpenCode Go first, then Command Code\. /);
   assert.match(row(both, 'Use my Command Code plan'), />3 keys</);
   assert.match(row(both, 'Use my OpenCode Go plan'), /warn">no key</);
   // Who gets to read a hunt's requests has to be clear before the switch is on.
@@ -184,15 +184,15 @@ test('switching a hunt plan says who answers now', async () => {
   const plan = (id, n) => ({ ...providers.providers[0], id, keys: Array.from({ length: n }, (_, i) => ({ n: i + 1, mask: '••••aaaa' })) });
   const flip = async (field, on, was = {}, keys = 1) => (await renderPanel({ ...providers, providers: [plan('opencode-go', keys), plan('commandcode', 3)], ...was },
     undefined, undefined, { flip: [field, on] })).toast;
-  assert.equal(await flip('hunt_opencode_go', true), 'success | Saved | Hunts run on OpenCode Go now, also those under way.');
+  assert.equal(await flip('hunt_opencode_go', true), 'success | Saved | AutoAi runs use OpenCode Go now, also those under way.');
   assert.equal(await flip('hunt_opencode_go', true, {}, 0), 'warning | Saved | OpenCode Go has no key yet. Until you add one above, your other providers answer.');
-  assert.equal(await flip('hunt_commandcode', true, { hunt_opencode_go: true }), 'success | Saved | Hunts ask OpenCode Go first, then Command Code, also those under way.');
+  assert.equal(await flip('hunt_commandcode', true, { hunt_opencode_go: true }), 'success | Saved | AutoAi runs ask OpenCode Go first, then Command Code, also those under way.');
   assert.equal(await flip('hunt_commandcode', false, { hunt_opencode_go: true, hunt_commandcode: true }),
-    'success | Saved | Hunts run on OpenCode Go. Your other providers go on when its keys are at their limit.');
+    'success | Saved | AutoAi runs use OpenCode Go. Your other providers go on when its keys are at their limit.');
   const all = { hunt_opencode_go: true, hunt_millionseek: true, hunt_commandcode: true };
   assert.equal(await flip('hunt_vercel', true, { ...all, hunt_opencode_go: false }), 'warning | Saved | Vercel has no key yet. Until you add one above, your other providers answer.');
-  assert.equal(await flip('hunt_opencode_go', true, { hunt_vercel: true, hunt_commandcode: true }), 'success | Saved | Hunts ask OpenCode Go first, then Vercel, then Command Code, also those under way.');
-  assert.equal(await flip('hunt_commandcode', false, all), 'success | Saved | Hunts ask OpenCode Go first, then 100millionseek.');
+  assert.equal(await flip('hunt_opencode_go', true, { hunt_vercel: true, hunt_commandcode: true }), 'success | Saved | AutoAi runs ask OpenCode Go first, then Vercel, then Command Code, also those under way.');
+  assert.equal(await flip('hunt_commandcode', false, all), 'success | Saved | AutoAi runs ask OpenCode Go first, then 100millionseek.');
   assert.equal(await flip('hunt_commandcode', false, { hunt_commandcode: true }), 'success | Saved | The planner and the Dreamer are on your Claude plan again, and the others use your providers in turn.');
 });
 

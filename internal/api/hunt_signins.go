@@ -281,7 +281,7 @@ func signInsSaid(accounts []*db.TargetTestAccount) string {
 		said = append(said, "It starts signed in as "+strings.Join(works, ", ")+".")
 	}
 	if len(expired) > 0 {
-		said = append(said, "The saved sign-in has expired for "+strings.Join(expired, ", ")+": the hunt tries the password once, then asks you.")
+		said = append(said, "The saved sign-in has expired for "+strings.Join(expired, ", ")+": the AutoAi run tries the password once, then asks you.")
 	}
 	return strings.Join(said, " ")
 }

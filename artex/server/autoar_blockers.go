@@ -105,7 +105,7 @@ func (s *Server) taskBlockers(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, d)
 	}
-	writeJSON(w, 200, map[string]any{"items": items})
+	writeJSON(w, 200, map[string]any{"items": items, "answered": s.answeredBlockers(r.Context(), t)})
 }
 
 // standsStill reports whether a hunt is paused, waits in the queue or has ended. An answer
@@ -134,6 +134,7 @@ func (s *Server) answerBlocker(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Answer      string           `json:"answer"`
 		NotNeeded   bool             `json:"not_needed"`
+		Reopen      bool             `json:"reopen"` // takes the answer it has back first (autoar_reopen.go)
 		Open        string           `json:"open"`
 		OpenHosts   []string         `json:"open_hosts"`
 		Attachments []chatAttachment `json:"attachments"`
@@ -162,10 +163,13 @@ func (s *Server) answerBlocker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "the hunt is being deleted")
+		writeErr(w, 409, "the run is being deleted")
 		return
 	}
 	defer s.engine.decInflight(t.ID)
+	if req.Reopen && s.reopenBlocker(w, r, t, id, answer, req.NotNeeded || len(open) > 0) {
+		return
+	}
 	node, err := t.Store.GetNodeContext(r.Context(), id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -196,7 +200,7 @@ func (s *Server) answerBlocker(w http.ResponseWriter, r *http.Request) {
 		answer = "The operator uploaded what you asked for."
 	}
 	if answer == "" && len(open) == 0 && !req.NotNeeded && kind != db.BlockerFailed {
-		writeErr(w, 400, "write what you did or what the hunt should know")
+		writeErr(w, 400, "write what you did or what the run should know")
 		return
 	}
 	// The same need stands in the list once: its answer closes the others too.
@@ -249,7 +253,7 @@ func (s *Server) answerBlocker(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(facts) > 0 {
 		// The words of the target stay out of the hint: the planner trusts those of a person.
-		mark, hint := "", fmt.Sprintf("The operator answers blocker %s; go on with what it stopped: %s", numbered(facts), answer)
+		mark, hint := "", "The operator answers blocker "+numbered(facts)+factAnswerLead+answer
 		if req.NotNeeded {
 			mark, hint = "not_needed", notNeededHint(facts, answer)
 		}
@@ -413,7 +417,10 @@ func (s *Server) openForBlocker(w http.ResponseWriter, r *http.Request, t *Task,
 
 // whyNotOpened words why a host did not open, for the person and for the hunt.
 func whyNotOpened(err error) string {
+	var closed *intercept.ClosedNameError
 	switch {
+	case errors.As(err, &closed):
+		return closed.Why
 	case errors.Is(err, intercept.ErrHostAsked):
 		return err.Error()
 	case errors.Is(err, intercept.ErrTargetAddressBlocked):
@@ -439,7 +446,7 @@ func (s *Server) answerFiles(t *Task, files []chatAttachment) (string, error) {
 	}
 	dir := agent.EnsureRunDir(s.m.dir, hunt, 0) // where chatUpload puts them
 	for i, f := range files {
-		missing := fmt.Errorf("%q is not among the uploaded files of this hunt", f.Name)
+		missing := fmt.Errorf("%q is not among the uploaded files of this run", f.Name)
 		name, ok := strings.CutPrefix(f.Path, "uploads/")
 		if !ok || !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\") {
 			return "", missing
@@ -513,7 +520,7 @@ func (s *Server) answerCheck(ctx context.Context, t *Task, node *db.Node, by, an
 		// Its worker is told at once, also when every other one is busy.
 		return s.engine.runDetachedIntent(s.ctx, t, id, fmt.Sprintf("blocker-%d-%d", id, time.Now().UnixNano()), answer, message)
 	}
-	to, mark, hint := "open", "", fmt.Sprintf("The operator answers intent #%d, which goes on with it: %s", id, answer)
+	to, mark, hint := "open", "", fmt.Sprintf("The operator answers intent #%d%s%s", id, checkAnswerLead, answer)
 	if notNeeded {
 		to, mark, hint = "stopped", "not_needed", notNeededHint([]int64{id}, answer)
 	} else if answer == "" { // kept too: the filter Blocker shows what was done about it
@@ -536,7 +543,7 @@ func (s *Server) answerCheck(ctx context.Context, t *Task, node *db.Node, by, an
 func notNeededHint(ids []int64, reason string) string {
 	hint := fmt.Sprintf("The operator closed blocker %s as not needed. Neither wait for it nor plan work on it.", numbered(ids))
 	if reason != "" {
-		hint += " Reason: " + reason
+		hint += reasonLead + reason
 	}
 	return hint
 }
@@ -573,7 +580,7 @@ func (s *Server) blockerClosed(w http.ResponseWriter, r *http.Request, t *Task, 
 	if by != "" {
 		said += " by " + by
 	}
-	writeErr(w, 409, said+"; to add or to change something, write to the hunt itself")
+	writeErr(w, 409, said+"; an admin can change that answer under Answered (reopen), and to add something, write to the run itself")
 }
 
 // runWithAnswer runs a claimed intent, with what a person answered since it stopped as

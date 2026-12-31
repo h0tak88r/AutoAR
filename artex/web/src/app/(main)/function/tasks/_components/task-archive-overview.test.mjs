@@ -80,7 +80,7 @@ test("older or incomplete archives render missing statistics and metadata withou
     warnings: [],
     error: "",
   });
-  assert.ok(html.includes("Hunt #42"));
+  assert.ok(html.includes("AutoAi run #42"));
   assert.ok(html.includes("Uncategorized"));
   assert.equal(html.match(/No data/g)?.length, 4);
   assert.match(html, /Input tokens<\/dt><dd[^>]*>—<\/dd>/);

@@ -177,13 +177,13 @@ func huntPickProviders(profiles []huntEngineProfile) []huntPickProvider {
 	return out
 }
 
-var errHuntEngineSilent = huntRefuse(http.StatusServiceUnavailable, "The hunt engine does not answer. It may still be starting.")
+var errHuntEngineSilent = huntRefuse(http.StatusServiceUnavailable, "The AutoAi engine does not answer. It may still be starting.")
 
 // GET /api/hunt/engine/agent-models
 func apiHuntAgentModels(c *gin.Context) {
 	cl, err := huntengine.NewClient()
 	if err != nil {
-		huntAnswer(c, 0, nil, huntRefuse(http.StatusServiceUnavailable, "The hunt engine is off."))
+		huntAnswer(c, 0, nil, huntRefuse(http.StatusServiceUnavailable, "The AutoAi engine is off."))
 		return
 	}
 	agents, profiles, err := huntAgentsAndProfiles(c.Request.Context(), cl)
@@ -253,7 +253,7 @@ func apiHuntSetAgentModel(c *gin.Context) {
 func setHuntAgentModel(ctx context.Context, agent, provider, model string) (row huntAgentModel, note string, herr *huntError) {
 	cl, err := huntengine.NewClient()
 	if err != nil {
-		return row, "", huntRefuse(http.StatusServiceUnavailable, "The hunt engine is off.")
+		return row, "", huntRefuse(http.StatusServiceUnavailable, "The AutoAi engine is off.")
 	}
 	agents, profiles, err := huntAgentsAndProfiles(ctx, cl)
 	if err != nil {
@@ -303,7 +303,7 @@ func setHuntAgentModel(ctx context.Context, agent, provider, model string) (row 
 	if err := applyHuntAgentModels(ctx, cl, agent, automatic); err != nil {
 		// The bridge tries it again, because huntSetupFingerprint has changed.
 		log.Printf("[hunt-engine] give the engine the model of %s: %v", agent, err)
-		note = "It is saved, but the hunt engine did not take it yet. AutoAR tries again in a moment."
+		note = "It is saved, but the AutoAi engine did not take it yet. AutoAR tries again in a moment."
 	}
 	huntStatusReset()
 	go huntsGoOn() // those that wait for a model try this one at once

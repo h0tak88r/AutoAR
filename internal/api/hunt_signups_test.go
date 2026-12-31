@@ -141,7 +141,7 @@ func TestHuntMaySignUp(t *testing.T) {
 	made++
 
 	// A hunt that was not created leaves no permission.
-	for says, status := range map[string]int{"The hunt was not started: no": http.StatusBadRequest, "no task number": http.StatusOK} {
+	for says, status := range map[string]int{"The AutoAi run was not started: no": http.StatusBadRequest, "no task number": http.StatusOK} {
 		var sent struct {
 			Grant string `json:"signup_grant"`
 		}
@@ -376,7 +376,7 @@ func TestHuntGetsMoreSignupsOverMCP(t *testing.T) {
 	if text, isErr := call(member, "hunt_runs", args("signups_left")); isErr || !strings.Contains(text, `"limit": 5`) {
 		t.Errorf("signups_left by a member: %s", text)
 	}
-	if got := mcpErrText(mcpCallToolRole(mcpRoleAdmin, "hunt_runs", args("signups_more"))); !strings.Contains(got, "only reads hunts") {
+	if got := mcpErrText(mcpCallToolRole(mcpRoleAdmin, "hunt_runs", args("signups_more"))); !strings.Contains(got, "only reads AutoAi runs") {
 		t.Errorf("the assistant inside AutoAR: %q", got)
 	}
 	for _, tok := range []string{x.token, huntTestSecret, hunt.grant} {
@@ -391,7 +391,7 @@ func TestHuntGetsMoreSignupsOverMCP(t *testing.T) {
 			t.Errorf("signups_more, want %d: %s", limit, text)
 		}
 	}
-	if text, isErr := call(admin, "hunt_runs", args("signups_more")); !isErr || !strings.Contains(text, "A hunt cannot get more") {
+	if text, isErr := call(admin, "hunt_runs", args("signups_more")); !isErr || !strings.Contains(text, "A run cannot get more") {
 		t.Errorf("more than 20: %s", text)
 	}
 	has(20)

@@ -32,6 +32,8 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		TargetGate    *bool   `json:"target_gate"`
 		Turbo         *bool   `json:"turbo"`
 		AutoOpenHosts *bool   `json:"auto_open_hosts"` // AutoAR
+		BugHunt       *bool   `json:"bug_hunt"`        // AutoAR
+		NoAccounts    *bool   `json:"no_accounts"`     // AutoAR
 	}
 	if err := decode(w, r, &request); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -42,8 +44,8 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil && request.AutoOpenHosts == nil {
-		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate, turbo or auto_open_hosts must be provided")
+	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil && request.AutoOpenHosts == nil && request.BugHunt == nil && request.NoAccounts == nil {
+		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate, turbo, auto_open_hosts, bug_hunt or no_accounts must be provided")
 		return
 	}
 	if request.Name != nil {
@@ -61,6 +63,12 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	if request.AutoOpenHosts != nil && !s.switchOpensHosts(w, r, t, *request.AutoOpenHosts) {
 		return
 	}
+	if request.BugHunt != nil && !s.switchBugHunt(w, r, t, *request.BugHunt) {
+		return
+	}
+	if request.NoAccounts != nil && !s.switchNoAccounts(w, r, t, *request.NoAccounts) {
+		return
+	}
 	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate, Turbo: request.Turbo}
 	if patch.TargetGate != nil || patch.Turbo != nil {
 		patch.ChangedBy = s.approver(r)
@@ -76,6 +84,6 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := taskDTO(task, s.resolvedTaskStatus(task))
-	dto.AutoOpenHosts = s.opensHosts(r.Context())[taskID]
+	dto.AutoOpenHosts, dto.BugHunt, dto.NoAccounts = s.opensHosts(r.Context())[taskID], s.bugHunts(r.Context())[taskID], s.noAccountsHunts(r.Context())[taskID]
 	writeJSON(w, http.StatusOK, dto)
 }

@@ -62,8 +62,8 @@ test('a scheduled hunt links to its hunts and is edited in the New hunt form', a
   const html = w.ScanSchedules.rowHTML(hunt);
   assert.match(html, /href="\/hunts\/function\/tasks\/detail\/\?id=12" data-ss-hunt="12"/);
   assert.doesNotMatch(html, /\/scans\//);
-  assert.match(html, /Hunt · Acme · everything in scope/);
-  assert.doesNotMatch(w.ScanSchedules.rowHTML({ ...hunt, last_failed: true, last_note: 'paused' }), /<a /, 'the kept hunt is an older one');
+  assert.match(html, /AutoAi run · Acme · everything in scope/);
+  assert.doesNotMatch(w.ScanSchedules.rowHTML({ ...hunt, last_failed: true, last_note: 'paused' }), /<a /, 'the kept run is an older one');
   const opened = [];
   w.HuntEnginePage = { open: (p) => opened.push(p) };
   w.openLaunchWizard = () => opened.push('wizard');
@@ -73,7 +73,7 @@ test('a scheduled hunt links to its hunts and is edited in the New hunt form', a
   let asked = '';
   w.uiConfirm = async (text) => { asked = text; return false; };
   await w.ScanSchedules.act('delete', hunt);
-  assert.match(asked, /The hunts it started stay/);
+  assert.match(asked, /The AutoAi runs it started stay/);
   await w.ScanSchedules.act('pause', hunt);
   assert.deepEqual(sent, [['PATCH', '/api/scan-schedules/8', { enabled: false }]]);
 });

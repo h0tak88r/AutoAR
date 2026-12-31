@@ -24,7 +24,7 @@ export function roleName(role: string): string {
 
 // What an agent thinks about while it waits for its model.
 const roleThoughts: Record<string, string> = {
-  goals: t("Splitting the hunt into goals"),
+  goals: t("Splitting the AutoAi run into goals"),
   planner: t("Planning the next steps"),
   dreamer: t("Looking for new ideas to test"),
   judge: t("Checking whether a command may run"),
@@ -190,28 +190,28 @@ const clock = (iso: string) => formatShortDateTime(iso, { seconds: false });
 export function idleReason(status: TaskStatus, idle: IdleState = {}): string {
   switch (status) {
     case "created":
-      return t("Nobody is at work: the hunt has not started yet.");
+      return t("Nobody is at work: the AutoAi run has not started yet.");
     case "queued":
-      return t("Nobody is at work: the hunt waits in the queue for its turn.");
+      return t("Nobody is at work: the AutoAi run waits in the queue for its turn.");
     case "paused":
-      return t("Nobody is at work: the hunt is paused.");
+      return t("Nobody is at work: the AutoAi run is paused.");
     case "done":
-      return t("Nobody is at work: the hunt is finished.");
+      return t("Nobody is at work: the AutoAi run is finished.");
     case "failed":
-      return t("Nobody is at work: the hunt stopped with an error.");
+      return t("Nobody is at work: the AutoAi run stopped with an error.");
     case "timeout":
-      return t("Nobody is at work: the hunt used up its time.");
+      return t("Nobody is at work: the AutoAi run used up its time.");
     default:
-      if (idle.stuck) return t("Nobody is at work: the hunt is stuck and needs you. See the top of the page.");
+      if (idle.stuck) return t("Nobody is at work: the AutoAi run is stuck and needs you. See the top of the page.");
       if (idle.modelRetryAt) {
-        return t("No model answers right now. The hunt goes on by itself: next try {time}.", {
+        return t("No model answers right now. The AutoAi run goes on by itself: next try {time}.", {
           time: clock(idle.modelRetryAt),
         });
       }
       if (idle.planRetryAt) {
         return t("The last planning round failed. The next one starts {time}.", { time: clock(idle.planRetryAt) });
       }
-      if (idle.starting) return t("The hunt is starting. The first agents show up here in a moment.");
-      return t("Nobody is at work right now: the hunt is between two rounds.");
+      if (idle.starting) return t("The AutoAi run is starting. The first agents show up here in a moment.");
+      return t("Nobody is at work right now: the AutoAi run is between two rounds.");
   }
 }

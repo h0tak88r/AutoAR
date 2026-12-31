@@ -155,9 +155,9 @@ test('the menu counts the quick hunts that wait for a decision', async () => {
   h.page.init();
   assert.deepEqual(badges(), ['', '', ''], 'nothing is known yet');
   await flush();
-  assert.deepEqual(badges(), ['1 1 quick hunt waits for your decision', '3 3 waiting for approval', '4 3 waiting for approval, 1 quick hunt waits for your decision']);
+  assert.deepEqual(badges(), ['1 1 quick run waits for your decision', '3 3 waiting for approval', '4 3 waiting for approval, 1 quick run waits for your decision']);
   h.page.quickWaiting(120); // the page itself has read a newer count
-  assert.deepEqual(badges(), ['99+ 120 quick hunts wait for your decision', '3 3 waiting for approval', '99+ 3 waiting for approval, 120 quick hunts wait for your decision']);
+  assert.deepEqual(badges(), ['99+ 120 quick runs wait for your decision', '3 3 waiting for approval', '99+ 3 waiting for approval, 120 quick runs wait for your decision']);
   h.page.quickWaiting(0);
   assert.deepEqual(badges(), ['', '3 3 waiting for approval', '3 3 waiting for approval']);
   h.status = { enabled: false, quick_waiting: 2 };
@@ -200,11 +200,11 @@ test('without an engine the page says how to set Hunt up, and opens once it is',
 });
 
 test('the page says when no AI model answers, until one does', async () => {
-  const why = 'No AI model answers, so the hunts wait.';
+  const why = 'No AI model answers, so the AutoAi runs wait.';
   const h = await opened({ status: { enabled: true, reachable: true, models: why } });
   assert.equal(h.els['hunt-models'].textContent, why);
   assert.equal(h.els['hunt-models'].hidden, false);
-  assert.ok(h.frame, 'the hunts stay on the page');
+  assert.ok(h.frame, 'the AutoAi runs stay on the page');
   h.status.models = '';
   await h.page.loadStatus();
   assert.equal(h.els['hunt-models'].hidden, true);
@@ -218,7 +218,7 @@ test('the AutoAi menu has four entries for the engine, and every page of ARTEX h
   const theirs = Array.from(artex.slice(artex.indexOf('export const sidebarItems')).matchAll(/title: t\("([^"]+)"\), url: "([^"]+)"/g), ([, title, url]) => `${title} /hunts${url}/`);
   assert.equal(theirs.length, 23);
   // AutoAR has pages of these names, so that its search tells them apart.
-  const NAMES = { 'AutoAi runs': 'Hunts', 'AutoAi hunt results': 'Findings', 'AutoAi assets': 'Assets', 'AutoAi chat': 'Chat', 'AutoAi dashboard': 'Dashboard' };
+  const NAMES = { 'AutoAi runs': 'AutoAi runs', 'AutoAi run results': 'Findings', 'AutoAi assets': 'Assets', 'AutoAi chat': 'Chat', 'AutoAi dashboard': 'Dashboard' };
   const ours = [...h.page.pages()].map((p) => `${NAMES[p.title] || p.title} ${p.url}`);
   // The import from another scanner is in no list; its address still opens it.
   assert.deepEqual([...ours, 'Asset Sync /hunts/function/sync/'].sort(), theirs.sort());
@@ -237,8 +237,8 @@ test('an area has its pages as tabs, and lights its entry of the menu', async ()
   assert.equal(at('/system/mcp/'), 'Agents | Agent | Skill | Tools | *MCP');
   // The pages that belong to one of AutoAR's own lead back to it.
   assert.equal(at('/dashboard/'), 'nav-overview | ‹ Overview | *AutoAi dashboard');
-  assert.equal(at('/chat/'), 'nav-ai-agent | ‹ AI Agent | *AutoAi chat');
-  assert.equal(at('/function/findings/detail/?id=4'), 'nav-findings | ‹ Findings | *AutoAi hunt results');
+  assert.equal(at('/chat/'), 'nav-ai-agent | ‹ AutoAR Agent | *AutoAi chat');
+  assert.equal(at('/function/findings/detail/?id=4'), 'nav-findings | ‹ Findings | *AutoAi run results');
   assert.equal(at('/function/assets/'), 'nav-assets | ‹ Assets | *AutoAi assets');
   assert.equal(at('/function/sync/'), 'nav-assets | ‹ Assets | AutoAi assets | *Asset Sync');
   assert.equal(at('/system/logs/'), 'nav-settings | ‹ Settings | LLM | Notifications | Chat bot | *Logs | System Settings');
@@ -363,8 +363,8 @@ test('the address, title and menu follow the frame without new history entries',
   h.route('/function/findings/?q=1', 'Findings');
   assert.equal(h.address(), '/hunts/function/findings/?q=1');
   assert.equal(h.pushes.length, 0);
-  assert.equal(h.els['topbar-title'].textContent, 'AutoAi hunt results');
-  assert.equal(h.document.title, 'AutoAi hunt results - AutoAR');
+  assert.equal(h.els['topbar-title'].textContent, 'AutoAi run results');
+  assert.equal(h.document.title, 'AutoAi run results - AutoAR');
   assert.deepEqual(h.lit(), ['nav-findings']);
 });
 
@@ -488,7 +488,7 @@ test('a page that does not open is not titled after the one before it', async ()
   h.route('/function/findings/detail/?id=45', 'Finding #45');
   h.page.open('/chat/');
   h.fire(4000);
-  h.frame.contentDocument.querySelector = () => ({ getAttribute: () => 'The hunt engine is not answering.' });
+  h.frame.contentDocument.querySelector = () => ({ getAttribute: () => 'The AutoAi engine is not answering.' });
   h.loaded();
   assert.equal(h.document.title, 'AutoAi chat - AutoAR');
   assert.equal(h.els['topbar-title'].textContent, 'AutoAi chat');
@@ -499,7 +499,7 @@ test('an AutoAR error page inside the frame becomes the error state', async () =
   h.page.init();
   h.window.navigateTo('hunt-engine');
   await flush();
-  h.frame.contentDocument.querySelector = () => ({ getAttribute: () => 'The hunt engine is not answering.' });
+  h.frame.contentDocument.querySelector = () => ({ getAttribute: () => 'The AutoAi engine is not answering.' });
   h.loaded();
   assert.equal(h.frame, null);
   assert.match(h.els['hunt-state'].innerHTML, /not answering/);

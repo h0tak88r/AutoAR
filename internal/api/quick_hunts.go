@@ -97,9 +97,9 @@ var quickReady = func() string {
 	p, ok := brain.ProviderByID(quickProvider)
 	switch {
 	case !ok || !p.Configured():
-		return "Quick hunts run on OpenScale. Save its API key in Settings, AI Providers."
+		return "Quick runs use OpenScale. Save its API key in Settings, AI Providers."
 	case !onlyPlanKeys(p):
-		return "Quick hunts have no time limit, so they use only an OpenScale Unlimited plan. A key saved for OpenScale in Settings, AI Providers, bills every call: replace it with the key of the plan."
+		return "Quick runs have no time limit, so they use only an OpenScale Unlimited plan. A key saved for OpenScale in Settings, AI Providers, bills every call: replace it with the key of the plan."
 	}
 	return ""
 }
@@ -195,7 +195,7 @@ func quickTarget(asset, typ string) (target, why string) {
 	case "":
 		return "", why
 	}
-	return "", "a code repository, which a hunt cannot test"
+	return "", "a code repository, which an AutoAi run cannot test"
 }
 
 // quickAssetKey is an address without what platforms write now one way, now another: the
@@ -410,7 +410,9 @@ func quickFollow(h *db.QuickHunt, tasks []huntEngineTask, now time.Time) bool {
 		if now.Sub(time.Unix(h.StartedAt, 0)) < huntCreateBudget+time.Minute {
 			return true
 		}
-		at := slices.IndexFunc(tasks, func(t huntEngineTask) bool { return t.Name == quickName(h.Target) && t.Created >= h.StartedAt })
+		at := slices.IndexFunc(tasks, func(t huntEngineTask) bool {
+			return (t.Name == quickName(h.Target) || t.Name == oldQuickName(h.Target)) && t.Created >= h.StartedAt
+		})
 		if at < 0 {
 			h.State, h.StartedAt = db.QuickQueued, 0
 			quickSave(h, db.QuickRunning)
@@ -433,7 +435,7 @@ func quickFollow(h *db.QuickHunt, tasks []huntEngineTask, now time.Time) bool {
 	case "done", "timeout":
 		h.State, h.EndedAt = db.QuickDone, now.Unix()
 	case "failed":
-		h.State, h.EndedAt, h.Reason = db.QuickFailed, now.Unix(), "The hunt ended with an error. Open it to see what happened."
+		h.State, h.EndedAt, h.Reason = db.QuickFailed, now.Unix(), "The AutoAi run ended with an error. Open it to see what happened."
 	}
 	if h.State != db.QuickRunning || found != h.Findings {
 		h.Findings = found
@@ -461,7 +463,10 @@ func quickWaits(ctx context.Context, task int64) bool {
 	return err == nil && t.Planning.State == "needs_attention"
 }
 
-func quickName(target string) string { return clipRunes("Quick hunt: "+target, huntNameMax) }
+func quickName(target string) string { return clipRunes("Quick run: "+target, huntNameMax) }
+
+// oldQuickName is what 7.32 and older called it: a start that an update cut off has it.
+func oldQuickName(target string) string { return clipRunes("Quick hunt: "+target, huntNameMax) }
 
 // quickInput is the New hunt form of a quick hunt: a full hunt in the mode Coverage, which
 // goes on after its first bug, with the address alone to cover. In the mode Goal a hunt ends
@@ -485,12 +490,11 @@ func quickInput(h *db.QuickHunt) huntTaskInput {
 		Platform:        platform,
 		Handle:          handle,
 		Targets:         []string{h.Target},
-		TargetsOnly:     true,
+		TargetsOnly:     new(true),
 		Workers:         quickWorkers,
 		Goal: "Find the security bugs with real, demonstrated impact on " + what + " that the program would accept. " + why +
 			" Map what it is and what it does first: hosts, pages, scripts, API routes, parameters, sign-in. Then test what fits it.",
-		Instructions: "This is a full hunt on " + what + " only. Go to another host of the program only where this one uses it, such as its API or its sign-in, and test nothing else there. " +
-			"There is no time limit, and a finding does not end the hunt: record it and go on. The hunt is over when everything on " + what + " was looked at and tested.",
+		Instructions: "This is a full hunt on " + what + ". There is no time limit, and a finding does not end the hunt: record it and go on. The hunt is over when everything on " + what + " was looked at and tested.",
 	}
 }
 
@@ -539,7 +543,7 @@ func registerQuickHuntRoutes(g *gin.RouterGroup) {
 
 func quickFailed(c *gin.Context, what string, err error) {
 	log.Printf("[quick-hunts] %s: %v", what, err)
-	c.JSON(http.StatusInternalServerError, gin.H{"error": "The quick hunts could not be " + what + ". Try again in a moment."})
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "The quick runs could not be " + what + ". Try again in a moment."})
 }
 
 // quickSettingsView is what everybody sees of the settings.
@@ -583,7 +587,7 @@ func apiQuickHuntAdd(c *gin.Context) {
 	target, why := quickTarget(in.Target, "")
 	switch {
 	case strings.TrimSpace(in.Target) == "":
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Name the address to hunt, for example app.example.com."})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Name the address to test, for example app.example.com."})
 		return
 	case target == "":
 		c.JSON(http.StatusBadRequest, gin.H{"error": clipRunes(in.Target, 100) + " cannot be hunted: " + why + "."})
@@ -603,7 +607,7 @@ func apiQuickHuntAdd(c *gin.Context) {
 		if err = oerr; err == nil {
 			h.ID = old.ID
 			if old.State == db.QuickRunning || old.State == db.QuickQueued {
-				c.JSON(http.StatusConflict, gin.H{"error": target + " has a quick hunt already that is " + old.State + "."})
+				c.JSON(http.StatusConflict, gin.H{"error": target + " has a quick run already that is " + old.State + "."})
 				return
 			}
 			h.CreatedAt = old.CreatedAt
@@ -621,9 +625,9 @@ func apiQuickHuntAdd(c *gin.Context) {
 // quickQueuedText says when a queued hunt starts.
 func quickQueuedText(target string) string {
 	if why := quickReady(); why != "" {
-		return "The hunt on " + target + " is in the queue, but none can start yet. " + why
+		return "The AutoAi run on " + target + " is in the queue, but none can start yet. " + why
 	}
-	return "The hunt on " + target + " is in the queue. It starts as soon as there is room, usually within a minute."
+	return "The AutoAi run on " + target + " is in the queue. It starts as soon as there is room, usually within a minute."
 }
 
 func apiQuickHuntDecide(c *gin.Context) {
@@ -632,7 +636,7 @@ func apiQuickHuntDecide(c *gin.Context) {
 		Hunt *bool `json:"hunt"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil || in.Hunt == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Send hunt: true to hunt the address, false to skip it."})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Send hunt: true to start a run on the address, false to skip it."})
 		return
 	}
 	msg, herr := decideQuickHunt(id, *in.Hunt, firstNonEmptyStr(currentUsername(c), "admin"), huntRoleOf(c))
@@ -647,16 +651,16 @@ func apiQuickHuntDecide(c *gin.Context) {
 func decideQuickHunt(id int64, hunt bool, user, role string) (string, *huntError) {
 	h, err := db.GetQuickHunt(id)
 	if errors.Is(err, db.ErrNoQuickHunt) {
-		return "", huntRefuse(http.StatusNotFound, "There is no quick hunt %d.", id)
+		return "", huntRefuse(http.StatusNotFound, "There is no quick run %d.", id)
 	}
 	if err != nil {
 		log.Printf("[quick-hunts] read %d: %v", id, err)
-		return "", huntRefuse(http.StatusInternalServerError, "The quick hunt could not be read. Try again in a moment.")
+		return "", huntRefuse(http.StatusInternalServerError, "The quick run could not be read. Try again in a moment.")
 	}
 	was, msg := h.State, "Skipped "+h.Target+"."
 	switch {
 	case was == db.QuickRunning:
-		return "", huntRefuse(http.StatusConflict, "The hunt on %s runs already. Pause or stop it on its own page.", h.Target)
+		return "", huntRefuse(http.StatusConflict, "The AutoAi run on %s has started already. Pause or stop it on its own page.", h.Target)
 	case hunt && was == db.QuickQueued:
 		return "", huntRefuse(http.StatusConflict, "%s is in the queue already.", h.Target)
 	case !hunt && (was == db.QuickSkipped || was == db.QuickDone || was == db.QuickFailed):

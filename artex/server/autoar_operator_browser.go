@@ -100,7 +100,9 @@ func (s *Server) operatorBrowser(ctx context.Context, run agent.RunInfo, created
 		if err != nil {
 			return "", err
 		}
-		if host := hostOnly(u.Hostname()); host == "" || p.CheckName(ctx, host, sandbox.AnyPort) != nil {
+		host := hostOnly(u.Hostname())
+		s.autoar.lentTried.Store(lentTry{run.IntentID, host}, true)
+		if host == "" || p.CheckName(ctx, host, sandbox.AnyPort) != nil {
 			return "", errors.New(u.Hostname() + " is not in the scope of this hunt")
 		}
 		step["url"] = u.String()
@@ -141,6 +143,9 @@ func (s *Server) operatorBrowser(ctx context.Context, run agent.RunInfo, created
 	if err := s.autoar.callAutoAR(ctx, browserDriveWait, http.MethodPost, browserDrivePath,
 		map[string]any{"task": run.TaskID, "created": created, "account": req.Account, "step": step}, &out); err != nil {
 		return "", err
+	}
+	if out.Host != "" { // where a redirect or a tab of the operator led to
+		s.autoar.lentTried.Store(lentTry{run.IntentID, strings.ToLower(out.Host)}, true)
 	}
 	if req.Do == "close" {
 		return "Your tab is closed.", nil

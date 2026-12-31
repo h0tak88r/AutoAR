@@ -129,7 +129,7 @@ export default function BrowserPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>{t("Hunt")}</TableHead>
+                <TableHead>{t("AutoAi run")}</TableHead>
                 <TableHead className="w-2/3">{t("Page")}</TableHead>
                 <TableHead />
               </TableRow>
@@ -385,7 +385,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
       <>
         <span>
           {t(
-            "The shared browser starts when an agent first uses a browser tool. Start it now to sign in to the target before a hunt runs.",
+            "The shared browser starts when an agent first uses a browser tool. Start it now to sign in to the target before an AutoAi run starts.",
           )}
         </span>
         {status.error && <span className="text-red-600 dark:text-red-400">{status.error}</span>}

@@ -323,7 +323,7 @@ ORDER BY id FOR UPDATE`, strconv.FormatInt(taskID, 10), oldHost)
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	const reason = "the hunt was retargeted away from this host; the request was closed"
+	const reason = "the run was retargeted away from this host; the request was closed"
 	for _, id := range ids {
 		if err := systemDenyTargetRequest(tx, id, reason); err != nil {
 			return err

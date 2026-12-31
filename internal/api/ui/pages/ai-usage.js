@@ -7,7 +7,7 @@
   const num = (v) => Number(v) || 0;
 
   const FEATURE_LABEL = {
-    agent: 'AI Agent', report: 'Report writer', monitor: 'Monitor URL ranking', 'cve-radar': 'CVE Radar', autopilot: 'Scope autopilot', test: 'Provider test',
+    agent: 'AutoAR Agent', report: 'Report writer', monitor: 'Monitor URL ranking', 'cve-radar': 'CVE Radar', autopilot: 'Scope autopilot', test: 'Provider test',
   };
 
   // Spend is usually cents: keep enough digits that small numbers aren't "$0.00".

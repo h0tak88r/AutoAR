@@ -276,7 +276,9 @@ func ingestScanFindings(scanID string, includeInfo bool) (hits, created int) {
 		}
 		if isNew {
 			created++
-			fresh = append(fresh, rec)
+			if rec.Status != "rejected" {
+				fresh = append(fresh, rec)
+			}
 		}
 		hits++
 	}

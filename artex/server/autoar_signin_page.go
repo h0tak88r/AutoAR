@@ -122,7 +122,7 @@ func (s *Server) browserSaveSignIn(w http.ResponseWriter, r *http.Request) {
 	b, who := s.signInBrowser(w, r)
 	if b == nil {
 		if runBrowserByID(r.URL.Query().Get("id")) != nil {
-			writeErr(w, 409, "only the sign-in of a hunt's browser can be saved")
+			writeErr(w, 409, "only the sign-in of a run's browser can be saved")
 		}
 		return
 	}
@@ -144,7 +144,7 @@ func (s *Server) personSavesSignIn(r *http.Request, b *runBrowser, who, login, h
 	}
 	creds, err := s.m.PG().TaskCredentialsContext(ctx, taskID)
 	if err != nil {
-		return "", errors.New("the accounts of this hunt cannot be read right now")
+		return "", errors.New("the accounts of this run cannot be read right now")
 	}
 	creds = slices.DeleteFunc(creds, func(c db.TaskCredential) bool { return !strings.EqualFold(c.Username, login) })
 	seen, err := b.asPerson(ctx, who, findSignIn(shows))
@@ -169,7 +169,7 @@ func (s *Server) personSavesSignIn(r *http.Request, b *runBrowser, who, login, h
 	if len(creds) == 0 {
 		if _, err := s.m.PG().UpsertTaskCredential(taskID, db.TaskCredentialInput{Domain: site, Username: login, Source: "user", Note: savedSignInNote}); err != nil {
 			log.Printf("[browser] add the account of a saved sign-in: %v", err)
-			return "", errors.New("the sign-in is saved, but this hunt could not be given the account")
+			return "", errors.New("the sign-in is saved, but this run could not be given the account")
 		}
 	}
 	if t, ok := s.m.Task(strconv.FormatInt(taskID, 10)); ok {

@@ -110,7 +110,7 @@ func TestBuildScopePolicy(t *testing.T) {
 func TestNoHuntWithoutScopeGuard(t *testing.T) {
 	t.Setenv(envScopeGuard, "")
 	g, problem := StartScopeGuard("off", ExecPrivilege{}, "127.0.0.1:8788", ":8787")
-	if g != nil || !strings.Contains(problem, "No hunt starts without it") {
+	if g != nil || !strings.Contains(problem, "No run starts without it") {
 		t.Fatalf("guard %v, problem %q", g, problem)
 	}
 	s := &Server{sandboxMode: "off"}
@@ -426,7 +426,8 @@ func TestCheckRaw(t *testing.T) {
 		{"https://shop.acme.test/a", "admin.internal", 4, ""}, // a virtual host of the same server
 		{"https://other.example/a", "other.example", 1, "other.example"},
 		{"https://shop.acme.test/legal/terms", "shop.acme.test", 1, "/legal/terms"},
-		{"https://shop.acme.test/a", "www.example.org", 1, "Host header"},
+		{"https://shop.acme.test/a", "check.invalid", 1, ""}, // what the refusal below names
+		{"https://shop.acme.test/a", "www.example.org", 1, "such as check.invalid"},
 		{"https://shop.acme.test/a", "shop.acme.test", 5, "4 requests a second"},
 	} {
 		h := http.Header{"Host": {c.host}}

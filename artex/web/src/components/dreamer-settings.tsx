@@ -91,7 +91,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         <CardDescription id="dreamer-effects" className="space-y-1">
           <p>
             {t(
-              "When you enable Dreamer and save, it reviews hunt records and adds unverified facts or open intents without further approval. For active hunts, these can affect what the hunt does next.",
+              "When you enable Dreamer and save, it reviews AutoAi run records and adds unverified facts or open intents without further approval. For active runs, these can affect what the run does next.",
             )}
           </p>
           <p>
@@ -102,7 +102,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
       <CardContent className="space-y-4">
         <div className="flex items-center justify-between gap-4">
           <label htmlFor="dreamer-enabled" className="font-medium text-sm">
-            {t("Enable Dreamer for this hunt")}
+            {t("Enable Dreamer for this AutoAi run")}
           </label>
           <Switch
             id="dreamer-enabled"
@@ -114,7 +114,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         </div>
         <p className="text-sm text-muted-foreground">
           {t(
-            "Off by default. Runs while the hunt is active and for completed hunts with unprocessed records, with at least five minutes between attempts and up to 48 attempts per day.",
+            "Off by default. Runs while the AutoAi run is active and for completed AutoAi runs with unprocessed records, with at least five minutes between attempts and up to 48 attempts per day.",
           )}
         </p>
         {stored && (

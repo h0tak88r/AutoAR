@@ -24,8 +24,8 @@
     { name: 'Evidence', pages: [['/function/traffic/', 'Traffic'], ['/function/browser/', 'Browser'], ['/function/commands/', 'Tool Execution'], ['/function/llm-records/', 'LLM Recording'], ['/function/workspace/', 'Workspace']] },
     { name: 'Agents', pages: [['/system/agents/', 'Agent'], ['/system/skills/', 'Skill'], ['/system/tools/', 'Tools'], ['/system/mcp/', 'MCP', 'admin']] },
     { name: 'Overview', view: 'overview', pages: [['/dashboard/', 'AutoAi dashboard']] },
-    { name: 'AI Agent', view: 'ai-agent', pages: [['/chat/', 'AutoAi chat']] },
-    { name: 'Findings', view: 'findings', pages: [['/function/findings/', 'AutoAi hunt results']] },
+    { name: 'AutoAR Agent', view: 'ai-agent', pages: [['/chat/', 'AutoAi chat']] },
+    { name: 'Findings', view: 'findings', pages: [['/function/findings/', 'AutoAi run results']] },
     // Asset Sync imports from another scanner, ScopeSentry: only its address opens it.
     { name: 'Assets', view: 'assets', pages: [['/function/assets/', 'AutoAi assets'], ['/function/sync/', 'Asset Sync', 'unlisted']] },
     { name: 'Settings', view: 'settings', pages: [['/system/llm/', 'LLM'], ['/system/notify/', 'Notifications'], ['/system/chat-bridge/', 'Chat bot'], ['/system/logs/', 'Logs'], ['/system/settings/', 'System Settings']] },
@@ -168,7 +168,7 @@
   // The folded head counts both kinds that wait below it.
   function paintBadges(pending, quick) {
     const approvals = `${pending} waiting for approval`;
-    const quickHunts = `${quick} quick ${quick === 1 ? 'hunt waits' : 'hunts wait'} for your decision`;
+    const quickHunts = `${quick} quick ${quick === 1 ? 'run waits' : 'runs wait'} for your decision`;
     setBadge('hunt-approvals-badge', pending, approvals);
     setBadge('quick-hunts-badge', quick, quickHunts);
     setBadge('hunt-head-badge', pending + quick, [pending && approvals, quick && quickHunts].filter(Boolean).join(', '));
@@ -404,7 +404,7 @@
     if (mine !== opening || !active()) return;
     if (!s) fail('AutoAi could not be checked', 'AutoAR did not answer. Check your connection and try again.');
     else if (!s.enabled && s.error) fail('AutoAi is not set up correctly', s.error);
-    else if (!s.enabled) fail('AutoAi is not set up', "Hunts run in a second container on AutoAR's server.", SETUP);
+    else if (!s.enabled) fail('AutoAi is not set up', "AutoAi has a second container on AutoAR's server.", SETUP);
     else if (!s.reachable) fail('AutoAi is not running', s.error || 'It did not answer.');
     else load(pathFromURL());
   }

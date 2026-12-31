@@ -11,6 +11,7 @@ import {
 } from "../company-scope";
 import type {
   Activity,
+  AnsweredBlocker,
   ArchiveBatchItem,
   Asset,
   BatchControlItem,
@@ -242,6 +243,7 @@ function stopMockRetest(conversationID: number) {
 }
 const mockIntents = structuredClone(D.intents);
 const mockAnsweredBlockers = new Set<string>();
+const mockAnsweredList: { task: string; item: AnsweredBlocker }[] = [];
 const mockCompanies = structuredClone(D.companies);
 const mockAssets = structuredClone(D.assets);
 const mockActivity = structuredClone(D.activity);
@@ -1336,13 +1338,15 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       name: String(b.name ?? ""),
       category_id: category?.id,
       category_name: category?.name,
-      description: String(b.description ?? "New hunt"),
+      description: String(b.description ?? "New AutoAi run"),
       goal: String(b.goal ?? ""),
       status: "created",
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
       turbo: b.turbo !== false,
       auto_open_hosts: b.auto_open_hosts === true,
+      no_accounts: b.no_accounts === true,
+      bug_hunt: b.bug_hunt === true,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1526,6 +1530,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     }
     if (typeof b.turbo === "boolean") task.turbo = b.turbo;
     if (typeof b.auto_open_hosts === "boolean") task.auto_open_hosts = b.auto_open_hosts;
+    if (typeof b.no_accounts === "boolean") task.no_accounts = b.no_accounts;
+    if (typeof b.bug_hunt === "boolean") task.bug_hunt = b.bug_hunt;
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
@@ -1684,15 +1690,51 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   }
   if (seg[0] === "tasks" && seg[2] === "blockers") {
+    const task = seg[1];
     const done = (id: string) =>
-      mockAnsweredBlockers.has(`${seg[1]}/${id}`) ||
+      mockAnsweredBlockers.has(`${task}/${id}`) ||
       mockInterceptPending.some((row) => String(row.id) === id && row.status !== "pending");
-    if (m === "GET") return { items: D.blockers.filter((item) => !done(item.id)) };
-    if (!D.blockers.some((item) => item.id === seg[3]) || done(seg[3])) {
+    const saved = mockTasks.find((item) => item.id === task)?.status !== "running";
+    if (m === "GET") {
+      const answered = mockAnsweredList
+        .filter((row) => row.task === task)
+        .sort((left, right) => right.item.at.localeCompare(left.item.at))
+        .slice(0, 10)
+        .map((row) => row.item);
+      return { items: D.blockers.filter((item) => !done(item.id)), answered };
+    }
+    const id = seg[3];
+    const blocker = D.blockers.find((item) => item.id === id);
+    const reopen = b.reopen === true;
+    if (!blocker || (!reopen && done(id))) {
       throw new ApiError("this blocker is not open any more", 409);
     }
-    mockAnsweredBlockers.add(`${seg[1]}/${seg[3]}`);
-    return { id: seg[3], saved: mockTasks.find((item) => item.id === seg[1])?.status !== "running" };
+    const answer = String(b.answer ?? "");
+    const notNeeded = b.not_needed === true;
+    const answering = answer.trim() !== "" || notNeeded;
+    if (reopen) {
+      mockAnsweredBlockers.delete(`${task}/${id}`);
+      for (let i = mockAnsweredList.length - 1; i >= 0; i--) {
+        if (mockAnsweredList[i].task === task && mockAnsweredList[i].item.id === id) mockAnsweredList.splice(i, 1);
+      }
+      if (!answering) return { id, saved, reopened: true };
+    }
+    mockAnsweredBlockers.add(`${task}/${id}`);
+    if (blocker.kind !== "host" && (answering || !reopen)) {
+      mockAnsweredList.push({
+        task,
+        item: {
+          id,
+          kind: blocker.kind,
+          text: blocker.text,
+          answer,
+          at: new Date().toISOString(),
+          by: "demo",
+          ...(notNeeded ? { not_needed: true } : {}),
+        },
+      });
+    }
+    return reopen ? { id, saved, reopened: true } : { id, saved };
   }
   if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "control" && m === "POST") {
     const action = b.action === "resume" ? "resume" : "pause";
@@ -2100,7 +2142,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/exploration/frontier") return D.frontier;
   if (path === "/exploration/findings/stats") {
     const vulnclasses = Array.from(new Set(mockFindings.map((f) => f.vulnclass))).sort();
-    // "By hunt" dropdown: tasks with findings + description + count (mock task ids are strings, used directly as ids).
+    // "By AutoAi run" dropdown: tasks with findings + description + count (mock task ids are strings, used directly as ids).
     const taskMap = new Map<string, { name: string; description: string; count: number }>();
     for (const f of mockFindings) {
       if (!f.task_id) continue;

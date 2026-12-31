@@ -58,8 +58,9 @@ type huntTaskInput struct {
 	Blind          bool             `json:"blind"`                    // the agents are not told which findings and tests AutoAR already has
 	Signups        bool             `json:"signups"`                  // the hunt may sign up with the connected Gmail
 	SignupAddress  string           `json:"signup_address,omitempty"` // of the researcher addresses; "" = the first
-	// TargetsOnly makes the targets all that the hunt has to cover (focusGrants).
-	TargetsOnly bool `json:"-"`
+	// TargetsOnly makes the targets all that the hunt has to cover (focusGrants). false = the
+	// rest of the scope too, the targets first. nil = only them, when some are named.
+	TargetsOnly *bool `json:"targets_only,omitempty"`
 	// Limits are what the agents must not do, one per entry. nil = huntLimits.
 	Limits []string `json:"limits"`
 }
@@ -113,9 +114,9 @@ func huntNewClient() (*huntengine.Client, *huntError) {
 	cl, err := huntengine.NewClient()
 	switch {
 	case errors.Is(err, huntengine.ErrOff):
-		return nil, huntRefuse(http.StatusServiceUnavailable, "The hunt engine is not set up.")
+		return nil, huntRefuse(http.StatusServiceUnavailable, "The AutoAi engine is not set up.")
 	case err != nil:
-		return nil, huntRefuse(http.StatusServiceUnavailable, "The hunt engine is set up wrongly. Check its URL and secret in AutoAR's environment.")
+		return nil, huntRefuse(http.StatusServiceUnavailable, "The AutoAi engine is set up wrongly. Check its URL and secret in AutoAR's environment.")
 	}
 	return cl, nil
 }
@@ -140,6 +141,9 @@ func planHunt(in huntTaskInput) (*huntPlan, *huntError) {
 	if in.TargetGate == nil {
 		in.TargetGate = new(true)
 	}
+	if in.BugHunt == nil {
+		in.BugHunt = new(true)
+	}
 	if in.TimeoutMinutes != 0 {
 		in.TimeoutSeconds = in.TimeoutMinutes * 60
 	}
@@ -160,7 +164,7 @@ func planHunt(in huntTaskInput) (*huntPlan, *huntError) {
 		return nil, huntRefuse(http.StatusBadRequest, "Choose at most %d test accounts.", huntAccountsMax)
 	case strings.EqualFold(strings.TrimSpace(in.TaskMode), "ctf"):
 		// It goes on where a target slows a hunt down or bans it.
-		return nil, huntRefuse(http.StatusBadRequest, "The mode CTF / lab is only for a lab of your own. Choose another mode for a hunt on a program.")
+		return nil, huntRefuse(http.StatusBadRequest, "The mode CTF / lab is only for a lab of your own. Choose another mode for an AutoAi run on a program.")
 	}
 
 	p, note, herr := huntProgramNow(in.Platform, in.Handle)
@@ -210,6 +214,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	in, p, accounts, identity, note := plan.in, plan.p, plan.accounts, plan.identity, plan.note
 	targets, said, elsewhere := p.reachable(plan.targets)
+	focused := slices.ContainsFunc(in.Targets, func(t string) bool { return strings.TrimSpace(t) != "" }) && (in.TargetsOnly == nil || *in.TargetsOnly)
 
 	known := p.known(targets)
 	if in.Blind {
@@ -220,7 +225,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	rules, grants, words := p.engineScope()
 	rules = append(rules, p.patternHostRules(rules, targets)...)
-	if in.TargetsOnly {
+	if focused {
 		grants = p.focusGrants(grants, targets)
 	}
 	if len(grants) > huntGrantsMax {
@@ -233,9 +238,9 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	body := huntTask{
 		huntTaskOptions: in.huntTaskOptions,
-		Name:            firstNonEmptyStr(in.Name, "Hunt "+p.Name),
+		Name:            firstNonEmptyStr(in.Name, "AutoAi run "+p.Name),
 		Description:     about + known.brief(in.Blind),
-		Goal:            huntGoal(p, in.Goal, targets, said, elsewhere),
+		Goal:            huntGoal(p, in.Goal, targets, said, elsewhere, focused),
 		Workers:         in.Workers,
 		Rules:           append(rules, in.InterceptRules...),
 		// With the call, not after it: the first agents start at once.
@@ -263,7 +268,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), huntCreateBudget)
 	defer cancel()
 	if err := huntMakeReady(ctx, cl); err != nil {
-		return "", "", huntEngineFailure("The hunt was not started, because the hunt engine could not be set up", err, true)
+		return "", "", huntEngineFailure("The AutoAi run was not started, because the AutoAi engine could not be set up", err, true)
 	}
 	if herr := p.checkWithEngine(in.huntTaskOptions, func(path string, out any) error {
 		return cl.JSONAs(ctx, user, role, http.MethodGet, path, nil, out)
@@ -277,7 +282,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		var err error
 		if body.SignupGrant, err = db.AllowHuntSignups(p.id.Platform, p.id.Handle, in.SignupAddress, user); err != nil {
 			log.Printf("[hunt-signups] allow: %v", err)
-			return "", "", huntRefuse(http.StatusInternalServerError, "The hunt was not started: the permission to sign up could not be saved.")
+			return "", "", huntRefuse(http.StatusInternalServerError, "The AutoAi run was not started: the permission to sign up could not be saved.")
 		}
 	}
 	var made struct {
@@ -291,10 +296,10 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	if err != nil {
 		// The engine's reason helps, unless it repeats a password it was sent.
 		repeats := slices.ContainsFunc(body.Credentials, func(c huntCredential) bool { return c.Password != "" && strings.Contains(err.Error(), c.Password) })
-		return "", "", huntEngineFailure("The hunt was not started", err, !repeats)
+		return "", "", huntEngineFailure("The AutoAi run was not started", err, !repeats)
 	}
 	if id <= 0 {
-		return "", "", huntRefuse(http.StatusBadGateway, "The hunt was not started: the hunt engine's answer had no task number.")
+		return "", "", huntRefuse(http.StatusBadGateway, "The AutoAi run was not started: the AutoAi engine's answer had no task number.")
 	}
 	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: id, Platform: p.id.Platform, Handle: p.id.Handle, StartedBy: user, StartedRole: role, Targets: targets, Records: !in.Blind}); err != nil {
 		log.Printf("[hunt-engine] remember program of task %s: %v", made.ID, err)
@@ -342,11 +347,11 @@ func huntEngineFailure(what string, err error, detail bool) *huntError {
 	var ae *huntengine.APIError
 	if !errors.As(err, &ae) {
 		// The error text holds the engine's address: it goes nowhere.
-		return huntRefuse(http.StatusBadGateway, "%s: the hunt engine does not answer.", what)
+		return huntRefuse(http.StatusBadGateway, "%s: the AutoAi engine does not answer.", what)
 	}
 	switch {
 	case ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden:
-		return huntRefuse(http.StatusBadGateway, "%s: the hunt engine refused AutoAR's sign-in.", what)
+		return huntRefuse(http.StatusBadGateway, "%s: the AutoAi engine refused AutoAR's sign-in.", what)
 	case ae.Status >= 400 && ae.Status < 500 && detail:
 		st := http.StatusBadRequest
 		if ae.Status == http.StatusConflict || ae.Status == http.StatusNotFound {
@@ -357,7 +362,7 @@ func huntEngineFailure(what string, err error, detail bool) *huntError {
 		// No hunt can start now, for example while traffic capture is off.
 		return huntRefuse(ae.Status, "%s: %s", what, clipRunes(ae.Message, 400))
 	}
-	return huntRefuse(http.StatusBadGateway, "%s: the hunt engine had an error.", what)
+	return huntRefuse(http.StatusBadGateway, "%s: the AutoAi engine had an error.", what)
 }
 
 // checkTargets returns the targets to name in the goal: the given ones once every
@@ -388,7 +393,7 @@ func (p *huntProgram) checkTargets(given []string) ([]string, *huntError) {
 		out = appendUniqueStr(out, a)
 	}
 	if len(out) == 0 {
-		return nil, huntRefuse(http.StatusBadRequest, "AutoAR has no in-scope assets for %s, so there is nothing to hunt.", p.Name)
+		return nil, huntRefuse(http.StatusBadRequest, "AutoAR has no in-scope assets for %s, so there is nothing to test.", p.Name)
 	}
 	return out, nil
 }
@@ -442,8 +447,8 @@ func (p *huntProgram) label() string { return p.id.Platform + " " + p.id.Handle 
 // huntGoal is the goal the engine plans from. The engine refuses one that names no
 // target or has fewer than 80 characters, so the sentence about the targets is long
 // enough for the shortest goal. said is what the program adds in words, elsewhere what
-// it lists and no request of a hunt reaches.
-func huntGoal(p *huntProgram, goal string, targets, said, elsewhere []string) string {
+// it lists and no request of a hunt reaches. A focused hunt covers the targets alone.
+func huntGoal(p *huntProgram, goal string, targets, said, elsewhere []string, focused bool) string {
 	if goal == "" {
 		goal = "Find security bugs with real, demonstrated impact that the program would accept."
 	}
@@ -451,6 +456,9 @@ func huntGoal(p *huntProgram, goal string, targets, said, elsewhere []string) st
 		goal += "." // the pages show it all in one line
 	}
 	goal += "\n\nTargets of " + p.Name + " to test, all of them in the scope of its bug bounty program: " + huntJoin(targets, 40) + "."
+	if focused {
+		goal += huntFocus
+	}
 	if len(said) > 0 {
 		goal += "\nThe program adds in its own words: " + strings.Join(said[:min(len(said), 10)], "; ") + "."
 	}
@@ -459,6 +467,9 @@ func huntGoal(p *huntProgram, goal string, targets, said, elsewhere []string) st
 	}
 	return goal
 }
+
+// huntFocus is what a hunt on chosen targets reads about the rest of the program.
+const huntFocus = "\nThis hunt covers these targets and nothing else. Go to another host of the program only where one of them uses it, such as its API or its sign-in, and test nothing else there."
 
 func huntJoin(list []string, max int) string {
 	if len(list) <= max {

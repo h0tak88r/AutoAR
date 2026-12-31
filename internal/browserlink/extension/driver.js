@@ -9,7 +9,7 @@ import { emptyFrames } from './frames.js';
 import { EVERYWHERE, hostOf } from './scope.js';
 
 // ALL_SITES is what a loan from before this permission still needs.
-export const ALL_SITES = 'The person has to switch “Let the hunt use this browser” off and on again once, and to allow all sites.';
+export const ALL_SITES = 'The person has to switch “Let the AutoAi run use this browser” off and on again once, and to allow all sites.';
 
 const LIMITS = { read: [12_000, 300], step: [3_000, 120] }; // letters and elements in an answer
 const MOST_PICTURE = 2_500_000; // letters of a screenshot
@@ -153,6 +153,7 @@ const REFUSED = {
 
 const CLOSED = 'Chrome lets nobody into this page: it is a PDF, or it holds a frame of another extension, as a password manager puts one at a sign-in.';
 const NOT_ALLOWED = `${CLOSED} The extension can empty such a frame when it may. ${ALL_SITES}`;
+export const LOST = /^(Detached while|Debugger is not attached|Cannot access a chrome-extension)/; // Chrome sent the debugger away
 const isClosed = ({ message }) => /chrome-extension:\/\//.test(message);
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -187,21 +188,28 @@ export function createDriver(chrome, tabId, { covers, isOwn }) {
   const allowed = (url) => covers(hostOf(url)) !== '' && !isOwn(url);
 
   // attach also gets into a page with frames of other extensions, which Chrome keeps closed. An
-  // error it leaves with is marked as closed then.
-  async function attach() {
+  // error it leaves with is marked as closed then. With focus a tab in the back works like one in
+  // front. A password manager opens its menu at a field that gets the focus, and Chrome sends the
+  // debugger away for that menu each time: so such a page gets the focus only once.
+  async function attach(focus) {
     for (let tries = 1; ; tries++) {
       try {
-        await chrome.debugger.attach({ tabId }, '1.3');
-        break;
+        await chrome.debugger.attach({ tabId }, '1.3').catch(async (e) => {
+          if (isClosed(e) || !(await send('Page.getFrameTree').then(() => true, () => false))) throw e; // else it is there from before Chrome stopped the worker
+        });
+        await clean();
+        await send('Page.enable');
+        if (focus && tries === 1) await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+        return;
       } catch (e) {
-        if (isClosed(e)) await open(tries);
-        else if (await send('Page.getFrameTree').then(() => true, () => false)) break; // from before Chrome stopped the worker
-        else throw e;
+        if (!isClosed(e) && !LOST.test(e.message)) throw e;
+        await open(tries);
       }
     }
-    await send('Page.enable');
-    await send('Emulation.setFocusEmulationEnabled', { enabled: true }); // a tab in the back works like one in front
   }
+
+  // clean is there before the frames of others come: they are put into a page when it has loaded.
+  const clean = () => emptyFrames(chrome, tabId).catch(() => {});
 
   async function open(tries) {
     const closed = (message) => Object.assign(new Error(message), { closed: true });
@@ -214,6 +222,7 @@ export function createDriver(chrome, tabId, { covers, isOwn }) {
 
   function onEvent(source, method, params) {
     if (source.tabId !== tabId) return;
+    if (method === 'Page.frameNavigated' && !params.frame.parentId && allowed(params.frame.url)) void clean();
     if (method === 'Page.frameStartedLoading' && params.frameId === frame) loading = true;
     if (method === 'Page.frameStoppedLoading' && params.frameId === frame) loading = false;
     if (method === 'Page.javascriptDialogClosed') dialog = null;

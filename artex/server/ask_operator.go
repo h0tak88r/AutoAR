@@ -72,6 +72,10 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if t == nil {
 				return actool.Errorf("Error: task not found"), nil
 			}
+			// AutoAR: a hunt whose program allows no accounts refuses a question for one.
+			if s.noAccountsAsk(t, ri, q) {
+				return actool.Text(noAccountsReply), nil
+			}
 			if t.turbo.Load() {
 				// Before anything else: no image is staged, no question is shown,
 				// and the CAPTCHA block of the run's browser tools stays in place.

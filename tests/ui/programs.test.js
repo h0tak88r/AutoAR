@@ -477,7 +477,7 @@ test('a program of our own is edited and deleted from its drawer, and those of a
   const remove = g.form.querySelector('[data-op-delete]');
   p.confirm = false;
   await remove.on.click();
-  assert.match(p.asked.at(-1), /Delete the program[\s\S]*Findings, subdomains and hunts stay\./);
+  assert.match(p.asked.at(-1), /Delete the program[\s\S]*Findings, subdomains and AutoAi runs stay\./);
   assert.ok(!p.calls.includes('DELETE /api/programs/own/acme_private'));
   p.confirm = true;
   await remove.on.click();

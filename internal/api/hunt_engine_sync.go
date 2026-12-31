@@ -683,7 +683,7 @@ func huntFindingLink(f huntFinding) string {
 // confirmed. Tests replace the channel.
 func notifyHuntFinding(f *db.Finding, write bool) {
 	sev := firstNonEmptyStr(f.Severity, "unrated")
-	title, says, level := "AutoAi confirmed a "+sev+" finding", "Confirmed by a hunt.", sev
+	title, says, level := "AutoAi confirmed a "+sev+" finding", "Confirmed by an AutoAi run.", sev
 	if write {
 		title, says = "AutoAi proved a change: "+sev+" finding to decide on", huntWriteReason
 	}

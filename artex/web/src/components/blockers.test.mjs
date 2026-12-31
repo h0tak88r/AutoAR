@@ -55,7 +55,7 @@ test("a blocker says what stopped, which check, since when and what is needed", 
 test("an answer needs words, a failed check runs again without", () => {
   assert.deepEqual(buttons(show([question])).slice(1), [
     ["", false], // a file for the answer
-    ["Send to the hunt", true],
+    ["Send to the AutoAi run", true],
     ["Not needed", false],
   ]);
   assert.deepEqual(buttons(show([failed])).slice(1), [
@@ -82,7 +82,7 @@ test("a host opens with one click, and needs no words", () => {
   for (const words of [
     "Connect to pay.example.org: It deletes an order",
     call,
-    "Allow lets this hunt test the host and runs the waiting call, Deny keeps it closed.",
+    "Allow lets this AutoAi run test the host and runs the waiting call, Deny keeps it closed.",
   ]) {
     assert.ok(both.includes(words), words);
   }
@@ -97,7 +97,7 @@ test("a blocker that asks for a closed host has a button with its whole name", (
   assert.deepEqual(buttons(html).slice(2), [
     [`Open ${long}`, false],
     ["", false],
-    ["Send to the hunt", true],
+    ["Send to the AutoAi run", true],
     ["Not needed", false],
   ]);
   assert.match(html, /The program does not list it\./);
@@ -128,7 +128,7 @@ test("up to three closed hosts have a button each, more are ticked in a list whe
   assert.deepEqual(buttons(four).slice(-4), [
     ["Open selected", true],
     ["", false],
-    ["Send to the hunt", true],
+    ["Send to the AutoAi run", true],
     ["Not needed", false],
   ]);
 });
@@ -198,7 +198,7 @@ test("a hunt that stands still keeps the answer for its next run", () => {
   for (const blocker of [question, failed, fact]) {
     const labels = buttons(show([blocker], true)).map(([label]) => label);
     assert.ok(labels.includes("Save for when it runs again"), blocker.kind);
-    assert.ok(!labels.includes("Send to the hunt") && !labels.includes("Re-run"), blocker.kind);
+    assert.ok(!labels.includes("Send to the AutoAi run") && !labels.includes("Re-run"), blocker.kind);
   }
 });
 
@@ -207,6 +207,55 @@ test("a long list is folded", () => {
   assert.equal(html.match(/<textarea/g).length, 5); // hidden, so what is typed stays
   assert.equal(html.match(/<li class="hidden"/g).length, 2);
   assert.match(html, /Show all 5/);
+});
+
+test("answered blockers show what was asked and answered, and an admin changes or opens them again", async () => {
+  const answered = [
+    { id: "12", kind: "fact", text: "No paid order", answer: "Paid it", at: since, by: "demo" },
+    { id: "14", kind: "question", text: "Which code arrived?", answer: "", at: since, not_needed: true },
+  ];
+  const showAnswered = (list, offerSaved = true, blockers = []) =>
+    renderToStaticMarkup(
+      createElement(Blockers, {
+        taskId: "3",
+        blockers,
+        answered: list,
+        standsStill: false,
+        offerSaved,
+        now: Date.parse(since) + 7_200_000,
+        onChanged: () => Promise.resolve(),
+        onShow: () => undefined,
+      }),
+    );
+  const html = showAnswered(answered).replaceAll("<!-- -->", "");
+  assert.match(html, /<details/);
+  assert.match(html, /Answered \(2\)/);
+  for (const words of ["No paid order", "Paid it", "by demo", "Which code arrived?", "Not needed"]) {
+    assert.ok(html.includes(words), words);
+  }
+  assert.equal(html.match(/2 hours ago/g).length, 2);
+  assert.deepEqual(buttons(html), [
+    ["Change answer", false],
+    ["Open again", false],
+    ["Change answer", false],
+    ["Open again", false],
+  ]);
+  const member = showAnswered(answered, false).replaceAll("<!-- -->", "");
+  assert.match(member, /Answered \(2\)/);
+  assert.doesNotMatch(member, /Change answer|Open again/);
+  assert.equal(showAnswered([]), "");
+
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init.method, init.body]);
+    return new Response('{"id":"12","saved":false,"reopened":true}');
+  };
+  const { api } = await import("@/lib/api");
+  await api.answerBlocker("7", "12", "Paid it", false, { reopen: true });
+  assert.deepEqual(JSON.parse(calls[0][2]), { answer: "Paid it", not_needed: false, reopen: true });
+  await api.reopenBlocker("7", "12");
+  assert.equal(calls[1][0], "/hunt/api/tasks/7/blockers/12");
+  assert.deepEqual(JSON.parse(calls[1][2]), { reopen: true });
 });
 
 test("the banner leaves a worker's question to the blockers, not what the whole hunt waits for", () => {
@@ -274,4 +323,17 @@ test("the automatic approval of new hosts shows what the server has, and rests w
     [show(true, false), show(true, true)].map((html) => / disabled=""/.test(html)),
     [false, true],
   );
+});
+
+test("the mode of a run shows what the server has, and rests with the run", async () => {
+  const { TaskBugHunt } = await import("@/components/bug-hunt");
+  const show = (value, finished) => renderToStaticMarkup(createElement(TaskBugHunt, { taskId: "3", value, finished }));
+  const chosen = (html) => /<button[^>]*aria-checked="true"[^>]*>/.exec(html)[0];
+  assert.match(chosen(show(true, false)), /value="bug"/);
+  assert.match(chosen(show(false, false)), /value="pentest"/);
+  assert.match(show(true, false), /records no lows/);
+  assert.match(show(true, false), /What was recorded stays/);
+  assert.doesNotMatch(show(true, false), / disabled=""/);
+  assert.match(show(true, true), / disabled=""/);
+  assert.doesNotMatch(show(true, true), /What was recorded stays/);
 });

@@ -412,7 +412,7 @@ export default function TrafficPage() {
           <h1 className="text-xl font-semibold tracking-tight">{t("Traffic")}</h1>
           <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
           <p className="text-muted-foreground text-xs">
-            {t("To record a tab of your own browser, link it to a hunt: Credentials, then Connect browser.")}
+            {t("To record a tab of your own browser, link it to an AutoAi run: Credentials, then Connect browser.")}
           </p>
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">

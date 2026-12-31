@@ -4,8 +4,8 @@ import { here, offered } from './tab.js';
 
 const $ = (id) => document.getElementById(id);
 const STATES = { planned: 'Not started', running: 'Running', paused: 'Paused', over: 'Over' };
-const AGENTS_OFF = 'An agent that works in this browser can then connect it, record tabs, keep sites signed in and lend it to the hunt. Chrome asks you once, for all sites.';
-const AGENTS_ON = 'It does so on AutoAR’s page Browser Link, and only for hosts in the hunt’s scope.';
+const AGENTS_OFF = 'An agent that works in this browser can then connect it, record tabs, keep sites signed in and lend it to the AutoAi run. Chrome asks you once, for all sites.';
+const AGENTS_ON = 'It does so on AutoAR’s page Browser Link, and only for hosts in the AutoAi run’s scope.';
 let tab; // the one the popup stands on
 let state;
 let listed; // the rows as they are, so that a poll does not take the focus from them
@@ -33,7 +33,7 @@ function show(next) {
   state = next;
   const { link, sites, recording, driven } = state;
   // AutoAR puts its address into the zip that it hands out.
-  const unknown = !state.server && 'This copy does not know your AutoAR. Download it from the hunt’s page.';
+  const unknown = !state.server && 'This copy does not know your AutoAR. Download it from the AutoAi run’s page.';
   const notice = state.error || state.notice || unknown;
   $('notice').hidden = !notice;
   $('notice').textContent = notice || '';
@@ -75,8 +75,8 @@ function showTab({ host, own, origin }, sites, recording) {
   $('keep').disabled = !kept && !origin;
   if (own) text('keep-hint', 'This is AutoAR itself.');
   else if (!host) text('keep-hint', 'Go to a page of the target first.');
-  else if (!origin) text('keep-hint', 'This site is outside the hunt’s scope.');
-  else text('keep-hint', 'The hunt’s agents use this sign-in.');
+  else if (!origin) text('keep-hint', 'This site is outside the AutoAi run’s scope.');
+  else text('keep-hint', 'The AutoAi run’s agents use this sign-in.');
 
   const on = recording.tabId !== null;
   const here = recording.tabId === tab?.id;
@@ -95,7 +95,7 @@ function showDriven({ on, error, tabs, steps, waits, all }) {
   const count = `${tabs} ${tabs === 1 ? 'tab' : 'tabs'} open, ${steps} ${steps === 1 ? 'step' : 'steps'} done.`;
   if (error) text('lend-hint', error, true);
   else if (waits.length) text('lend-hint', `Waits for you: ${waits.map((w) => `${w.check} on ${w.host}`).join(', ')}. Press Show and solve it there.`, true);
-  else if (on && !all) text('lend-hint', 'Switch this off and on again once. Chrome then asks for all sites: without them a page with a password manager stays closed to the hunt.', true);
+  else if (on && !all) text('lend-hint', 'Switch this off and on again once. Chrome then asks for all sites: without them a page with a password manager stays closed to the AutoAi run.', true);
   else if (on) text('lend-hint', steps ? count : 'Waiting for its agents. A CAPTCHA is yours to solve.');
   else text('lend-hint', 'Its agents get a window of their own here and work in it, on hosts in scope, with the sign-ins of this Chrome profile. Chrome asks you once, for all sites. Use a profile made for testing.');
 }

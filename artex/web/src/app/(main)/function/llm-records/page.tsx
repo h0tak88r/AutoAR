@@ -361,13 +361,13 @@ export default function LLMRecordsPage() {
           onChange={(e) => dispatch({ type: "modelFilterChanged", model: e.target.value })}
         />
         <Select value={pickedTask} onValueChange={(task) => dispatch({ type: "taskFilterChanged", task })}>
-          <SelectTrigger size="sm" className="w-56" aria-label={t("Select a hunt…")}>
-            <SelectValue placeholder={t("Select a hunt…")} />
+          <SelectTrigger size="sm" className="w-56" aria-label={t("Select an AutoAi run…")}>
+            <SelectValue placeholder={t("Select an AutoAi run…")} />
           </SelectTrigger>
           <SelectContent>
             {tasks.length === 0 ? (
               <SelectItem value="__none__" disabled>
-                {t("No hunt records yet")}
+                {t("No AutoAi run records yet")}
               </SelectItem>
             ) : (
               tasks.map((t) => (
@@ -385,11 +385,11 @@ export default function LLMRecordsPage() {
             size="sm"
             className="h-8"
             disabled={!canDelete}
-            title={pickedTask ? undefined : t("Select a hunt above first")}
+            title={pickedTask ? undefined : t("Select an AutoAi run above first")}
             onClick={() => dispatch({ type: "deleteDialogOpenChanged", open: true })}
           >
             <Trash2Icon className="size-3.5" />
-            {t("Delete hunt conversations")}
+            {t("Delete AutoAi run conversations")}
           </Button>
         )}
         <Select
@@ -468,7 +468,7 @@ export default function LLMRecordsPage() {
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead className="w-[130px]">{t("Time")}</TableHead>
-                  <TableHead className="w-[60px]">{t("Hunt")}</TableHead>
+                  <TableHead className="w-[60px]">{t("AutoAi run")}</TableHead>
                   <TableHead className="w-[90px]">{t("Worker")}</TableHead>
                   <TableHead className="w-[100px]">{t("Profile")}</TableHead>
                   <TableHead className="w-[140px]">{t("Model")}</TableHead>
@@ -553,7 +553,7 @@ export default function LLMRecordsPage() {
               </Badge>
               {selected.task_id && (
                 <Badge variant="outline" className="text-xs font-mono">
-                  {t("Hunt #{id}", { id: selected.task_id })}
+                  {t("AutoAi run #{id}", { id: selected.task_id })}
                 </Badge>
               )}
               <span className="text-xs text-muted-foreground">{formatShortDateTime(selected.ts)}</span>
@@ -624,11 +624,11 @@ export default function LLMRecordsPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('Delete all LLM conversations for hunt "{task}"?', { task: pickedTask })}
+              {t('Delete all LLM conversations for AutoAi run "{task}"?', { task: pickedTask })}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t(
-                "This will permanently delete all LLM call records for this hunt (including raw requests/responses). This action cannot be undone.",
+                "This will permanently delete all LLM call records for this AutoAi run (including raw requests/responses). This action cannot be undone.",
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>

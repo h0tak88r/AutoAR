@@ -13,7 +13,7 @@ function empty() {
     const roots = new Set(); // of the page and of its parts, also the closed ones
     let most; // an extension that fills its frame again and again wins in the end
     const look = (el) => {
-      const root = chrome.dom.openOrClosedShadowRoot(el);
+      const root = el instanceof HTMLElement && chrome.dom.openOrClosedShadowRoot(el); // it throws at an SVG
       if (root) watch(root);
       if (el.localName !== 'iframe' || !el.src.startsWith('chrome-extension:') || most <= 0) return;
       most -= 1;

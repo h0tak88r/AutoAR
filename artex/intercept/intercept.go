@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -404,6 +405,8 @@ type Interceptor struct {
 	browserGuarded func() bool
 	// guardPolicy: see SetGuardLets.
 	guardPolicy func(ref db.TargetScopeRef) func(host string, port int) bool
+	// guardAddresses: see SetGuardAddresses.
+	guardAddresses func(ref db.TargetScopeRef) func(netip.Addr) bool
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() []string
@@ -1846,6 +1849,15 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	ref, err := detailScope(detail)
 	if err != nil {
 		return nil, err
+	}
+	if why := i.closedToGuard(ref, res.ips); why != "" { // AutoAR: autoar_dead_name.go
+		switch settled, err := i.settleTargetRequest(pendingID, "denied", t.Host+" cannot be reached, because "+why); {
+		case err != nil:
+			return nil, err
+		case !settled:
+			return nil, ErrAlreadyDecided
+		}
+		return nil, &ClosedNameError{Host: t.Host, Why: why}
 	}
 	rules, err := i.targets.BlockRules(ref)
 	if err != nil {

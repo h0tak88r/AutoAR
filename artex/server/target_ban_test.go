@@ -677,7 +677,7 @@ func TestBanPausesTheTask(t *testing.T) {
 			if len(f.d.summaries) != 1 {
 				t.Fatalf("activity = %q", f.d.summaries)
 			}
-			for _, part := range []string{"Paused: every target host in play banned this client", "app.example.test:443 (HTTP 429, until 20", "Resume the hunt"} {
+			for _, part := range []string{"Paused: every target host in play banned this client", "app.example.test:443 (HTTP 429, until 20", "Resume the run"} {
 				if !strings.Contains(f.d.summaries[0], part) {
 					t.Errorf("reason %q does not have %q", f.d.summaries[0], part)
 				}

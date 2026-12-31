@@ -98,6 +98,15 @@ test("only the ticked assets are sent, and none ticked never becomes all", () =>
   assert.equal(programTaskInput(none).input, undefined);
 });
 
+test("the run covers the ticked assets alone, until the person wants the rest of the scope too", () => {
+  const some = [...chosen, { type: "targetsTicked", targets: ["a.example.com"], ticked: false }];
+  assert.equal(programTaskInput(run(...some)).input.targets_only, true);
+  const rest = [...some, { type: "targetsOnlyTicked", ticked: false }];
+  assert.equal(programTaskInput(run(...rest)).input.targets_only, false);
+  const all = [...rest, { type: "targetsTicked", targets: ["a.example.com"], ticked: true }];
+  assert.equal("targets_only" in programTaskInput(run(...all)).input, false);
+});
+
 test("the same program again, from a template, does not tick again what was unticked", () => {
   const state = run(...chosen, { type: "targetsTicked", targets: ["a.example.com"], ticked: false });
   assert.equal(programTaskReducer(state, { type: "programChosen", program: { ...program } }), state);

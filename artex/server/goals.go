@@ -218,7 +218,7 @@ func (s *Server) admitTaskLocked(t *Task, mode string, requirePaused, blockTimeo
 		// The done check in doneWithOpenGoal ran before concMu. A delayed
 		// Resume must not revive a task that has since reached timeout or
 		// failed: those terminal states still refuse operator resume.
-		return false, fmt.Errorf("hunt %s is no longer done; refresh and retry", t.ID)
+		return false, fmt.Errorf("run %s is no longer done; refresh and retry", t.ID)
 	}
 	if requirePaused {
 		if isTerminalStatus(lifecycle.Status) {
@@ -245,7 +245,7 @@ func (s *Server) admitTaskLocked(t *Task, mode string, requirePaused, blockTimeo
 		// Resume. Those callers write their goal update before attempting
 		// revival, so refusing admission here preserves explicit Resume
 		// without disabling ordinary goal updates.
-		return false, fmt.Errorf("hunt %s is paused; resume it explicitly to lift the pause", t.ID)
+		return false, fmt.Errorf("run %s is paused; resume it explicitly to lift the pause", t.ID)
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
 	if s.engine.isSettling(t.ID) {

@@ -429,7 +429,7 @@ func apiGmailConnect(c *gin.Context) {
 		return
 	}
 	if _, err := huntengine.Load(); err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "The hunt engine is not set up, so no hunt can sign up anywhere."})
+		c.JSON(http.StatusConflict, gin.H{"error": "The AutoAi engine is not set up, so no run can sign up anywhere."})
 		return
 	}
 	if !gmailRedirectOK(in.Redirect) {

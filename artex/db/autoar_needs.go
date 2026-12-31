@@ -566,6 +566,10 @@ var (
 	personOnly = regexp.MustCompile(`(?i)\b(?:operator|person|human|someone|somebody|you|manual(?:ly)?|linked browser|captchas?|phones?|sms|2fa|mfa|totp|otp|codes?|purchas\w*|pay\w*|paid|cards?|plans?|subscri\w*|licen[cs]es?|apk|ipa|devices?|vpn|proxy|(?:white|allow)list\w*|approv\w*)\b|` +
 		`\b(?:second|third|another|additional|other|different|extra|new) (?:[\w-]+ ){0,2}(?:accounts?|users?|tenants?|members?|identit(?:y|ies)|mailbox(?:es)?|addresses)\b`)
 	leaseGrant = regexp.MustCompile(`(?i)\blease free \(or (?:an? |the )?operator grants?[^)]*\)`)
+	// A Host header that names a host outside the scope: its request is never sent, and the check
+	// does as well with a name that nobody owns (server.checkRaw).
+	hostHeader = regexp.MustCompile(`(?i)\bhost[- ]headers?\b|\bvhosts?\b`)
+	guardsHost = regexp.MustCompile(`(?i)\b(?:scope|egress)[- ]guard\b|\b(?:out[- ]of|outside|not in)\b[^.;]{0,20}\bscope\b|\begress denied\b`)
 )
 
 // ownWay reports whether the hunt gets what a blocked fact needs by itself, or nobody can give it.
@@ -573,6 +577,9 @@ func ownWay(text, needs string) bool {
 	needs = strings.TrimSpace(leaseGrant.ReplaceAllString(needs, "lease free"))
 	if needs == "" {
 		return writerOnly.MatchString(text)
+	}
+	if hostHeader.MatchString(needs) && guardsHost.MatchString(text+"\n"+needs) && !accountNeed.MatchString(needs) && !ownersOnly.MatchString(needs) {
+		return true
 	}
 	if personOnly.MatchString(needs) {
 		return false

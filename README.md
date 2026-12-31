@@ -16,6 +16,19 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.33.0
+
+- **Two modes for a run:** **Bug hunt**, the new default, spends no time on what can only end in a low and records none. **Pentest** tests and records everything. Choose it in New AutoAi run, or change it on the tab Overview while the run goes on. Runs that exist stay in Pentest.
+- **A run on some assets only:** untick the others and the run covers just the ticked ones.
+- **No accounts:** a switch for programs that allow none. The run tests what works without signing in and never asks you for an account.
+- **Clear names:** an **AutoAi run** is AutoAR's own agents on a target, a **quick run** is one on a new address, and the **AutoAR Agent** is the chat that checks reports and findings. Your agent can choose the mode and the targets over MCP.
+- **Change an answer:** an admin can correct what somebody answered to a blocker, or open the blocker again. A need that you answered once does not come back from another check.
+- **Fewer requests that lead nowhere:** nobody asks you to open a name of the program that has no DNS entry or only a private address, and the waiting request of a finished check closes.
+- **The lent browser:** pages with an SVG drawing no longer break it, a CAPTCHA that waits shows a notification of your computer, and a check that a bot protection stopped is tried there before it counts as blocked.
+- **Hidden virtual hosts** can be tested: a request to a host in scope may carry any internal or unowned `Host` name.
+- **False positives of a scan as a group:** one label over MCP takes all hits of one template on one host, and after five of them the next hits are rejected by themselves.
+- **To do once:** download the extension again (1.3.1) and reload it in Chrome, which asks for notifications.
+
 ## New in 7.32.0
 
 - **A lent Chrome works by itself:** the agents of a hunt open their tabs in a window of their own with a tab group that has the hunt's name, follow the tabs that a page opens, and can go on in a tab that you have open on a host in scope. They never close yours.
@@ -62,7 +75,7 @@ flowchart LR
 
   subgraph app["AutoAR (port 8000)"]
     http["Dashboard, API<br/>and MCP server"]
-    agent["AI agent"]
+    agent["AutoAR Agent"]
     jobs["Scans, monitors<br/>and schedulers"]
   end
 
@@ -158,11 +171,11 @@ flowchart TD
 
 `subdomain_run` runs these steps for one host, without the subdomain search and the 403 bypass. It adds zero-day checks, a Katana crawl, JavaScript endpoints and Dalfox.
 
-### A hunt
+### An AutoAi run
 
 ```mermaid
 flowchart TD
-  new["New hunt<br/>program, goal, test accounts"] --> scope["AutoAR checks the scope"]
+  new["New AutoAi run<br/>program, goal, test accounts"] --> scope["AutoAR checks the scope"]
   assets["Known assets<br/>hosts, ports, endpoints"] --> scope
   scope --> goals["Goal Decomposer<br/>splits the goal"]
   goals --> plan["Planner<br/>decides the next steps"]
@@ -180,7 +193,7 @@ flowchart TD
   work -->|"within a minute"| findings["Findings in AutoAR<br/>as Pending"]
   proof -->|"proven"| confirmed["Confirmed"]
   findings --> confirmed
-  plan -->|"goals reached"| done(["Hunt finished"])
+  plan -->|"goals reached"| done(["Run finished"])
 ```
 
 In-scope hosts, ports and endpoints that a hunt discovers go to your Assets, and the next hunt on that program starts with them. It is also told what became of the bugs AutoAR already has there, and its agents can look up those findings and earlier tests while they work.
@@ -198,7 +211,7 @@ flowchart TD
   pilot --> scans["Scans"]
   scope -->|"new assets"| new{"Really new?"}
   monitors -->|"new live<br/>subdomains"| new
-  new -->|"yes"| quick["Quick hunt"]
+  new -->|"yes"| quick["Quick run"]
   new -->|"not sure"| you["You decide"]
   you --> quick
   quick --> findings
@@ -244,14 +257,14 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Assets | Everything AutoAR knows about its targets on one page: programs, scope, domains, subdomains, IPs, endpoints, JavaScript files, open ports and announcements, each list with its number. A search like `tech=nginx AND status==200`, links from a program down to its endpoints, and every list can be copied or downloaded |
 | Programs and scope | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources, with payout, response speed and per-asset bounty terms, asset-type filters and policy search. The scope of all accounts is one read-only list: web, API, mobile, desktop, source code, smart contracts, hardware and other assets, in or out of scope, current or removed |
 | Scheduled scans | Any scan, or a nuclei template, at a set time: once or every day, week or month (**New scan → Schedule**). **CVE templates** runs a few CVEs each time, every CVE once, for example 5 a day once they are 30 days old. An agent sets them with the MCP tool `schedules` |
-| Scheduled hunts | A hunt on a program at a set time, once or every day, week or month (**New hunt → Start later**). Each run reads the program's scope again; a paused program is left out and you are told. They are in the same list on the Scans page |
+| Scheduled AutoAi runs | An AutoAi run on a program at a set time, once or every day, week or month (**New AutoAi run → Start later**). Each run reads the program's scope again; a paused program is left out and you are told. They are in the same list on the Scans page |
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, run an official or pull-request template on all live targets, after you read it, edit it or replace it, and approve it. A click on any CVE opens it: say whether it ran and whether it is validated or a false positive, and save your own template on it. Saving starts nothing; every run of that CVE then uses it. An agent does the same over MCP, and its template waits for your approval. Every PoC is read before it counts: fakes, empty or deleted repositories and adverts are turned down, a check that only reads a version is kept and labelled so, and a CVE you remove stays removed |
-| Quick hunts | A full hunt on one address that is new: a new live subdomain, or what a platform adds to a scope (**AutoAi → Quick hunts**, both off at first). It covers all of the address, for a wildcard every host under it, goes on after the first bug and has no time limit. AutoAR first finds out whether the address is really new. HackerOne's word counts; for the other platforms it compares the scope with what it remembers, reads it again after half an hour, looks at the host and asks the AI. What stays unclear waits for you on the page, and so does the first hunt on a program that AutoAR reads through HackAdvisor (BI.ZONE, Standoff365 and others), because that gives no rules. They run on the DeepSeek model of an OpenScale Unlimited plan only, never on the Claude plan, 1 to 4 at once. Over MCP: `hunt_runs action=quick_list`, `quick_start`, `quick_decide`, `quick_settings` |
+| Quick runs | A full AutoAi run on one address that is new: a new live subdomain, or what a platform adds to a scope (**AutoAi → Quick runs**, both off at first). It covers all of the address, for a wildcard every host under it, goes on after the first bug and has no time limit. AutoAR first finds out whether the address is really new. HackerOne's word counts; for the other platforms it compares the scope with what it remembers, reads it again after half an hour, looks at the host and asks the AI. What stays unclear waits for you on the page, and so does the first hunt on a program that AutoAR reads through HackAdvisor (BI.ZONE, Standoff365 and others), because that gives no rules. They run on the DeepSeek model of an OpenScale Unlimited plan only, never on the Claude plan, 1 to 4 at once. Over MCP: `hunt_runs action=quick_list`, `quick_start`, `quick_decide`, `quick_settings` |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download. A template that nuclei cannot load is refused when you start or schedule the scan, with nuclei's reason |
 | Findings and reports | One list of what scans, hunts and people found, each with a label, a report, comments and files; manual and bulk entry, a finding for every report you sent to a platform, and Discord delivery. Shared with team members |
 | Team access | Admin and member roles. Members have every page except four: Users, MCP Server, Keys and Money Management. An admin can make a scan **private**: it and everything from it are hidden from members |
-| AI Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
-| Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
+| AutoAR Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
+| AutoAi, the hunt engine | Whole runs of agents on a program, as a **Bug hunt** (no lows) or a **Pentest** (everything), on the whole scope or on the assets you tick: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
 | Test accounts | The logins on targets that people added or hunts registered, in one table, **Test accounts** in the menu. **Import** takes them from a .txt or .csv file |
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications (**Assets → Announcements**) |
 | Tasks | Your to-dos, and an engagement for each program you hunt: what was tested, noticed and proven, its steps, notes, hosts and linked findings. Your own agent works them over MCP with one tool |
@@ -331,14 +344,14 @@ The open ports are the ones that port scans and hunts found. Scans of ports star
 AutoAR has two roles. **Admins** reach everything. **Members** have everything too, except four pages: **Users**, **MCP Server** and **Keys** in Settings, and **Money Management**. They neither see these nor change anything there.
 
 - **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and files, and launch, stop, pause, resume, rescan, edit and delete scans.
-- **Everything else is shared too**, with what is stored there: Findings, Hunts, the AI agent, Tasks, Assets, Test accounts, CVE Radar, Monitor, Security Lab, Blind XSS, found secrets, program credentials, and in Settings the platform accounts, AI providers with their keys, notifications, scan nodes, proxies and the connected Gmail. Add only people you trust with all of it.
-- **Admin only.** The four pages, and what would lead into them: the activity log, the backups with their storage account, what you earned on a program, the MCP servers of the hunt engine, and the shell of the AI agent. The same holds through a member MCP token.
+- **Everything else is shared too**, with what is stored there: Findings, AutoAi, the AutoAR Agent, Tasks, Assets, Test accounts, CVE Radar, Monitor, Security Lab, Blind XSS, found secrets, program credentials, and in Settings the platform accounts, AI providers with their keys, notifications, scan nodes, proxies and the connected Gmail. Add only people you trust with all of it.
+- **Admin only.** The four pages, and what would lead into them: the activity log, the backups with their storage account, what you earned on a program, the MCP servers of the hunt engine, and the shell of the AutoAR Agent. The same holds through a member MCP token.
 
 An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), the finding counts and linked findings of Engagements, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
 
-### AI agent
+### AutoAR Agent
 
-The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, tasks. It reads the skill guides you mount at `/app/skills/<name>/SKILL.md` (the image has none) and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
+The **AutoAR Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, tasks. It reads the skill guides you mount at `/app/skills/<name>/SKILL.md` (the image has none) and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
 
 An admin's agent also has a shell, workspace files and the external MCP servers you add with `POST /api/mcp/servers`. Its commands run in a scratch workspace as an unprivileged user without the server's secrets in their environment. A member's agent has no shell or files: only the platform tools a member MCP token may use, and nothing from private scans.
 
@@ -783,7 +796,7 @@ AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.dee
 
 | Feature | Where |
 | ------- | ----- |
-| Dashboard AI Agent with platform tools, per-user chats and chat export | AI Agent page |
+| AutoAR Agent on the dashboard, with platform tools, per-user chats and chat export | AutoAR Agent page |
 | AI vulnerability reports for selected findings (one or many) | Scan detail → select rows → **Report selected (AI)** |
 | [Report of a finding](docs/REPORTS.md), written, checked and corrected until it is ready to submit | Finding → **Write report**, `POST /api/findings/:id/report`, MCP `write_finding_report` |
 | Report endpoints for scan results | `POST /api/findings/report`, `/api/findings/report-batch` |
@@ -1015,7 +1028,7 @@ updated scope. Rows and kinds can each have a channel of their own:
 | **Monitors** `MONITORING` | Subdomains `MONITOR_SUBDOMAINS`, JavaScript `MONITOR_JS`, URLs and pages `MONITOR_URLS`, Ports `MONITOR_PORTS`, Watched hunters `MONITOR_HUNTERS` | Default |
 | **Programs and scope** `NEW_SCOPES` | New programs `PROGRAMS_NEW`, New in scope `SCOPE_NEW`, Updated scope `SCOPE_UPDATED`, Paused and returned programs `PROGRAMS_STATE`, Announcements `ANNOUNCEMENTS`, Scans of new scope `SCOPE_SCANS` | Default |
 | **Reports** `REPORTS` | News from the platforms `REPORTS_NEWS`, Digests `REPORTS_DIGESTS` | Monitors |
-| **AutoAi and agent** `HUNTS` | Started, ended or paused `HUNTS_RUNS`, Waits for you `HUNTS_WAITING`, Findings of hunts `HUNTS_FINDINGS`, Leaked secrets `HUNTS_SECRETS`, Callbacks that were hit `HUNTS_CALLBACKS`, Posts of the AI agent `HUNTS_AGENT` | Monitors |
+| **AutoAi and AutoAR Agent** `HUNTS` | Started, ended or paused `HUNTS_RUNS`, Waits for you `HUNTS_WAITING`, Findings of AutoAi runs `HUNTS_FINDINGS`, Leaked secrets `HUNTS_SECRETS`, Callbacks that were hit `HUNTS_CALLBACKS`, Posts of the AutoAR Agent `HUNTS_AGENT` | Monitors |
 | **Test credentials** `CREDENTIALS` | Claimed or revoked `CREDENTIALS_CLAIMS`, Sessions that ended `CREDENTIALS_SESSIONS` | Default |
 | **Money** `MONEY` | Budget `MONEY_BUDGET`, Statements due `MONEY_STATEMENTS`, Syncing problems `MONEY_SYNC` | Monitors |
 | **System** `SYSTEM` | Health of the server `SYSTEM_HEALTH`, Proxies `SYSTEM_PROXIES`, Scans after a restart `SYSTEM_RESTARTS` | Monitors |
@@ -1305,7 +1318,7 @@ results that are there and starts no scan.
 | `internal/api/` | The API, the dashboard (`ui/`), the MCP server, scan handling and the background jobs |
 | `internal/scanner/` | The scanners and the two full workflows, `domain` and `subdomain` |
 | `internal/db/` | Everything that is read from and written to PostgreSQL |
-| `internal/aiagent/`, `internal/brain/` | The dashboard's AI agent and the AI providers |
+| `internal/aiagent/`, `internal/brain/` | The AutoAR Agent of the dashboard and the AI providers |
 | `internal/huntengine/` | The connection to the hunt engine |
 | `internal/dbbackup/`, `internal/r2storage/` | The database backups |
 | `internal/utils/` | Shared helpers |

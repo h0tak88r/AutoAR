@@ -534,9 +534,9 @@ func execute(ctx context.Context, s *Session, b boundary, caller Caller, tool st
 		if msg == "" {
 			return "error: message required"
 		}
-		who := "**AI agent**"
+		who := "**AutoAR Agent**"
 		if !caller.IsAdmin() {
-			who = "**AI agent (member " + firstNonBlank(caller.User, "unknown") + ")**"
+			who = "**AutoAR Agent (member " + firstNonBlank(caller.User, "unknown") + ")**"
 		}
 		utils.SendDiscordText("hunts_agent", who+" — "+msg)
 		return "sent to discord"

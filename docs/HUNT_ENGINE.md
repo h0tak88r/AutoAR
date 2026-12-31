@@ -1,4 +1,4 @@
-# Hunt engine
+# AutoAi, the hunt engine
 
 AutoAR's hunt pages, **AutoAi** in the menu, are [ARTEX](https://github.com/BaaRai/ARTEX): agents split a goal into steps, take them with real
 tools, and keep the request and response behind each finding. The agents, their goals, prompts, tools and skills are
@@ -6,13 +6,21 @@ ARTEX's own, unchanged. AutoAR signs people in, knows the programs and test acco
 network to the scope. The source is in [`artex/`](../artex/), what differs from the original in
 [`artex/AUTOAR_CHANGES.md`](../artex/AUTOAR_CHANGES.md), the licence in [NOTICE](../NOTICE.md).
 
-It runs in a container of its own. You use it from AutoAR: same address, same login, same menu. While it is off, the Hunt
+Three things have names of their own:
+
+| Name | What it is |
+|---|---|
+| **AutoAi run** | AutoAR's own agents work on one target by themselves, from the goal to the findings. This page calls it a hunt, too, and so do the MCP tools (`hunt_runs`). A **quick run** is one on a single new address |
+| **AutoAR Agent** | the chat in the menu that works with what is in AutoAR: it checks reports and findings, starts scans, looks things up |
+| A hunt of your own | your own agent tests on your computer, and stores what it finds in AutoAR over MCP |
+
+It runs in a container of its own. You use it from AutoAR: same address, same login, same menu. While it is off, the AutoAi
 page says how to set it up.
 
 **AutoAi** in the menu has four entries, each with its pages as tabs: **AutoAi runs**; **Approvals** (Approval Records, Interception
 Rules, Asset Interception); **Evidence** (Traffic, Browser, Tool Execution, LLM Recording, Workspace); **Agents** (Agent, Skill,
-Tools, MCP). The rest is where AutoAR has the same thing: **AutoAi hunt results** is a link on Findings, **AutoAi assets** is in
-the Actions menu of Assets, the hunts' dashboard is linked on the Overview, their chat on AI Agent, and LLM, Notifications, Chat bot, Logs and System
+Tools, MCP). The rest is where AutoAR has the same thing: **AutoAi run results** is a link on Findings, **AutoAi assets** is in
+the Actions menu of Assets, the dashboard of the runs is linked on the Overview, their chat on AutoAR Agent, and LLM, Notifications, Chat bot, Logs and System
 Settings are under **Settings ▸ AutoAi**. Asset Sync, which imports from the scanner ScopeSentry, is in no menu; its address
 `/hunts/function/sync/` still opens it.
 
@@ -86,7 +94,7 @@ An agent without one is on **Automatic**, and its tile says what that is right n
 - **The model** comes from the provider's list, without those that cannot use tools. You can type another name.
 - **When it does not answer**, the automatic model works in its place, and one notification says so. A fault of a model that
   only this agent has leaves the other agents of that provider alone.
-- **Your Claude plan** works only in hunts an admin started. The calls of the planner and the Dreamer on it stop at **Planning calls per hunt**
+- **Your Claude plan** works only in hunts an admin started. The calls of the planner and the Dreamer on it stop at **Planning calls per AutoAi run**
   (Settings ▸ AI Providers).
 - **One hunt** (**LLM config chain**) or **one chat** (**Change** below the message) can have another model, as in the original. That
   is for the agents on Automatic, except the planner, the goals and the Dreamer.
@@ -112,7 +120,7 @@ about five. That is enough for 1, 2 and 5 workers. Calls above the limit go to t
 [OpenScale](https://openscale.so) says that it stores no request and trains on none. An Unlimited plan has its own key, which works
 only for DeepSeek V4.1 Flash; its calls count as $0 in the cost of a hunt. The plan is for your own agents, not for a key that several
 people use, and it answers 8 calls at once and 100 a minute. A call of a hunt that finds no room asks again every few seconds for up
-to 2 minutes, then it goes to the next provider. AutoAR's own calls, such as reports and the AI Agent, use at most 4 of the 8.
+to 2 minutes, then it goes to the next provider. AutoAR's own calls, such as reports and the AutoAR Agent, use at most 4 of the 8.
 
 Vercel's [Token Pass](https://vercel.com/docs/ai-gateway/token-pass) comes as a key of its AI Gateway. Make it with **Restrict to
 Token Pass only**: with any other key your Vercel credits pay once the plan is used up.
@@ -138,15 +146,28 @@ after you added credit, press **Test** there.
 
 ## A hunt on a program
 
-Choose a program in **New hunt** and AutoAR fills in what it knows: the scope and what is excluded, saved test accounts,
+Choose a program in **New AutoAi run** and AutoAR fills in what it knows: the scope and what is excluded, saved test accounts,
 the instructions, and what the policy demands of every request.
 
 **A program that no platform gives AutoAR**, a private invitation or a company's own, is added right there with **Add a program**:
 name, link, where it runs, scope, and rules. **Assets → Programs → Add program** is the same form; its **Edit** changes or deletes
 the program later. An external program is taken over the same way, from its panel on the Programs tab. An invitation on HackerOne, Bugcrowd, Intigriti or YesWeHack gets the sign-up address of that platform.
 
-**Over MCP** an agent of yours can do what you can do on the AutoAi pages: [see below](#hunts-over-mcp). Told to hunt a program, it tests
-with its own tools; it starts a hunt here only when you ask for one in AutoAR.
+**Mode** is one of two. **Bug hunt**, which a new run has until you choose the other, is for bounty programs: the agents spend no time on
+what can only end in a low, such as missing headers, versions or an internal host name in an answer, and a low does not become a finding.
+A low that leads to something worse is still followed. **Pentest** tests and records every weakness. You can change the mode on the tab
+**Overview** while the run goes on: the planner has it from its next round, a check from its start, and what was recorded stays. Runs from
+before there were modes are in Pentest. A schedule from before starts its next run as a Bug hunt, unless you edit it.
+
+**No accounts** is a plain switch of its own, off for a new AutoAi run and for a schedule or a quick run until you turn it on. With it the agents test only what
+works without signing in, and never ask you for an account or a sign-in; a blocker that wants one is not listed. A question to you that is not about an account stays possible.
+
+**Which targets**: with every asset ticked, the run covers the whole scope. Untick some, and it covers only the ticked ones; it uses
+another host of the program only where one of them needs it, such as a sign-in or an API. Switch **Only the ticked assets** off, and the
+ticked ones are named as the targets, while the rest of the scope is covered too. A schedule that has only some assets ticked now covers only those.
+
+**Over MCP** an agent of yours can do what you can do on the AutoAi pages: [see below](#autoai-runs-over-mcp). Told to hunt a program, it tests
+with its own tools; it starts an AutoAi run only when you ask for one, and asks you for the mode and the targets when you named none (`hunt.bug_hunt`, `hunt.targets`, `hunt.targets_only`).
 
 **Test accounts** are on a page of their own in the menu: the ones you save, and the ones hunts registered. Tick those a hunt may use when
 you start it. While it runs or is paused, the tab **Credentials** on its page gives it one more: **Add a saved account**. The password goes
@@ -156,7 +177,7 @@ are accounts that you saved under another program, or that another one hands out
 and host, without the password, which accounts it was not given; of what a program hands out it hears only the host. A blind hunt is told of
 none.
 
-**Import** brings accounts in from a `.txt` or `.csv` file (up to 1 MB and 1000 accounts), on that page and in **New hunt**, where it ticks them. AutoAR
+**Import** brings accounts in from a `.txt` or `.csv` file (up to 1 MB and 1000 accounts), on that page and in **New AutoAi run**, where it ticks them. AutoAR
 first shows what it read and what it leaves out, and saves after you agree. It reads:
 
 - a CSV whose first line names the columns, separated by commas, semicolons, tabs or `|`: site or URL, login or e-mail, password, role, note. The
@@ -165,11 +186,11 @@ first shows what it read and what it leaves out, and saves after you agree. It r
   a note can follow;
 - `Username: …` and `Password: …` one below the other, with `URL: …` or a heading like "Victim account" above them.
 
-When lines have no site, the form asks for it once. An account that is saved already gets the password of the file. **New hunt** takes only
+When lines have no site, the form asks for it once. An account that is saved already gets the password of the file. **New AutoAi run** takes only
 accounts for sites in the program's scope, so a whole browser export does not bring in your private logins.
 
 **Saved sign-ins.** A test account can keep its sign-in, so that a CAPTCHA or a code is needed once per account and not in every hunt
-([how](#saved-sign-ins)). **New hunt** ticks the accounts that have one, and a hunt that an admin starts over MCP without naming accounts
+([how](#saved-sign-ins)). **New AutoAi run** ticks the accounts that have one, and a hunt that an admin starts over MCP without naming accounts
 gets them too. The answer says who it starts signed in as and whose sign-in has expired.
 
 **The scope is today's.** Before a hunt starts, AutoAR reads the program's scope again from HackerOne, Bugcrowd, Intigriti or
@@ -345,10 +366,10 @@ What comes back, within a minute:
     [listed on the tab **Broadcast**](#what-needs-you), where the link leads. What several checks need is told once. A blocker is told
     when its check is over, and one that is also a question is told as the question. In Turbo mode a question says when the check goes on
     without an answer.
-  - **A hunt started**.
-  - **A hunt ended**, or **stopped by itself** at its time limit, at the end of its budget or with an error: how long it ran, the goals
+  - **An AutoAi run started**.
+  - **An AutoAi run ended**, or **stopped by itself** at its time limit, at the end of its budget or with an error: how long it ran, the goals
     it met, its findings by severity and the checks still open.
-  - **A hunt paused itself**, for example because no model answered, with what to do about it.
+  - **An AutoAi run paused itself**, for example because no model answered, with what to do about it.
 
 The columns **Status** and **Report** of the Findings page and the same two on the hunt's own pages follow each other, within a
 minute too. A change on one side, in the table, with the MCP tools, by the platform or by a click in the hunt, changes the same
@@ -438,9 +459,9 @@ It is a scan in the usual queue, named after the hunt on the Scans page. There i
 a hunt may start 20; a full scan of the domain in that time answers too. The agent gets the names and URLs that it may test and how many were
 left out. The names are stored, and the running hunts get them among their assets as those of every scan.
 
-### Quick hunts
+### Quick runs
 
-A quick hunt (**AutoAi → Quick hunts**) is a full hunt on one address that is new. It runs in the mode Coverage with the profile
+A quick hunt (**AutoAi → Quick runs**) is a full hunt on one address that is new. It runs in the mode Coverage with the profile
 `web_api`, so it goes on after its first bug, until the address is covered or one of the limits [below](#when-a-hunt-ends-and-what-is-kept)
 is reached. One that has nothing more to try waits for you, and gives its place to the next quick hunt meanwhile. In the mode Goal a hunt ends when its goal is reached, which for "find bugs" is the first one.
 
@@ -477,7 +498,9 @@ A **file** the hunt asked for, such as an app, goes with the answer: the paper c
 the answer tells the agents where it lies.
 
 The same need stands there once, and one answer settles all checks that have it. A second answer is refused and says when the first one came
-and from whom. What the target simply does not offer (its sign-up is closed, a name has no DNS entry, a host is not listed) stays a note in
+and from whom. An admin can change it: under **Answered**, **Change answer** gives the hunt the new one and tells it that the old one no longer
+holds, and **Open again** lets the blocker wait once more (`hunt_approvals action=reopen`). A check that already went on with the old answer needs
+a new one. A need that you answered or closed as not needed does not come back from another check: it gets your answer instead. What the target simply does not offer (its sign-up is closed, a name has no DNS entry, a host is not listed) stays a note in
 the broadcast below and does not ask for you, and so does a check that only waits until another one has left its host, or that the hunt has settled since. When it is not clear
 which of the two something is, it is listed. The filter **Blocker** still shows everything that stopped a check, with the answers.
 
@@ -516,7 +539,9 @@ only:
 - a host a person approved for this hunt under **Approval Records** or on the tab **Broadcast**, or one that opened because you let
   [new hosts open by themselves](#new-hosts). Turbo mode approves none here. For a pattern such as `api-*.example.com` each host is
   approved for itself;
-- the **Hosts for every hunt** in **Settings ▸ AutoAi** (`AUTOAR_HUNT_ALLOW_HOSTS` in `.env`; comma-separated, each with its
+- the address of a host in scope under another name: a request may carry any `Host` header or server name (SNI) that is internal or that nobody
+  owns, which is how hidden virtual hosts are found. The name of someone else's public site stays refused there;
+- the **Hosts for every AutoAi run** in **Settings ▸ AutoAi** (`AUTOAR_HUNT_ALLOW_HOSTS` in `.env`; comma-separated, each with its
   sub-domains), for what every hunt may use, such as `crt.sh`. There are none by default. What is saved on the page counts before
   the server's file, an emptied field gives the file its say back, and a hunt that runs gets a change within a minute. The page
   refuses a host that opens AutoAR itself.
@@ -528,7 +553,8 @@ whose own scope names such a host may test it: no approval opens another one, ne
 <a id="new-hosts"></a>
 **A host the hunt needs.** An agent that needs a host outside the scope, such as the one a sign-up form sends its data to, asks for it
 and goes on with other work. You get one request with the hunt, the host, the reason in the agent's words, and whether the program lists
-the host. Allow it only when the program lets you: AutoAR says what it knows, and the decision is yours. One click opens the host on
+the host. Nobody asks you for a name of the program that has no DNS entry or only a private address: the agent learns why it cannot open. For a
+name of another domain AutoAR looks that up when you allow it, and says so. A request to run a tool that waited closes with its check. Allow a host only when the program lets you: AutoAR says what it knows, and the decision is yours. One click opens the host on
 every port, for this hunt alone, and the planner hears of it. When a call waits for its host, the entry shows that call with all it sends:
 the click opens the host on the port of the call and lets the call run, if it still waits. A host you refuse is not asked for again. At most 5 requests of a hunt wait
 at a time. No request comes for a host that a block rule or the program excludes, for a private address, for AutoAR itself, or for one
@@ -539,7 +565,7 @@ You are asked about hosts a call connects to, not about names it only sends: a U
 **Allow** on a name without an address opens nothing. The request closes then and says why; when the lookup only failed for the moment
 it stays open, and you can press Allow again or Deny.
 
-**Approve new hosts automatically**, in New hunt and on the tab **Overview**, opens a host the moment the hunt asks for it, and at once
+**Approve new hosts automatically**, in New AutoAi run and on the tab **Overview**, opens a host the moment the hunt asks for it, and at once
 those that already wait. It is off until you switch it on, for one hunt at a time, and whoever may approve a host may do that. What is
 excluded, private or always closed stays closed, and so does a host that you refused; one that you closed again waits for your click.
 A name without an address does not open. The agent reads that nobody has looked at the host and that it may test it only when it belongs
@@ -547,7 +573,7 @@ to the program's own application. Under **Approval Records** these stand as deci
 other approved one: `hunt_approvals action=hosts` lists them and `host_revoke` closes one. A command that waits for its host still waits
 for you.
 
-**Reading a page** (`WebFetch`) never asks you: it opens the hosts in scope, the ones you approved and the **Hosts for every hunt**, and
+**Reading a page** (`WebFetch`) never asks you: it opens the hosts in scope, the ones you approved and the **Hosts for every AutoAi run**, and
 any other host is refused at once. An agent that cannot do without such a host asks for it as above. Web search does not need the
 host of a result.
 
@@ -623,7 +649,7 @@ skills that name an MCP server are left to the agent. Remove the line to stop it
 
 **bbot.** The skill `bbot-recon` and its program are in the image. Worker and Penetration Testing have it, as in the original;
 you can take it away on the page Skill. The sources it asks, such as `crt.sh` or `archive.org`, are outside of every scope: they
-answer "no response" and the run ends without them, unless you list them under **Hosts for every hunt**. An agent asks
+answer "no response" and the run ends without them, unless you list them under **Hosts for every AutoAi run**. An agent asks
 AutoAR for such a search instead ([above](#what-the-agents-can-look-up)). Its two modules that guess
 passwords are not included, and its port scan needs rights an agent does not have.
 
@@ -650,7 +676,7 @@ and one for a script tag.
   once at that address as an admin. Settings says when it is missing; the tool then answers that it is unavailable.
 - A running hunt gets each hit as a fact by itself. An address stays open for 90 days: a hit after the hunt has ended sends a
   message to the Scans & Hits channel, at most one per hunt and hour. All of them are on the **Blind XSS** page under
-  **From hunts**; **Own test** marks what the hunt itself opened. Over MCP: `blind_xss action=list_callbacks`.
+  **From AutoAi runs**; **Own test** marks what the hunt itself opened. Over MCP: `blind_xss action=list_callbacks`.
 - AutoAR keeps the time, the sender, method, path, a few headers and the start of the body, no cookies and no page content.
   DNS lookups alone are not seen.
 
@@ -660,7 +686,7 @@ A hunt can make its own test accounts on the target, with addresses of the Gmail
 
 1. Set `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in `.env` and run `docker compose up -d autoar-api`.
 2. Open **Settings ▸ Integrations**, press **Connect with Google** at **Gmail** and allow it at Google. **Add another** connects more, up to 10.
-3. Switch on **Email inbox** under **Sign-in** in **New hunt**, for each hunt again. While one of the three is
+3. Switch on **Email inbox** under **Sign-in** in **New AutoAi run**, for each hunt again. While one of the three is
    missing, the line there says which.
 
 Before the first account the button asks for a client ID and a client secret, once: Google wants every site that reads Gmail registered
@@ -693,7 +719,7 @@ changed.
 `you@bugcrowdninja.com` or `you@intigriti.me`. List yours in the last row of the Gmail card. A hunt on a program of such a platform
 signs up with that address, again with a plus and ten letters and digits, and looks for its mails in all connected mailboxes. So the
 platform has to forward them to one of these. Hunts on other platforms use the Gmail addresses. A team can list several at one
-platform: a hunt uses the first, or the one chosen at **Email inbox** in **New hunt** (`signup_address` over MCP). Connect the mailbox
+platform: a hunt uses the first, or the one chosen at **Email inbox** in **New AutoAi run** (`signup_address` over MCP). Connect the mailbox
 of each of them, or a hunt never sees the confirmation mails. Over MCP the list is the setting `HUNT_SIGNUP_ALIASES`, with commas, and
 `admin action=signup_mail` says whether the connected mailboxes work.
 
@@ -702,7 +728,7 @@ check cannot do without another one. Its blocker shows how many are used and the
 often as it needs, up to 20 in all. Each time is one click and a line in the activity log. The routes:
 `GET /api/hunt/engine/signups/<hunt>` answers `{"used": 5, "limit": 5, "max": 20}`, or 404 for a hunt that may not sign up, and
 `POST /api/hunt/engine/signups/<hunt>/more` allows 5 more and answers with the new limit, or 409 at 20. Over MCP these are
-`hunt_runs action=signups_left` and `signups_more`; answer the blocker after it, so that the hunt knows.
+`hunt_runs action=signups_left` and `signups_more` (`signups` tells whether a hunt can sign up, by `id` or `platform` and `handle`); answer the blocker after it, so that the hunt knows.
 
 Each address given and each look at the mails is in the activity log, with what was looked for and how many mails there were, but nothing
 of the mails. What the agents read goes to the AI models and is in the hunt's transcript, which members can open too. The accounts are
@@ -737,16 +763,16 @@ Add them under **AutoAi ▸ Agents ▸ MCP**, and tick there which agents see ea
 
 | Transport | Give | Where it runs |
 |---|---|---|
-| stdio | the command, its arguments, environment variables | in the hunt engine's container, as the hunt's own user and behind the scope guard: it reaches the hosts of the hunt and the **Hosts for every hunt** of Settings |
+| stdio | the command, its arguments, environment variables | in the hunt engine's container, as the hunt's own user and behind the scope guard: it reaches the hosts of the hunt and the **Hosts for every AutoAi run** of Settings |
 | http | the address and its headers (MCP over streamable HTTP) | elsewhere; the engine itself calls it |
 | sse | the address and its headers (the older transport of MCP) | elsewhere; the engine itself calls it |
 
-The image has Node.js and Python. `npx` loads a package when it starts, so it needs `registry.npmjs.org` among the **Hosts for every hunt** in **Settings ▸ AutoAi**.
+The image has Node.js and Python. `npx` loads a package when it starts, so it needs `registry.npmjs.org` among the **Hosts for every AutoAi run** in **Settings ▸ AutoAi**.
 
 Values of variables and headers are stored encrypted and never shown again. They are kept as long as the address or the command stays the
 same. Arguments and addresses are shown, so give a key as a variable or a header. **Refresh** in a server's **Tools** tab starts or calls
 it, lists its tools, and says in plain words why it does not answer. For that a command belongs to no hunt and reaches only
-the **Hosts for every hunt**.
+the **Hosts for every AutoAi run**.
 
 Tick **Ask an admin before every call** for phone numbers, mailboxes, account creation or payments: such a server is used only with
 `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in AutoAR's environment, and every call waits for an admin's approval, also in Turbo mode. Without the
@@ -757,22 +783,24 @@ Up to v7.11 there was a second list, Settings ▸ Hunt Connectors. The servers t
 AutoAR's own MCP server is not one for the hunts: with it their agents could start, answer and approve hunts. It cannot be added over
 MCP, and one that was added on the page is switched off within ten minutes.
 
-## Hunts over MCP
+## AutoAi runs over MCP
 
-AutoAR's MCP server (Settings ▸ MCP Server) has four tools for hunts. A token can do what its owner can do on the pages, because every call is
+AutoAR's MCP server (Settings ▸ MCP Server) has four tools for AutoAi runs, which are called hunts in their names and arguments. A token can do what its owner can do on the pages, because every call is
 the page's own request in the owner's name: what is for admins is refused to a member's token.
 
 | Tool | What it does |
 |---|---|
-| `hunt_runs` | create, schedule, pause, resume, extend and archive hunts, their goals, rules, scope, test accounts, checks, messages, findings, lessons, linked browsers, categories and templates |
+| `hunt_runs` | create, schedule, pause, resume, extend and archive hunts, their mode, goals, rules, scope, test accounts, checks, messages, findings, lessons, linked browsers, categories and templates |
 | `hunt_approvals` | what [needs you](#what-needs-you): approve commands and hosts, answer questions, also those of a hunt in Turbo mode, close what is not needed, take a host back |
 | `hunt_traffic` | search, read and replay traffic, the requests that prove a finding, rewrite rules and hooks |
 | `hunt_setup` | the other pages under AutoAi: agents, prompts, triggers, tools, skills, MCP servers, interception rules, exemptions, models, proxies, settings, chats, assets, files, usage |
 
 Your agent can run a hunt from its start to its end with them:
 
-1. `hunt_runs action=create` with the whole New hunt form in `hunt`: name, goal, instructions, limits, targets, typed and saved test
-   accounts, sign-ups, host rules, time limit (0 = none). `status`, `credentials` and `signups_left` read it back; passwords never come out.
+1. `hunt_runs action=create` with the whole New AutoAi run form in `hunt`: name, goal, instructions, limits, targets, typed and saved test
+   accounts, sign-ups, host rules, time limit (0 = none). `hunt.bug_hunt` is the mode: `true`, the default, for a Bug hunt, `false` for a
+   Pentest. `hunt.targets` makes the run cover only these, and with `hunt.targets_only=false` the rest of the scope too; without targets it
+   covers the whole scope. `edit` with `bug_hunt` changes the mode while it runs. `status`, `credentials` and `signups_left` read it back; passwords never come out.
 2. `browser_code` for [your own browser](#your-own-browser): it answers with a link. You open it and press **Connect** in the extension,
    or [your agent does](#your-own-browser).
 3. `message` talks to the main agent of the hunt, `ask` asks a side question, and `hunt_setup action=chat_send` talks to an agent in
@@ -793,9 +821,9 @@ wiping all traffic. Deleting a hunt for good needs its number a second time; arc
 
 ## Your own browser
 
-A Chrome, Brave or Edge of yours can work for a hunt: under **Sign-in** in **New hunt**, once the program is chosen, or later under
+A Chrome, Brave or Edge of yours can work for a hunt: under **Sign-in** in **New AutoAi run**, once the program is chosen, or later under
 **Linked browsers** in the hunt's **Credentials** tab. **Connect browser** has the extension, AutoAR Browser Link, and a code that works
-once and for ten minutes. A browser linked in **New hunt** waits for your next hunt on that program, for a day at most, and the hunt has
+once and for ten minutes. A browser linked in **New AutoAi run** waits for your next hunt on that program, for a day at most, and the hunt has
 its sign-ins from the first second; recording a tab starts with the hunt. An agent of yours can prepare the code over MCP and gives you a
 link: open it in the browser that you want to link and click the extension's icon. The code and the name of the account are filled in, and you
 press **Connect** (extension 1.2.0 or newer, downloaded at the address the link has). The extension asks
@@ -811,16 +839,16 @@ Chrome for one entry of the hunt's scope at a time, when you press a button on a
   never recorded. The content of images and fonts, of answers that the page itself does not read,
   and frames of another site are left out, and bodies are cut at 256 KB.
 
-- **Let the hunt use this browser** lends the whole browser, until you switch it off. The agents of the hunt open their tabs by themselves, at
+- **Let the AutoAi run use this browser** lends the whole browser, until you switch it off. The agents of the hunt open their tabs by themselves, at
   most 8, in a window of their own with the tab group **AutoAR: name of the hunt**, and read, click and type there with the tool
   `operator_browser`. You never have to open or keep a tab for them. They use it where their own browser is turned away, or where a
-  sign-in exists only in yours. Lend a Chrome profile that you made for testing: the tabs have all its sign-ins. Chrome asks you once, for all sites
+  sign-in exists only in yours. A check that such a check for people stopped is not recorded as blocked before one try in your browser. Lend a Chrome profile that you made for testing: the tabs have all its sign-ins. Chrome asks you once, for all sites
   (extension 1.3.0 or newer; one that was lent before needs the switch off and on again).
   - They open hosts in scope only. When a click leads elsewhere, they learn nothing of that page. A tab that a page of theirs opens is theirs too.
   - They can go on in a tab that you have open on a host in scope, for example where you signed in. They never close it or send it to another
     address, and learn nothing of your other tabs.
   - A CAPTCHA is yours to solve. They do not touch it and ask you: the tab comes to the front of the hunt's window, the extension's icon shows
-    a **!**, and **Show** in the popup brings you there. A check that passes by itself within some seconds, as Cloudflare's mostly does, is no question.
+    a **!**, your computer shows a notification (extension 1.3.1 or newer), and a click on it or **Show** in the popup brings you there. A check that passes by itself within some seconds, as Cloudflare's mostly does, is no question.
   - Chrome keeps everybody away from a page with a frame of another extension, and a password manager puts one at each sign-in. In the hunt's tabs
     AutoAR Browser Link empties those frames, so your password manager offers nothing there. A PDF cannot be read in these tabs.
   - While your computer sleeps or Chrome is closed the hunt goes on without the browser, and does not ask you to switch it on.
@@ -833,7 +861,7 @@ Chrome for one entry of the hunt's scope at a time, when you press a button on a
 **Your agent can do all of this itself** when it works in that browser: switch on **My agent may use this** in the extension once. Chrome
 then asks you once, for all sites, because only a person can answer that question; the extension still sends nothing of hosts outside
 the scope. From then on the link's page has the buttons **Connect**, **Record this tab**, **Stop recording**, **Keep signed in**,
-**Let the hunt use it**, **Take it back** and **Disconnect** for the agent. To record a flow from its first request, it presses **Record this tab**, opens the target in the same tab, and
+**Let the AutoAi run use it**, **Take it back** and **Disconnect** for the agent. To record a flow from its first request, it presses **Record this tab**, opens the target in the same tab, and
 comes back to the page to stop. The page shows it the open tabs in scope and no others. With the switch off, no page can use the
 extension, and a browser that is linked stays linked.
 
@@ -882,7 +910,7 @@ ARTEX's MCP server lets Claude Code or another program read the hunts, their fin
 with Go 1.26, and use a token of your account. This makes one, typed into the console of the browser in which you are signed in to
 the dashboard. It reads what you may read, for 30 days, and ends earlier when you sign out, change your password or lose your account.
 It changes nothing: the tools that start a hunt or a retest answer that the token only reads. To let a program change
-hunts, give it AutoAR's own MCP server: [Hunts over MCP](#hunts-over-mcp).
+hunts, give it AutoAR's own MCP server: [AutoAi runs over MCP](#autoai-runs-over-mcp).
 
 ```js
 fetch('/api/auth/token', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.autoar_local_token } }).then(r => r.json()).then(r => console.log(r.token))
@@ -1013,7 +1041,7 @@ Keep the dump of every update until the new version has proven itself: the next 
 |---|---|
 | The page says that Hunt is not set up | `AUTOAR_HUNT_URL` is empty, or `autoar-api` was not recreated after `.env` changed |
 | `cannot start task: the scope guard ... could not be set up` | Take the `cap_add` list of the current `docker-compose.yml` and recreate the container. The message says what is missing |
-| A host you own is refused as out of scope | Allow it on the hunt's tab **Broadcast** when the hunt asks for it, add it to the program's scope, approve it under **Approval Records**, or list it in **Settings ▸ AutoAi** under **Hosts for every hunt**, which opens it to all hunts |
+| A host you own is refused as out of scope | Allow it on the hunt's tab **Broadcast** when the hunt asks for it, add it to the program's scope, approve it under **Approval Records**, or list it in **Settings ▸ AutoAi** under **Hosts for every AutoAi run**, which opens it to all hunts |
 | `all 6 browsers are in use by other workers` | Use fewer workers, or raise `AUTOAR_HUNT_MAX_BROWSERS` and the memory limit |
 | `AUTOAR_HUNT_SECRET is missing or shorter than 32 characters` | Set it in `.env` and recreate both containers |
 | `The hunt engine refused AutoAR's sign-in` | The two containers have different secrets, or their clocks differ by more than two minutes |

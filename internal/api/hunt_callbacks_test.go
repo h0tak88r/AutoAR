@@ -394,7 +394,7 @@ func TestHuntCallbackMessages(t *testing.T) {
 	tell(later+2*time.Hour, 2) // the third address, not the flood again
 	tell(later+9*time.Hour, 2)
 
-	for _, want := range []string{"Hunt 7 (acme)", "ran on `https://admin.acme.test/comments`", "`comment 'field'`", "were hit: 1", "https://203.0.113.5/blind-xss"} {
+	for _, want := range []string{"AutoAi run 7 (acme)", "ran on `https://admin.acme.test/comments`", "`comment 'field'`", "were hit: 1", "https://203.0.113.5/blind-xss"} {
 		if !strings.Contains(sent[0], want) {
 			t.Errorf("message lacks %q:\n%s", want, sent[0])
 		}
@@ -418,7 +418,7 @@ func TestHuntCallbackMessages(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Callbacks) != 5 || page.Waiting != 0 {
 		t.Fatalf("page: %v %s", err, w.Body)
 	}
-	if p := page.Callbacks[0]; p.Hunt != "Hunt 7 (acme)" || p.Link != "/hunts/function/tasks/detail/?id=7" {
+	if p := page.Callbacks[0]; p.Hunt != "AutoAi run 7 (acme)" || p.Link != "/hunts/function/tasks/detail/?id=7" {
 		t.Fatalf("page: %+v", p)
 	}
 	if name, link := huntCallbackOwner("chat:conv-3@5"); name != "Chat 3" || link != "/hunts/chat/?c=3" {

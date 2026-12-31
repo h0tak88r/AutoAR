@@ -29,8 +29,9 @@ func TestAgentTextsAreTheOriginals(t *testing.T) {
 	// Files ARTEX does not have. The agents read a few texts from them: networkGuardBlock, the
 	// answer to a finding that was sent without its fields, what the overview left out, the
 	// findings of the hunt in one line each, what to do with an account whose sign-in is saved,
-	// that a repeated finding joined the first one, and the skill a check starts with.
-	ours := []string{"agent/autoar_creds.go", "agent/autoar_finding_fields.go", "agent/autoar_gate_routes.go", "agent/autoar_input_faults.go", "agent/autoar_known.go", "agent/autoar_planner.go", "agent/autoar_projection.go", "agent/autoar_same_finding.go", "agent/autoar_start_skill.go", "agent/autoar_summary.go", "agent/netguard.go", "agent/wireguard.go"}
+	// that a repeated finding joined the first one, the skill a check starts with, the rules of the
+	// mode Bug hunt and of a hunt without accounts, and why a host cannot be tested.
+	ours := []string{"agent/autoar_bug_hunt.go", "agent/autoar_creds.go", "agent/autoar_finding_fields.go", "agent/autoar_gate_routes.go", "agent/autoar_input_faults.go", "agent/autoar_known.go", "agent/autoar_no_accounts.go", "agent/autoar_planner.go", "agent/autoar_projection.go", "agent/autoar_same_finding.go", "agent/autoar_start_skill.go", "agent/autoar_summary.go", "agent/autoar_unreachable.go", "agent/netguard.go", "agent/wireguard.go"}
 
 	var have []string
 	note := func(name, text string) {

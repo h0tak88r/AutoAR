@@ -72,7 +72,7 @@ export function SaveSignIn({ offer, onSave, onHandBack, onClose }: Props) {
             <DialogTitle>{t("Save this sign-in?")}</DialogTitle>
             <DialogDescription>
               {t(
-                "The other agents and later hunts then start signed in on {site}. It is kept encrypted, and its cookies are sent to the AI models.",
+                "The other agents and later AutoAi runs then start signed in on {site}. It is kept encrypted, and its cookies are sent to the AI models.",
                 { site: offer.site ?? "" },
               )}
             </DialogDescription>

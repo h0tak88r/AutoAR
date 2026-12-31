@@ -40,7 +40,8 @@ arguments for that action/kind.
   delete`. A small one goes in as `text` or `base64`; with neither, `add` answers
   with an address that takes one file by curl, once, within 15 minutes.
 - `bulk_add_findings` — many at once. `set_finding_label` — status/label in
-  bulk. `send_finding_to_discord`. `set_finding_reminder` — its card on Discord
+  bulk; `like` takes every hit of the same template on the same host that
+  nobody judged yet. `send_finding_to_discord`. `set_finding_reminder` — its card on Discord
   and a line to the bell at a day and time (`at`, `timezone`), once or again and
   again (`repeat`); `days=0` takes it away.
 - `write_finding_report` — the report of a finding, ready to paste, with its
@@ -89,13 +90,15 @@ clear_changes | suggest` (`domain`: pages of it worth watching).
   `domain` or `id`; pause/resume by `id`.
 - **port**: `add {target, interval_seconds=43200 (6/12/24h only),
   include_subdomains, top_ports}`; remove/pause/resume, and `run` to scan
-  now, by `id`.
+  now, by `id`, or by `domain` when it names exactly one target.
 - **hunter** (track a HackerOne username's new resolved reports + reputation):
   `add {username, interval_seconds=3600}`; remove/pause/resume by `id`.
 - **url** (page-change watch): `add {url, strategy=hash|regex, pattern}`;
-  remove by `url` or `id`; pause/resume by `id`.
+  remove by `url`, `domain` or `id`; pause/resume by `id`, or by `domain` when
+  it names exactly one target.
 - **js** (JS-file watch per domain, no pause/resume): `add {domain,
-  interval_seconds=86400, threads}`; `remove`, `run`, `files` by `id`.
+  interval_seconds=86400, threads}`; `remove`, `run`, `files` by `id`, or by
+  `domain` when it names exactly one target.
 - `action=changes` (any kind): recent change feed, optional `domain`+`limit`.
 
 ## Programs — `programs`

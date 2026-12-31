@@ -158,7 +158,7 @@ func (s *Server) huntNews(ctx context.Context, pg *db.DB, endedAfter int64) (n h
 // pauseNews is why a hunt paused itself, without the words of the error: a provider can name
 // a model account in them. The page of the hunt has them.
 func pauseNews(reason string) string {
-	for _, said := range [][2]string{{" Last error: ", " Resume the hunt"}, {" (", ". Resume it"}} {
+	for _, said := range [][2]string{{" Last error: ", " Resume the "}, {" (", ". Resume it"}} {
 		from, to := strings.Index(reason, said[0]), strings.LastIndex(reason, said[1])
 		if from >= 0 && to > from {
 			return reason[:from] + reason[to:]
@@ -170,9 +170,9 @@ func pauseNews(reason string) string {
 // failedNews says why a check failed, as far as that names no model account either.
 func failedNews(text string) string {
 	if text == db.IntentBlockedLLMQuota {
-		return "The models of the hunt have used up their quota."
+		return "The models of the run have used up their quota."
 	}
-	return "It ended with an error, which the page of the hunt has."
+	return "It ended with an error, which the page of the run has."
 }
 
 // approvalNews says what waits: the host that is to be opened, the call, in one line but for the

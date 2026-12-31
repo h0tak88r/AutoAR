@@ -245,10 +245,10 @@
  // The settings pages of the hunt engine, by the end of their address, and what each is for.
  const HUNT_PAGES = {
  '/system/llm/': 'The model profiles behind AI Providers.',
- '/system/notify/': 'Slack, Teams, Telegram, mail or a webhook, for news of a hunt.',
- '/system/chat-bridge/': 'Talk to the hunts from Telegram.',
- '/system/logs/': 'What the hunt engine did, and its errors.',
- '/system/settings/': 'Workers, pace, traffic capture and how long hunt data stays.',
+ '/system/notify/': 'Slack, Teams, Telegram, mail or a webhook, for news of an AutoAi run.',
+ '/system/chat-bridge/': 'Talk to the AutoAi runs from Telegram.',
+ '/system/logs/': 'What the AutoAi engine did, and its errors.',
+ '/system/settings/': 'Workers, pace, traffic capture and how long AutoAi run data stays.',
  };
  const huntRows = () => (window.HuntEnginePage ? window.HuntEnginePage.pages() : []).filter((p) => p.group === 'Settings')
  .map((p) => row({ name: escValue(p.title), about: HUNT_PAGES[p.url.replace(/^\/hunts/, '')] || '', act: `<a class="btn btn-ghost btn-sm" href="${escValue(p.url)}" data-hunt-link aria-label="Open ${escValue(p.title)}">Open</a>` })).join('');
@@ -321,7 +321,7 @@
  </aside>
  <div class="settings-panes">
  <div class="settings-search-empty" id="settings-search-empty" hidden></div>
- ${adminOnly(section('mcp', 'MCP server', about('Your AI programs work AutoAR through <code>POST /mcp</code>: findings, scans, hunts, settings and monitors. They never submit a report.'), `
+ ${adminOnly(section('mcp', 'MCP server', about('Your AI programs work AutoAR through <code>POST /mcp</code>: findings, scans, AutoAi runs, settings and monitors. They never submit a report.'), `
  ${card(`${row({
  key: 'mcp-token', tile: icon('key'), name: 'Admin token', chips: '<span id="mcp-status-chip"></span>', about: '<span id="mcp-status-line">Loading…</span>',
  act: button('Rotate', 'rotateMCP()'),
@@ -330,8 +330,8 @@
  ${group('Member tokens', card(`
  ${editor('mcp-member', fields(field({ id: 'mcp-member-label', label: 'Who or what uses it' })) + actions(saveButton('createMCPMember()', 'Create')))}
  <div class="st-item" id="mcp-member-new" hidden><div class="st-edit">${fields(`<div class="st-field"><label for="mcp-member-token-out">New member token. Copy it now, it is not shown again.</label><div class="st-in"><input type="text" id="mcp-member-token-out" readonly class="form-control premium-input is-mono">${button('Copy', 'copyMCPMemberToken()')}</div></div>`)}</div></div>
- <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: all but Users, MCP Server, Keys and Money. It reads logins and changes settings. It can start hunts, approve what they wait for and delete them. It can delete findings, but none of a private scan.' })}`))}
- ${section('integrations', 'Integrations', about('What hunts may use of yours: the mailboxes for their test accounts.'), `
+ <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: all but Users, MCP Server, Keys and Money. It reads logins and changes settings. It can start AutoAi runs, approve what they wait for and delete them. It can delete findings, but none of a private scan.' })}`))}
+ ${section('integrations', 'Integrations', about('What AutoAi runs may use of yours: the mailboxes for their test accounts.'), `
  <div class="st-card" id="gmail-card">${note('Loading…')}</div>`)}
  ${section('status', 'System', about(isAdmin() ? 'How this server is doing, and the backups of its database.' : 'How this server is doing.'), `
  <div id="settings-health-panel">${card(note('Checking…'))}</div>
@@ -411,9 +411,9 @@
  edit: fields(field({ id: 'bb-hunter-id-input', label: 'Your name at the platforms', hint: cfg.bb_hunter_id || 'e.g. your HackerOne handle' })) + actions(saveButton('saveBBHunterID()')),
  })))}
  ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}
- ${group('Scan Nodes', scanNodesSection(), { act: button('Add node', 'showScanNodeForm()'), about: 'Other servers that run your scans. While one is on, every scan runs there and none on this server. Hunts are not affected. A full scan needs about 1 GB of memory and half a processor core: give a small server one.' })}`)}
+ ${group('Scan Nodes', scanNodesSection(), { act: button('Add node', 'showScanNodeForm()'), about: 'Other servers that run your scans. While one is on, every scan runs there and none on this server. AutoAi runs are not affected. A full scan needs about 1 GB of memory and half a processor core: give a small server one.' })}`)}
 
- ${section('hunts', 'AutoAi', about('What every hunt may use, and the settings of the hunt engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
+ ${section('hunts', 'AutoAi', about('What every AutoAi run may use, and the settings of the AutoAi engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
  ${group('AutoAi engine', card(huntRows()))}`)}
 
  ${section('notifications', 'Notifications', about('Each kind of message can have a Discord channel of its own.'), `<div id="discord-settings">${card(note('Loading…'))}</div>`)}
@@ -996,7 +996,7 @@
  const o = p.hunt_outage;
  if (!o) return '';
  const next = new Date(o.until) > new Date() ? `at ${new Date(o.until).toLocaleString()}` : 'with the next call';
- return `<span class="st-chip bad" id="ai-out-${escValue(p.id)}" title="${escValue(`${o.reason}. Hunts try it again ${next}, or at once after a successful Test.`)}">${OUTAGES[o.kind] || OUTAGES.down}</span>`;
+ return `<span class="st-chip bad" id="ai-out-${escValue(p.id)}" title="${escValue(`${o.reason}. AutoAi runs try it again ${next}, or at once after a successful Test.`)}">${OUTAGES[o.kind] || OUTAGES.down}</span>`;
  }
 
  // What is left at a provider, for each key. It comes after the list, so a slow provider holds up
@@ -1199,7 +1199,7 @@
  }).join('');
 
  draw(host, `${card(`${row({
- key: 'ai-active', tile: icon('zap'), name: 'Active provider', chips: data.available ? '' : chip('no key', 'warn'), about: 'The AI agent, reports, CVE Radar and monitor suggestions.',
+ key: 'ai-active', tile: icon('zap'), name: 'Active provider', chips: data.available ? '' : chip('no key', 'warn'), about: 'The AutoAR Agent, reports, CVE Radar and monitor suggestions.',
  act: `<select id="ai-provider-select" aria-label="Active provider">${options}</select>`,
  })}${row({
  key: 'ai-fallback', tile: icon('link'), name: 'Fallback', chips: fallbackIds.length ? '' : chip('Off'), about: escValue(fallbackIds.map(nameOf).join(', then ')),
@@ -1330,13 +1330,13 @@
  end: `<input type="checkbox" role="switch" class="st-switch" id="ai-${field.replace(/_/g, '-')}" data-hunt-plan="${field}" aria-label="Use my ${name} plan" ${data[field] ? 'checked' : ''}>`,
  });
  }).join('')}${row({
- key: 'ai-hunt_planner_max_calls', name: 'Planning calls per hunt', chips: chip(escValue(limit.model)),
- about: 'How often the planner and the Dreamer of one hunt may ask your Claude plan. After that they run DeepSeek, and the hunt says so. 0 is no limit.',
- edit: fields(`<div class="st-in"><input type="text" inputmode="numeric" id="ai-hunt_planner_max_calls" aria-label="Planning calls per hunt" value="${escValue(limit.model === limit.default_model ? '' : limit.model)}" placeholder="${escValue(limit.default_model)}" autocomplete="off" class="form-control premium-input"></div>`)
+ key: 'ai-hunt_planner_max_calls', name: 'Planning calls per AutoAi run', chips: chip(escValue(limit.model)),
+ about: 'How often the planner and the Dreamer of one AutoAi run may ask your Claude plan. After that they use DeepSeek, and the run says so. 0 is no limit.',
+ edit: fields(`<div class="st-in"><input type="text" inputmode="numeric" id="ai-hunt_planner_max_calls" aria-label="Planning calls per AutoAi run" value="${escValue(limit.model === limit.default_model ? '' : limit.model)}" placeholder="${escValue(limit.default_model)}" autocomplete="off" class="form-control premium-input"></div>`)
  + actions('<button class="btn btn-primary btn-sm" type="button" id="ai-hunt-calls-save">Save</button>'),
  })}`), { about: `You choose the provider and the model of each agent on the ${AGENTS_PAGE}. ${on.length
- ? `The agents on Automatic run on ${on.length > 1 ? `your plans: hunts ask ${askedInTurn(on)}` : `your ${HUNT_PLANS[on[0]][1]} plan`}. When a key is at its limit, the next one goes on. When none is left, your other providers do.`
- : `On Automatic, the planner runs <code>${escValue(usual('hunt_planner_model'))}</code>, the Dreamer <code>${escValue(usual('hunt_brainstorm_model'))}</code> and the others ${worker.startsWith('claude-') ? `<code>${escValue(worker)}</code>` : 'DeepSeek V4.1 Flash'}. Claude models use your Claude plan, only in hunts an admin started. DeepSeek runs on the first of Command Code, OpenScale, Vercel, OpenRouter, OpenCode and DeepSeek with a working key. A hunt waits up to 2 minutes while an Unlimited plan of OpenScale is busy, before the next one answers.`}` });
+ ? `The agents on Automatic run on ${on.length > 1 ? `your plans: AutoAi runs ask ${askedInTurn(on)}` : `your ${HUNT_PLANS[on[0]][1]} plan`}. When a key is at its limit, the next one goes on. When none is left, your other providers do.`
+ : `On Automatic, the planner runs <code>${escValue(usual('hunt_planner_model'))}</code>, the Dreamer <code>${escValue(usual('hunt_brainstorm_model'))}</code> and the others ${worker.startsWith('claude-') ? `<code>${escValue(worker)}</code>` : 'DeepSeek V4.1 Flash'}. Claude models use your Claude plan, only in AutoAi runs an admin started. DeepSeek runs on the first of Command Code, OpenScale, Vercel, OpenRouter, OpenCode and DeepSeek with a working key. A run waits up to 2 minutes while an Unlimited plan of OpenScale is busy, before the next one answers.`}` });
  host.appendChild(part);
  restore();
  part.querySelectorAll('[data-hunt-plan]').forEach((box) => box.addEventListener('change', () => saveHuntPlan(box, on, (id) => (data.providers || []).some((p) => p.id === id && (p.keys || []).length))));
@@ -1349,7 +1349,7 @@
  const calls = input.value.trim();
  try {
  await withBusy(btn, 'Saving…', () => saveAISetting({ hunt_planner_max_calls: calls }, 'ai-hunt_planner_max_calls'));
- window.showToast('success', 'Saved', calls === '0' ? 'A hunt may plan on your Claude plan without a limit.' : `A hunt may ask your Claude plan ${calls || 'the usual number of'} times.`);
+ window.showToast('success', 'Saved', calls === '0' ? 'An AutoAi run may plan on your Claude plan without a limit.' : `An AutoAi run may ask your Claude plan ${calls || 'the usual number of'} times.`);
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
  }
@@ -1363,8 +1363,8 @@
  try {
  await saveAISetting({ [field]: on });
  if (on && !hasKey(id)) window.showToast('warning', 'Saved', `${name} has no key yet. Until you add one above, your other providers answer.`);
- else window.showToast('success', 'Saved', on ? (left.length ? `Hunts ask ${askedInTurn(Object.keys(HUNT_PLANS).filter((f) => f === field || left.includes(f)))}, also those under way.` : `Hunts run on ${name} now, also those under way.`)
- : left.length > 1 ? `Hunts ask ${askedInTurn(left)}.` : left.length ? `Hunts run on ${HUNT_PLANS[left[0]][1]}. Your other providers go on when its keys are at their limit.` : 'The planner and the Dreamer are on your Claude plan again, and the others use your providers in turn.');
+ else window.showToast('success', 'Saved', on ? (left.length ? `AutoAi runs ask ${askedInTurn(Object.keys(HUNT_PLANS).filter((f) => f === field || left.includes(f)))}, also those under way.` : `AutoAi runs use ${name} now, also those under way.`)
+ : left.length > 1 ? `AutoAi runs ask ${askedInTurn(left)}.` : left.length ? `AutoAi runs use ${HUNT_PLANS[left[0]][1]}. Your other providers go on when its keys are at their limit.` : 'The planner and the Dreamer are on your Claude plan again, and the others use your providers in turn.');
  } catch (e) {
  box.checked = !on;
  box.disabled = false;
@@ -1484,13 +1484,13 @@
  const hunts = res && res.hunts; // the hunts' own model at this provider
  const ok = !!(res && res.ok), forHunts = hunts ? hunts.ok : ok;
  if (forHunts) document.getElementById(`ai-out-${id}`)?.remove(); // hunts use it again too
- const title = ok === forHunts ? `${name} ${ok ? 'works' : 'failed'}` : `${name} works${ok ? ', but not for the hunts' : ' for the hunts only'}`;
+ const title = ok === forHunts ? `${name} ${ok ? 'works' : 'failed'}` : `${name} works${ok ? ', but not for the AutoAi runs' : ' for the AutoAi runs only'}`;
  const dot = (text) => String(text || 'Unknown error').replace(/\.?\s*$/, '.');
  const keys = (res && res.keys) || [], dead = keys.filter((k) => !k.ok); // set when there are several
  const count = keys.length ? `${keys.length - dead.length} of ${keys.length} keys work. ` : '';
  const why = dead.map((k) => ` Key ${k.n}: ${dot(k.error)}`).join('');
  const own = count + (ok ? `${r.model} replied in ${r.latency_ms} ms: "${r.reply}".${why}` : why.trim() || dot(res && res.error));
- const theirs = hunts ? ` Hunts use ${hunts.model}: ${hunts.ok ? 'it replied.' : dot(hunts.error)}` : '';
+ const theirs = hunts ? ` AutoAi runs use ${hunts.model}: ${hunts.ok ? 'it replied.' : dot(hunts.error)}` : '';
  window.showToast(ok && forHunts && !dead.length ? 'success' : ok || forHunts ? 'warning' : 'error', title, own + theirs);
  if (id === 'free') await loadFreeModels();
  else if (keys.length) await loadAIProviders(); // a key that failed rests now, one that works is free again
@@ -2073,8 +2073,8 @@
  'account.reveal': 'revealed account secret', 'secret.reveal': 'revealed setting secret',
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',
  'monitor.clear_changes': 'cleared monitor changes',
- 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail', 'gmail.aliases': 'changed the researcher addresses', 'gmail.all_mail': 'switched all mail for hunts',
- 'hunt.mcp': 'changed hunts over MCP', 'hunt.signups.allow': 'let a hunt sign up', 'hunt.signups.more': 'let a hunt sign up more often', 'hunt.signups.address': 'gave a hunt an address', 'hunt.signups.mails': 'showed a hunt the mails to its address', 'hunt.signups.all_mail': 'showed a hunt other mails', 'hunt.signups.refused': 'refused a hunt a sign-up',
+ 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail', 'gmail.aliases': 'changed the researcher addresses', 'gmail.all_mail': 'switched all mail for AutoAi runs',
+ 'hunt.mcp': 'changed AutoAi runs over MCP', 'hunt.signups.allow': 'let an AutoAi run sign up', 'hunt.signups.more': 'let an AutoAi run sign up more often', 'hunt.signups.address': 'gave an AutoAi run an address', 'hunt.signups.mails': 'showed an AutoAi run the mails to its address', 'hunt.signups.all_mail': 'showed an AutoAi run other mails', 'hunt.signups.refused': 'refused an AutoAi run a sign-up',
  'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
 
@@ -2360,7 +2360,7 @@
  function gmailCard(s, problem) {
  const alert = (html, kind) => `<p class="st-note is-${kind}" role="alert">${html}</p>`;
  const gmail = (r) => row({ key: 'gmail', tile: icon('mail'), name: 'Gmail', ...r });
- if (!s.engine) return gmail({ about: 'The hunt engine is not set up, so no hunt can sign up anywhere.' });
+ if (!s.engine) return gmail({ about: 'The AutoAi engine is not set up, so no run can sign up anywhere.' });
  const here = gmailRedirectOK();
  const production = `set it to "In production" under ${link('https://console.cloud.google.com/auth/audience', 'Audience')}`;
  const connect = s.accounts.length ? 'Add another' : 'Connect with Google';
@@ -2368,23 +2368,23 @@
  if (!s.allowed) out += alert('Sign-ups are switched off on the server (AUTOAR_HUNT_ALLOW_SENSITIVE).', 'warn');
  if (!here) out += alert('Google sends a browser back only to an https address with a domain name, or to localhost. Open AutoAR there to connect.', 'warn');
  out += gmail({
- about: `Hunts sign up with addresses of these mailboxes, and ${s.all_mail ? 'may read all mail in them' : 'read only the mails to those addresses'}.`,
+ about: `AutoAi runs sign up with addresses of these mailboxes, and ${s.all_mail ? 'may read all mail in them' : 'read only the mails to those addresses'}.`,
  ...(here && { edit: gmailClientForm(s), ...(s.client_set ? { act: button(connect, 'connectGmail()', 'btn-primary'), open: 'Change Google app' } : { open: connect, cls: 'btn-primary' }) }),
  });
  const aliases = s.aliases || [];
  const names = row({
  key: 'researcher', name: 'Researcher addresses', open: aliases.length ? 'Edit' : 'Add',
- about: aliases.length ? escValue(aliases.join(', ')) : 'Hunts on HackerOne, Bugcrowd and Intigriti can sign up with your address there.',
+ about: aliases.length ? escValue(aliases.join(', ')) : 'AutoAi runs on HackerOne, Bugcrowd and Intigriti can sign up with your address there.',
  edit: fields(field({ id: 'gmail-aliases', label: 'Your addresses at the platforms', value: aliases.join(', '), hint: 'you@wearehackerone.com, you@bugcrowdninja.com, you@intigriti.me' }))
- + note('With several at one platform, a hunt uses the first, or the one chosen in New hunt. The platform has to forward them to one of the mailboxes above, or hunts never see the confirmation mails.') + actions(saveButton('saveGmailAliases()', 'Save')),
+ + note('With several at one platform, an AutoAi run uses the first, or the one chosen in New AutoAi run. The platform has to forward them to one of the mailboxes above, or runs never see the confirmation mails.') + actions(saveButton('saveGmailAliases()', 'Save')),
  });
  // One that is on can always be switched off, also with no account left.
  const allMail = !s.accounts.length && !s.all_mail ? '' : row({
- key: 'all-mail', name: 'Hunts may read all mail', open: 'Details',
+ key: 'all-mail', name: 'AutoAi runs may read all mail', open: 'Details',
  about: s.all_mail ? 'Every mail, also login codes and password resets of other accounts.' : 'Only mails to addresses AutoAR gave them.',
- edit: note('<b>On:</b> every hunt with Email inbox can read every mail in the connected mailboxes, also login codes and password resets of other accounts. What it reads goes to the AI models and stays in the hunt. Members can open hunts and tell them what to do, so they can read all this mail too. Mails from the bounty platforms and from Google stay hidden.')
- + note('<b>Off:</b> a hunt reads only mails to addresses AutoAR gave it.'),
- end: switchBox('Hunts may read all mail', s.all_mail, 'saveGmailAllMail(this)'),
+ edit: note('<b>On:</b> every AutoAi run with Email inbox can read every mail in the connected mailboxes, also login codes and password resets of other accounts. What it reads goes to the AI models and stays in the run. Members can open runs and tell them what to do, so they can read all this mail too. Mails from the bounty platforms and from Google stay hidden.')
+ + note('<b>Off:</b> an AutoAi run reads only mails to addresses AutoAR gave it.'),
+ end: switchBox('AutoAi runs may read all mail', s.all_mail, 'saveGmailAllMail(this)'),
  });
  return out + s.accounts.map((a, i) => row({
  name: escValue(a.address), chips: a.ended ? chip('Ended', 'bad') : chip('Connected', 'ok'),
@@ -2439,7 +2439,7 @@
      const s = await window.apiPost('/api/settings/gmail/aliases', { aliases: document.getElementById('gmail-aliases').value });
      saved('gmail-aliases');
      showGmail(s);
-     window.showToast('success', 'Saved', 'New hunts sign up with them.');
+     window.showToast('success', 'Saved', 'New AutoAi runs sign up with them.');
    } catch (e) {
      window.showToast('error', 'Not saved', e.message);
    }
@@ -2450,7 +2450,7 @@
    box.disabled = true;
    try {
      showGmail(await window.apiPost('/api/settings/gmail/all-mail', { on }));
-     window.showToast('success', 'Saved', on ? 'Hunts with Email inbox may read all mail.' : 'Hunts read only mails to addresses AutoAR gave them.');
+     window.showToast('success', 'Saved', on ? 'AutoAi runs with Email inbox may read all mail.' : 'AutoAi runs read only mails to addresses AutoAR gave them.');
    } catch (e) {
      box.checked = !on;
      box.disabled = false;
@@ -2460,7 +2460,7 @@
 
  async function disconnectGmail(i) {
    const { address, ended } = gmailShown.accounts[i];
-   if (!ended && !await window.uiConfirm(`Disconnect ${address}? Hunts can no longer read the mails to its addresses.`, { confirmLabel: 'Disconnect', danger: true })) return;
+   if (!ended && !await window.uiConfirm(`Disconnect ${address}? AutoAi runs can no longer read the mails to its addresses.`, { confirmLabel: 'Disconnect', danger: true })) return;
    try {
      showGmail(await window.apiDelete('/api/settings/gmail?address=' + encodeURIComponent(address)));
    } catch (e) {

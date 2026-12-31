@@ -25,7 +25,7 @@ test("a question of a worker is shown with a way to answer it", () => {
 test("a question leaves the banner where the open session shows it", () => {
   assert.equal(show("intent:9", "intent:9"), "");
   const html = show("main:0", "main:0"); // no session holds what the whole hunt waits for
-  assert.match(html, /The hunt waits for your answer:/);
+  assert.match(html, /The AutoAi run waits for your answer:/);
   assert.match(html, /Which code did you get\?/);
   assert.doesNotMatch(html, /<button/);
 });

@@ -48,15 +48,32 @@ const (
 	browserHostsMax      = 200 // hosts in one request
 	browserLinkPagePath  = "/browser-link"
 
-	browserLinkGone = "This browser is not linked to a hunt any more. Link it again with a new code from AutoAR."
+	browserLinkGone = "This browser is not linked to an AutoAi run any more. Link it again with a new code from AutoAR."
 )
+
+// browserLinkExtensionAuth lets a valid MCP token fetch the extension, as /mcp accepts it.
+// Everyone else signs in as usual.
+func browserLinkExtensionAuth(auth gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		scheme, tok, _ := strings.Cut(c.GetHeader("Authorization"), " ")
+		if strings.EqualFold(scheme, "Bearer") {
+			if role, _, ok := mcpAuthenticate(strings.TrimSpace(tok)); ok {
+				c.Set("auth_sub", "mcp")
+				c.Set("auth_role", role)
+				c.Next()
+				return
+			}
+		}
+		auth(c)
+	}
+}
 
 func registerBrowserLinkRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	g := r.Group("/api/hunt/engine/browser-links", auth)
 	g.POST("", apiBrowserLinkCode)
 	g.GET("", apiBrowserLinks)
 	g.DELETE("/:id", apiBrowserLinkRemove)
-	r.GET("/api/browser-link/extension", auth, apiBrowserLinkExtension)
+	r.GET("/api/browser-link/extension", browserLinkExtensionAuth(auth), apiBrowserLinkExtension)
 	r.GET(browserLinkPagePath, browserLinkPage)
 	r.GET(browserLinkPagePath+"/:file", browserLinkPage)
 
@@ -88,10 +105,10 @@ type browserScope struct {
 }
 
 func (s browserScope) hunt(task int64) gin.H {
-	return gin.H{"id": task, "name": cmp.Or(s.Name, "Hunt "+strconv.FormatInt(task, 10))}
+	return gin.H{"id": task, "name": cmp.Or(s.Name, "AutoAi run "+strconv.FormatInt(task, 10))}
 }
 
-var errNoBrowserHunt = errors.New("the hunt does not exist any more")
+var errNoBrowserHunt = errors.New("the AutoAi run does not exist any more")
 
 // askBrowserScope asks the engine about a hunt and which of the hosts are in its scope.
 func askBrowserScope(ctx context.Context, task int64, hosts []string) (s browserScope, err error) {
@@ -104,7 +121,7 @@ func askBrowserScope(ctx context.Context, task int64, hosts []string) (s browser
 		return s, errNoBrowserHunt
 	}
 	if err == nil && len(s.In) != len(hosts) {
-		err = errors.New("the hunt engine did not answer for every host")
+		err = errors.New("the AutoAi engine did not answer for every host")
 	}
 	if s.Sites == nil {
 		s.Sites = []string{}
@@ -116,9 +133,9 @@ func askBrowserScope(ctx context.Context, task int64, hosts []string) (s browser
 func noBrowserScope(err error) *huntError {
 	log.Printf("[browser-link] scope: %v", err)
 	if errors.Is(err, huntengine.ErrOff) {
-		return huntRefuse(http.StatusServiceUnavailable, "The hunt engine is not set up.")
+		return huntRefuse(http.StatusServiceUnavailable, "The AutoAi engine is not set up.")
 	}
-	return huntRefuse(http.StatusBadGateway, "The hunt engine does not answer right now.")
+	return huntRefuse(http.StatusBadGateway, "The AutoAi engine does not answer right now.")
 }
 
 // ── For the hunt's page ──────────────────────────────────────────────────────
@@ -134,16 +151,16 @@ func browserLinkHunt(ctx context.Context, c *gin.Context, task int64) (s browser
 	if ae := (*huntengine.APIError)(nil); errors.As(err, &ae) {
 		switch ae.Status {
 		case http.StatusNotFound:
-			return s, huntRefuse(http.StatusNotFound, "This hunt does not exist.")
+			return s, huntRefuse(http.StatusNotFound, "This AutoAi run does not exist.")
 		case http.StatusForbidden:
-			return s, huntRefuse(http.StatusForbidden, "You may not link a browser to this hunt.")
+			return s, huntRefuse(http.StatusForbidden, "You may not link a browser to this AutoAi run.")
 		}
 	}
 	if err == nil {
 		s, err = askBrowserScope(ctx, task, nil)
 	}
 	if errors.Is(err, errNoBrowserHunt) {
-		return s, huntRefuse(http.StatusNotFound, "This hunt does not exist.")
+		return s, huntRefuse(http.StatusNotFound, "This AutoAi run does not exist.")
 	}
 	if err != nil {
 		return s, noBrowserScope(err)
@@ -154,7 +171,7 @@ func browserLinkHunt(ctx context.Context, c *gin.Context, task int64) (s browser
 func auditBrowserLink(actor string, task int64, action, detail string) {
 	hunt := "hunt " + strconv.FormatInt(task, 10)
 	if task < 0 {
-		hunt = "new hunt"
+		hunt = "new AutoAi run"
 	}
 	auditActor(actor, "hunt.browser."+action, hunt, detail)
 }
@@ -175,7 +192,7 @@ func apiBrowserLinkCode(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<12)
 	if err := c.ShouldBindJSON(&in); err != nil || in.Task <= 0 && in.Handle == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Name the hunt."})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Name the AutoAi run."})
 		return
 	}
 	name := hitText(in.Name)
@@ -201,9 +218,9 @@ func apiBrowserLinkCode(c *gin.Context) {
 	if herr == nil {
 		switch {
 		case s.State == "over":
-			herr = huntRefuse(http.StatusConflict, "This hunt is over.")
+			herr = huntRefuse(http.StatusConflict, "This AutoAi run is over.")
 		case len(s.Sites) == 0:
-			herr = huntRefuse(http.StatusConflict, "This hunt has no scope, so AutoAR cannot tell which sites a browser may send.")
+			herr = huntRefuse(http.StatusConflict, "This AutoAi run has no scope, so AutoAR cannot tell which sites a browser may send.")
 		}
 	}
 	if herr != nil {
@@ -216,7 +233,7 @@ func apiBrowserLinkCode(c *gin.Context) {
 		return
 	}
 	if len(links) >= db.BrowserLinksMax {
-		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("This hunt has %d linked browsers. Remove one first.", db.BrowserLinksMax)})
+		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("This AutoAi run has %d linked browsers. Remove one first.", db.BrowserLinksMax)})
 		return
 	}
 	who := firstNonEmptyStr(currentUsername(c), "admin")
@@ -292,7 +309,7 @@ func apiBrowserLinks(c *gin.Context) {
 	} else {
 		task, err := strconv.ParseInt(c.Query("task"), 10, 64)
 		if err != nil || task <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Name the hunt."})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Name the AutoAi run."})
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), browserLinkWait)
@@ -455,7 +472,7 @@ func claimBrowserLink(c *gin.Context) {
 		wrong()
 		return
 	case errors.Is(err, db.ErrBrowserLinksFull):
-		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("This hunt has %d linked browsers. Remove one on its page first.", db.BrowserLinksMax)})
+		c.JSON(http.StatusConflict, gin.H{"error": fmt.Sprintf("This AutoAi run has %d linked browsers. Remove one on its page first.", db.BrowserLinksMax)})
 		return
 	case err != nil:
 		browserLinkDBError(c, err)
@@ -517,17 +534,17 @@ func linkedHunt(ctx context.Context, c *gin.Context, l *db.BrowserLink, hosts []
 	}
 	switch {
 	case errors.Is(err, errNoBrowserHunt) || err == nil && s.Created != l.Hunt.Created:
-		endBrowserLink(*l, "the hunt does not exist any more")
+		endBrowserLink(*l, "the AutoAi run does not exist any more")
 		c.JSON(http.StatusUnauthorized, gin.H{"error": browserLinkGone})
 	case err != nil:
 		huntAnswer(c, 0, nil, noBrowserScope(err))
 	case s.State == "over":
-		endBrowserLink(*l, "the hunt is over")
+		endBrowserLink(*l, "the AutoAi run is over")
 		if c.Request.Method == http.MethodGet { // told once, the next request gets a 401
 			c.JSON(http.StatusOK, browserLinkAnswer(*l, s))
 			return s, false
 		}
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "The hunt is over, so this browser is not linked to it any more."})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "The AutoAi run is over, so this browser is not linked to it any more."})
 	default:
 		return s, true
 	}
@@ -641,7 +658,7 @@ func browserLinkSession(c *gin.Context) {
 		if err := db.DropBrowserLinkSite(l.ID, site); err != nil { // from before the scope changed
 			log.Printf("[browser-link] %v", err)
 		}
-		c.JSON(http.StatusForbidden, gin.H{"error": site + " is not in the scope of this hunt."})
+		c.JSON(http.StatusForbidden, gin.H{"error": site + " is not in the scope of this AutoAi run."})
 		return
 	}
 	inScope := map[string]bool{}
@@ -775,7 +792,7 @@ func browserLinkTraffic(c *gin.Context) {
 		return
 	}
 	if l.Hunt.Planned() {
-		c.JSON(http.StatusConflict, gin.H{"error": "The hunt is not started yet. Record this tab again when it runs."})
+		c.JSON(http.StatusConflict, gin.H{"error": "The AutoAi run is not started yet. Record this tab again when it runs."})
 		return
 	}
 	taken := []json.RawMessage{}
@@ -828,11 +845,11 @@ func endBrowserLinks(now time.Time) error {
 		}
 		switch {
 		case errors.Is(err, errNoBrowserHunt) || err == nil && s.Created != l.Hunt.Created:
-			endBrowserLink(l, "the hunt does not exist any more")
+			endBrowserLink(l, "the AutoAi run does not exist any more")
 		case err != nil:
 			return nil // it is off or down, which is reported already
 		case s.State == "over":
-			endBrowserLink(l, "the hunt is over")
+			endBrowserLink(l, "the AutoAi run is over")
 		default:
 			for i, host := range hosts {
 				if s.In[i] {

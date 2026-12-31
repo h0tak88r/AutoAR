@@ -566,7 +566,7 @@ func huntCheckMCPServers(ctx context.Context, cl *huntengine.Client, servers []m
 			err = cl.JSON(ctx, http.MethodPost, "/api/mcp", s, nil)
 			why := "it asks before every call, and " + allowSensitiveEnv + "=1 is not set"
 			if own {
-				why = "it is AutoAR's own, which starts and approves hunts"
+				why = "it is AutoAR's own, which starts and approves AutoAi runs"
 			}
 			log.Printf("[hunt-engine] MCP server %v is off: %s", s["name"], why)
 		}

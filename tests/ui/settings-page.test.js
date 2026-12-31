@@ -125,8 +125,8 @@ test('Hunts leads to the settings of the hunt engine and says what each is for',
 test('a member token says that it reaches the hunts', async () => {
   const html = (await open()).html();
   const about = html.slice(html.indexOf('Member tokens')).match(/For another agent or a teammate:[^<]*/)[0];
-  for (const what of ['all but Users, MCP Server, Keys and Money', 'start hunts', 'delete them', 'delete findings']) assert.ok(about.includes(what), `${what}: ${about}`);
-  assert.match(html, /POST \/mcp<\/code>: findings, scans, hunts,/);
+  for (const what of ['all but Users, MCP Server, Keys and Money', 'start AutoAi runs', 'delete them', 'delete findings']) assert.ok(about.includes(what), `${what}: ${about}`);
+  assert.match(html, /POST \/mcp<\/code>: findings, scans, AutoAi runs,/);
 });
 
 test('no id is used twice, every label has its field, and every div is closed', async () => {

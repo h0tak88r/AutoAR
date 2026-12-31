@@ -51,6 +51,8 @@ export interface Task {
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
   auto_open_hosts?: boolean; // a new host that the hunt asks for opens without a person
+  no_accounts?: boolean; // the program allows no accounts: the run signs in nowhere
+  bug_hunt?: boolean; // the mode: true = Bug hunt (no lows), false = Pentest (every weakness)
   timeout_seconds?: number; // time limit; 0 = none
   cost?: HuntCost; // of its model calls; absent before the first one
 }
@@ -580,6 +582,17 @@ export interface Blocker {
 export interface BlockerHost {
   host: string;
   listed?: boolean; // the program's scope covers the host
+}
+
+// What a person answered to a blocker that is closed, and who said it, when.
+export interface AnsweredBlocker {
+  id: string;
+  kind: "fact" | "question" | "failed";
+  text: string;
+  answer: string;
+  at: string;
+  by?: string;
+  not_needed?: boolean;
 }
 
 // How many addresses for sign-ups a hunt has used, how many it may use, and the most a hunt can get.
@@ -2365,6 +2378,7 @@ export interface HuntTaskInput {
   platform: string;
   handle: string;
   targets: string[];
+  targets_only?: boolean; // false: the rest of the scope is covered too
   instructions: string;
   limits: string[];
   test_account_ids: number[];
@@ -2410,6 +2424,8 @@ export interface HuntScheduleBody extends Omit<HuntTaskInput, "targets" | "limit
   target_gate: boolean | null;
   turbo: boolean;
   auto_open_hosts?: boolean;
+  no_accounts?: boolean;
+  bug_hunt?: boolean;
 }
 
 export interface HuntSchedule {

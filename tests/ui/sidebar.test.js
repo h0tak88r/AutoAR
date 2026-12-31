@@ -78,11 +78,11 @@ test('the menu is one flat list without groups', () => {
 
 test('Quick hunts is in the AutoAi group behind the runs, and is a page of its own for members too', () => {
   const group = sidebar.slice(sidebar.indexOf('id="hunt-subnav"'), sidebar.indexOf('id="nav-test-accounts"'));
-  assert.deepEqual(Array.from(group.matchAll(/data-label="([^"]+)" role="menuitem"/g), (m) => m[1]), ['AutoAi runs', 'Quick hunts', 'Approvals', 'Evidence', 'Agents']);
-  assert.match(group, /<div class="nav-subitem" id="nav-quick-hunts" [^>]*>Quick hunts<span class="nav-badge" id="quick-hunts-badge" hidden><\/span><\/div>/);
+  assert.deepEqual(Array.from(group.matchAll(/data-label="([^"]+)" role="menuitem"/g), (m) => m[1]), ['AutoAi runs', 'Quick runs', 'Approvals', 'Evidence', 'Agents']);
+  assert.match(group, /<div class="nav-subitem" id="nav-quick-hunts" [^>]*>Quick runs<span class="nav-badge" id="quick-hunts-badge" hidden><\/span><\/div>/);
   const ui = (f) => fs.readFileSync(path.join(root, 'internal/api', f), 'utf8');
   assert.match(ui('ui/pages/app-config-state.js'), /VIEWS: \[[^\]]*'quick-hunts'/);
-  assert.match(ui('ui/pages/navigation-ui.js'), /'quick-hunts': 'Quick hunts'/);
+  assert.match(ui('ui/pages/navigation-ui.js'), /'quick-hunts': 'Quick runs'/);
   assert.match(ui('api.go'), /range \[\]string\{[^}]*"quick-hunts"/);
   assert.match(html, /<div class="view" id="view-quick-hunts">/);
   assert.doesNotMatch(ui('ui/pages/router-navigation.js') + ui('ui/pages/app-exports.js'), /quick-hunts/, 'closed to nobody');

@@ -338,22 +338,22 @@ func TestHuntStartAndEndAreToldOnce(t *testing.T) {
 	e.hunts[1]["running"] = true
 	check("one that goes on")
 	e.hunts[2] = huntRow(3, "Hunt Queued")
-	check("the start", "A hunt started\nHunt Queued"+page+"3")
+	check("the start", "An AutoAi run started\nHunt Queued"+page+"3")
 
 	e.hunts[0] = huntOver(1, "Hunt Before", "done", "seconds", 7830, "goals", 5, "goals_met", 4, "critical", 0, "high", 1, "medium", 2, "low", 0, "checks", 3)
-	check("the end", "A hunt ended\nHunt Before: ended after 2h11m. Goals met: 4 of 5. Findings: 1 high, 2 medium. Checks still open: 3."+page+"1")
+	check("the end", "An AutoAi run ended\nHunt Before: ended after 2h11m. Goals met: 4 of 5. Findings: 1 high, 2 medium. Checks still open: 3."+page+"1")
 	e.hunts[1] = huntOver(2, "Hunt Paused", "timeout", "seconds", 7200)
-	check("the time limit", "A hunt stopped by itself\nHunt Paused: stopped at its time limit, after 2h0m. Findings: none."+page+"2")
+	check("the time limit", "An AutoAi run stopped by itself\nHunt Paused: stopped at its time limit, after 2h0m. Findings: none."+page+"2")
 	e.hunts[2] = huntOver(3, "Hunt Queued", "timeout", "budget", true, "seconds", 600)
-	check("the budget", "A hunt stopped by itself\nHunt Queued: stopped because its budget is used up, after 10m. Findings: none."+page+"3")
+	check("the budget", "An AutoAi run stopped by itself\nHunt Queued: stopped because its budget is used up, after 10m. Findings: none."+page+"3")
 	e.hunts = append(e.hunts, huntOver(6, "Hunt Broken", "failed", "seconds", 5))
-	check("an error before its first round", "A hunt stopped by itself\nHunt Broken: stopped with an error, which its page names, after less than a minute. Findings: none."+page+"6")
+	check("an error before its first round", "An AutoAi run stopped by itself\nHunt Broken: stopped with an error, which its page names, after less than a minute. Findings: none."+page+"6")
 
 	// Run again it is a hunt like any other.
 	e.hunts = []map[string]any{huntRow(1, "Hunt Before")}
-	check("again", "A hunt started\nHunt Before"+page+"1")
+	check("again", "An AutoAi run started\nHunt Before"+page+"1")
 	e.hunts = []map[string]any{huntOver(1, "Hunt Before", "done", "seconds", 60)}
-	check("ended again", "A hunt ended\nHunt Before: ended after 1m. Findings: none."+page+"1")
+	check("ended again", "An AutoAi run ended\nHunt Before: ended after 1m. Findings: none."+page+"1")
 	e.hunts = nil // deleted
 	check("deleted")
 
@@ -363,7 +363,7 @@ func TestHuntStartAndEndAreToldOnce(t *testing.T) {
 	}
 	*sent = nil
 	huntUpdates(t)
-	if len(*sent) != 2 || !strings.HasPrefix((*sent)[0], "10 hunts started\nHunt New\n") || !strings.HasPrefix((*sent)[1], "10 hunts ended\nHunt Quick: ended") ||
+	if len(*sent) != 2 || !strings.HasPrefix((*sent)[0], "10 AutoAi runs started\nHunt New\n") || !strings.HasPrefix((*sent)[1], "10 AutoAi runs ended\nHunt Quick: ended") ||
 		!strings.HasSuffix((*sent)[0], "\nand 2 more\n/hunts") {
 		t.Errorf("many at once: %q", *sent)
 	}
@@ -373,10 +373,10 @@ func TestHuntStartAndEndAreToldOnce(t *testing.T) {
 func TestHuntThatPausedItselfIsTold(t *testing.T) {
 	e, sent := huntNewsTest(t, huntRow(7, "Hunt Acme"))
 	e.hunts[0]["running"] = false
-	e.questions = []map[string]any{{"id": "7-p1", "task_id": 7, "task": "Hunt Acme", "paused": true, "question": "Paused: no model has answered for 24 hours. Resume the hunt when the models work again."}}
+	e.questions = []map[string]any{{"id": "7-p1", "task_id": 7, "task": "Hunt Acme", "paused": true, "question": "Paused: no model has answered for 24 hours. Resume the run when the models work again."}}
 	huntUpdates(t)
 	huntUpdates(t)
-	if want := "A hunt paused itself\nHunt Acme: no model has answered for 24 hours. Resume the hunt when the models work again.\n/hunts/function/tasks/detail/?id=7"; len(*sent) != 1 || (*sent)[0] != want {
+	if want := "An AutoAi run paused itself\nHunt Acme: no model has answered for 24 hours. Resume the run when the models work again.\n/hunts/function/tasks/detail/?id=7"; len(*sent) != 1 || (*sent)[0] != want {
 		t.Errorf("%q\nwant %q", *sent, want)
 	}
 }

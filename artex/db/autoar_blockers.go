@@ -40,10 +40,12 @@ type Blocker struct {
 // once (needsPerson). ask is what the text of a question to a person starts with. A fact is
 // no longer open once a person answered it (AnswerBlocker), wrote to its intent, which goes
 // on in the same conversation, or closed that intent as not needed, or once a later result of
-// the hunt replaces it. While its intent asks a question, only the question is listed.
+// the hunt replaces it. Nor is one with the same need as another that a person closed as not needed,
+// nor one that wants an account in a hunt whose program allows none. While its intent asks a question, only the question is listed.
 func (s *ExplorationStore) Blockers(ctx context.Context, ask string) ([]Blocker, error) {
 	var task int64
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM tasks WHERE exploration_id=$1`, s.expID).Scan(&task); err != nil && err != sql.ErrNoRows {
+	var noAccounts bool
+	if err := s.db.QueryRowContext(ctx, `SELECT id, no_accounts FROM tasks WHERE exploration_id=$1`, s.expID).Scan(&task, &noAccounts); err != nil && err != sql.ErrNoRows {
 		return nil, err
 	}
 	hosts, err := s.db.HostAsks(ctx, task)
@@ -74,7 +76,7 @@ FROM exploration_nodes f
 LEFT JOIN LATERAL (SELECT i.id, i.state, i.payload FROM exploration_edges e JOIN exploration_nodes i ON i.id=e.src_id AND i.kind='intent'
   WHERE e.exploration_id=f.exploration_id AND e.rel='yields' AND e.dst_id=f.id ORDER BY i.id DESC LIMIT 1) i ON true
 WHERE f.exploration_id=$1 AND f.kind='fact' AND f.state='confirmed' AND f.payload->>'outcome'='blocked'
-  AND NOT EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=f.exploration_id AND h.kind='hint'
+  AND NOT EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=f.exploration_id AND h.kind='hint' AND h.payload->>'taken_back' IS NULL
     AND (h.payload->>'blocker'=f.id::text OR h.payload->'also' @> to_jsonb(f.id) OR h.payload->>'blocker'=i.id::text AND h.payload->>'not_needed'='true' AND h.created_at>f.created_at))
   AND NOT EXISTS (SELECT 1 FROM activity a WHERE a.exploration_id=f.exploration_id AND a.node_id=i.id
     AND (a.worker='user' AND a.created_at>f.created_at OR i.state='paused' AND starts_with(a.summary, $2)))
@@ -99,7 +101,13 @@ ORDER BY since DESC, 1 DESC LIMIT 1000`, s.expID, ask)
 	if err != nil {
 		return nil, err
 	}
-	out = slices.DeleteFunc(out, func(b Blocker) bool { return b.Kind == BlockerFact && settled[b.ID] })
+	answered, err := s.AnsweredBlockers(ctx, ask, 200)
+	if err != nil {
+		return nil, err
+	}
+	out = slices.DeleteFunc(out, func(b Blocker) bool {
+		return b.Kind == BlockerFact && (settled[b.ID] || notNeededBefore(answered, b) || noAccounts && b.WantsAccount())
+	})
 	return needsPerson(out, hosts), nil
 }
 
@@ -138,7 +146,7 @@ const blockerNodes = `(kind='fact' AND payload->>'outcome'='blocked'
 // (DeadEnds). $1 is the exploration. The hints come first, as there are few of them. The
 // OFFSET 0 and the ORDER BY keep PostgreSQL from reading all edges of a hunt for each intent
 // (deadEndsSQL).
-const personHelped = `EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=$1 AND h.kind='hint' AND h.payload->>'not_needed' IS NULL
+const personHelped = `EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=$1 AND h.kind='hint' AND h.payload->>'not_needed' IS NULL AND h.payload->>'taken_back' IS NULL
     AND EXISTS (SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.src_id=i.id AND e.rel='yields'
       AND (h.payload->>'blocker'=e.dst_id::text OR h.payload->'also' @> to_jsonb(e.dst_id))
       ORDER BY e.dst_id OFFSET 0)
@@ -197,8 +205,9 @@ VALUES ($1, 'hint', $2, 0, 'active', 'human')`, s.expID, string(raw)); err != ni
 	return tx.Commit()
 }
 
-// answersBlocker are the hints of the exploration $1 that answer the blocker $2.
-const answersBlocker = `exploration_id=$1 AND kind='hint' AND (payload->>'blocker'=$2::bigint::text OR payload->'also' @> to_jsonb($2::bigint))`
+// answersBlocker are the hints of the exploration $1 that answer the blocker $2, and that nobody
+// took back (ReopenBlocker).
+const answersBlocker = `exploration_id=$1 AND kind='hint' AND payload->>'taken_back' IS NULL AND (payload->>'blocker'=$2::bigint::text OR payload->'also' @> to_jsonb($2::bigint))`
 
 // BlockerAnswer tells when a person last answered the blocker id and who, "" when that was not
 // kept. at is zero for one that has no answer.

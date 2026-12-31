@@ -15,6 +15,7 @@ const { createTaskSheetReducer, initialCreateTaskSheetState } = await import(
 
 test("a new hunt asks for its hosts, also the one after a hunt that did not", () => {
   assert.equal(initialCreateTaskSheetState.form.autoOpenHosts, false);
+  assert.equal(initialCreateTaskSheetState.form.noAccounts, false);
   const actions = [
     { type: "openChanged", open: true },
     { type: "formFieldChanged", patch: { autoOpenHosts: true } },
@@ -30,4 +31,14 @@ test("the demo keeps the switch of a hunt as the server does", async () => {
   assert.equal(hunt.auto_open_hosts, false);
   assert.equal((await api.setTaskAutoOpenHosts(hunt.id, true)).auto_open_hosts, true);
   assert.equal((await api.setTaskAutoOpenHosts(hunt.id, false)).auto_open_hosts, false);
+  assert.equal(hunt.no_accounts, false);
+  assert.equal((await api.setTaskNoAccounts(hunt.id, true)).no_accounts, true);
+  assert.equal((await api.setTaskNoAccounts(hunt.id, false)).no_accounts, false);
+});
+
+test("a new run is a bug hunt, and the demo keeps the mode a person chooses", async () => {
+  assert.equal(initialCreateTaskSheetState.form.bugHunt, true);
+  const run = await api.createTask({ description: "plain", goal: "fixture", bugHunt: true });
+  assert.equal((await api.task(run.id)).bug_hunt, true);
+  assert.equal((await api.setTaskBugHunt(run.id, false)).bug_hunt, false);
 });

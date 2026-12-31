@@ -95,7 +95,7 @@ export function createLink(chrome, fetch, { onEnd, onChange }) {
     });
     local = { ...none(), link: { token: answer.token, name: name.trim(), hunt: answer.hunt, scope: answer.sites ?? [] } };
     await Promise.all([save(), watch()]);
-    await refresh().catch(() => {}); // the state of the hunt
+    await refresh().catch(() => {}); // the state of the AutoAi run
   }
 
   // refresh asks how the hunt is and what is in its scope now.
@@ -113,7 +113,7 @@ export function createLink(chrome, fetch, { onEnd, onChange }) {
     try {
       await call('DELETE', '');
     } catch (e) {
-      notice = `${e.message} Disconnect this browser on the hunt’s page as well.`;
+      notice = `${e.message} Disconnect this browser on the AutoAi run’s page as well.`;
     }
     if (local.link) await forget(notice);
   }
@@ -153,7 +153,7 @@ export function createLink(chrome, fetch, { onEnd, onChange }) {
         if (local.sites[host] === site) await drop(host);
         return;
       }
-      if (!covers(host)) throw failure('No longer in the hunt’s scope.');
+      if (!covers(host)) throw failure('No longer in the AutoAi run’s scope.');
       if (!(await chrome.permissions.contains({ origins: [originOf(site.pattern)] }))) {
         throw failure('Chrome does not allow this site any more. Remove it and switch it on again.');
       }
@@ -196,7 +196,7 @@ export function createLink(chrome, fetch, { onEnd, onChange }) {
 
   async function keep(host) {
     const pattern = covers(host);
-    if (!pattern) throw failure(`${host} is outside the hunt’s scope.`);
+    if (!pattern) throw failure(`${host} is outside the AutoAi run’s scope.`);
     local.sites[host] = { pattern, cookies: 0, strong: 0, gone: false, authorization: false, sent: 0, error: '' };
     await send(host);
     const site = local.sites[host];

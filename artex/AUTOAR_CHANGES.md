@@ -90,7 +90,16 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   history of every approval. `attachments` are files that the chat's upload took. `signups` marks a blocker about used-up sign-ups.
   A step whose blocker a person answered is not in the original's list of tried approaches (`db/dead_ends.go`), which tells the agents not
   to repeat them.
-  An answer keeps who gave it, and a second one to the same blocker is refused with the time and the name of the first.
+  An answer keeps who gave it, and a second one to the same blocker is refused with the time and the name of the first. An admin can take one back (`db/autoar_reopen.go`, `server/autoar_reopen.go`, `reopen` in the
+  same request): the hint of the old answer is used up and says so, and the planner reads that it no longer holds. A worker that records as blocked what a person answered
+  before gets that answer once, and a need that was closed as not needed is not listed again.
+- **Requests nobody can use** (`intercept/autoar_dead_name.go`, `intercept/autoar_ended.go`, `server/autoar_unreachable.go`, `server/autoar_ended_requests.go`): a host of the
+  program's own domains that has no DNS entry or a private address only is refused to the agent at once, and one of another domain when a person allows it, because a look-up
+  before that could carry data out. The waiting request of a tool call is closed when its intent ends; one for a host stays, since other intents may need it.
+- **Virtual hosts** (`intercept/autoar_virtual_host.go`): a request to an address in scope may carry a `Host` header or server name that is internal or that nobody owns.
+- **Checks for people** (`server/autoar_challenge.go`): a worker that records a fact as blocked by one is sent to the lent browser of the task first, once. Nothing solves such a check.
+- **Coverage cells that cannot be tested** (`agent/coverage_proof.go`, `agent/autoar_unreachable.go`): a surface may be an address range, and a host without a reachable address closes its
+  cells as `not_applicable` when the engine's own look-up says the same.
 - **Reservation of a host** (`intercept/autoar_lease_queue.go`, `server/autoar_lease.go`, `db/autoar_lease.go`): as in the original, one
   check at a time changes a host. There the first one keeps it until its run ends, because every tool call renews its lease. Here the
   others stand in line, and a holder that has sent no change for two minutes (`LeaseHandOver`), and has none running, passes it to the
@@ -134,6 +143,13 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   once with the checks and the pin of a click. The records show it as decided by `automatic`, and the activity of the task notes who switched it. What is
   excluded, blocked, private, always closed or AutoAR itself stays closed, and so does what a person refused; what a person closed again waits for a
   click. Whoever may approve a host may switch it on, and only while the scope guard runs.
+- **Two modes** (`tasks.bug_hunt`, `agent/autoar_bug_hunt.go`, `server/autoar_bug_hunt.go`, `db/autoar_switches.go`): off, which AutoAR's pages call Pentest, is the
+  original's way: every weakness is tested and recorded. In the mode Bug hunt the planner and the workers read, before the constraints, to leave out what can only end
+  in a low and to follow one only as a step to something worse; `report_finding` registers no low, unless its CVSS vector rates it higher; and no sweep of the
+  routes next to a finding starts from a low. The places in ARTEX's files: a line each in `agent/planner.go` and `agent/worker.go`, two in `agent/tools.go`. When the
+  mode cannot be read, everything is recorded. A person can change it while the task runs (`PATCH /api/tasks/{id}`), and its activity notes who did. AutoAR starts new runs as a Bug hunt.
+- **No accounts** (`tasks.no_accounts`, `agent/autoar_no_accounts.go`, `server/autoar_no_accounts.go`, `db/autoar_switches.go`): off for every AutoAi run until a person turns it on. The planner and
+  the workers then read that the program allows no accounts and test only what works without signing in; `signup_mail`, saved sign-ins, `browser_session` and a question to a person about an account answer one sentence, and a blocker that wants an account is not listed, while a question to a person stays possible. A person can change it while the task runs (`PATCH /api/tasks/{id}`), and its activity notes who did.
 - **What cannot work here** (`server/autoar_offer.go`): an agent is not offered `path_access` without the sandbox, and seven skills
   that lack a program, an MCP server or a private network. An MCP server that waits for its skill (`server/mcp_lazy.go`) counts as there.
   This is decided for each run; the tables and the skills stay the original's. `ghidra_*` without Ghidra the original leaves out itself. `GET /api/skills` says the reason in
@@ -239,7 +255,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   reports read are unpacked. They read "binary body" for every answer sent with gzip. The download keeps the bytes as sent.
 - **Uploads in parts** (`server/chunkupload.go`) keep the rules of an upload in one piece: a member writes only where he may, and a file
   that is there already stays the hunt's own.
-- **Wording**: pages, notes and errors a person reads say "hunt" where the original says "task".
+- **Wording**: pages, notes and errors a person reads say "AutoAi run" (or "run") where the original says "task"; code, comments, the API and what the agents read say "hunt".
 - **Small repairs**: deleting a finding of a hunt that is archived answers 409 and what to do, not 500. The bins that
   deleted at once ask first (`autoar-confirm-delete.tsx`): interception rules, agent triggers, notification channels, model
   profiles, custom tools, MCP servers, and the goals, constraints, scope, rules and test accounts of a hunt. Asset interception
@@ -372,5 +388,5 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 
 ## Database
 
-Our migrations are 0037 to 0043, 0050, 0058 to 0062, 0065 and 0066; those of the original from 0037 on follow as 0044 to 0049, 0051 to 0057, 0063 and
+Our migrations are 0037 to 0043, 0050, 0058 to 0062 and 0065 to 0068; those of the original from 0037 on follow as 0044 to 0049, 0051 to 0057, 0063 and
 0064 (`db/migrations/README.md`). The history of the coverage results keeps whether each was proven (`db/coverage_ledger.go`), for AutoAR.

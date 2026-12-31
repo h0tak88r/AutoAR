@@ -25,7 +25,7 @@
   // What the AI said when it looked at a scan's hit (the Look values of internal/db/finding_writeups.go).
   const LOOKS = { confirmed: 'AI: confirmed', not_this_bug: 'AI: not this bug', not_looked: 'AI: not looked at yet' };
   const REPEATS = { '': 'Does not repeat', daily: 'Every day', weekly: 'Every week', biweekly: 'Every 2 weeks', monthly: 'Every month', quarterly: 'Every 3 months', yearly: 'Every year' };
-  const GROUPS = { hunt: 'Hunt', program: 'Program', host: 'Host', severity: 'Severity', status: 'Status', report: 'Report' };
+  const GROUPS = { hunt: 'AutoAi run', program: 'Program', host: 'Host', severity: 'Severity', status: 'Status', report: 'Report' };
   // The labels links used before there were two columns.
   const STAGES = {
     not_reviewed: { status: ['pending'] }, reportable: { status: ['confirmed'], report: ['none', 'ready'] },
@@ -152,13 +152,13 @@
       + `<select data-fx-set="${kind}" data-id="${num(f.id)}" aria-label="${name}">${cur ? '' : '<option value="" selected>Not set</option>'}${options(choices(kind, cur), cur)}</select></span>`;
   }
   const programLabel = (p) => [p.platform === 'other' ? '' : p.platform, p.program].filter(Boolean).join(' ');
-  const huntName = (id, name) => name || `Hunt ${num(id)}`;
+  const huntName = (id, name) => name || `AutoAi run ${num(id)}`;
   // finder is who found it: a hunt or a scan, with the way there, a platform or a person.
   function finder(f) {
     const link = (href, attr, name) => `<a class="fx-by" href="${href}" ${attr} title="${esc(name)}" dir="auto">${esc(name)}</a>`;
     if (f.module === 'hunt') {
       const id = num(f.hunt_id);
-      return id && window.HuntEnginePage ? link(`/hunts/function/tasks/detail/?id=${id}`, `data-fx-hunt="${id}"`, huntName(id, f.hunt_name)) : esc(f.hunt_name || 'Hunt');
+      return id && window.HuntEnginePage ? link(`/hunts/function/tasks/detail/?id=${id}`, `data-fx-hunt="${id}"`, huntName(id, f.hunt_name)) : esc(f.hunt_name || 'AutoAi run');
     }
     const by = (f.collab && f.collab.reporter) || '';
     const name = by && `<span dir="auto" title="${esc(`Reported by ${by}`)}">${esc(by)}</span>`;
@@ -307,7 +307,7 @@
   function renderBars() {
     const n = (v) => (v === undefined ? '' : ` <span class="fx-n">${num(v).toLocaleString()}</span>`);
     const link = (key, name, count) => `<button type="button" class="fx-link" data-fx-tab="${key}" aria-pressed="${state.tab === key}">${name}${n(count)}</button>`;
-    paint(byId('fx-links'), `${state.tab ? link('', 'All findings') : ''}${link('submissions', 'Submissions', state.submissions)}${link('collabs', 'Collabs', state.collabs)}<a class="fx-link" href="/hunts/function/findings/" data-hunt-link>AutoAi hunt results</a>`);
+    paint(byId('fx-links'), `${state.tab ? link('', 'All findings') : ''}${link('submissions', 'Submissions', state.submissions)}${link('collabs', 'Collabs', state.collabs)}<a class="fx-link" href="/hunts/function/findings/" data-hunt-link>AutoAi run results</a>`);
     const picked = isList() ? state.picked.size : 0;
     byId('fx-bar').hidden = byId('fx-filters').hidden = !isList() || picked > 0;
     byId('fx-picked').hidden = !picked;
@@ -344,7 +344,7 @@
     const people = Object.fromEntries((state.facets.reporters || []).map((p) => [`reporter:${p.name}`, p.name]));
     if (/^reporter:/.test(state.finder) && !has(people, state.finder)) people[state.finder] = state.finder.slice(9);
     const { hunts: all, ...others } = FINDERS;
-    byId('fx-finder').innerHTML = `<option value="">Found by anyone</option><option value="hunts">${all}</option>${Object.keys(hunts).length ? `<optgroup label="One hunt">${options(hunts)}</optgroup>` : ''}${Object.keys(people).length ? `<optgroup label="One person">${options(people)}</optgroup>` : ''}${options(others)}`;
+    byId('fx-finder').innerHTML = `<option value="">Found by anyone</option><option value="hunts">${all}</option>${Object.keys(hunts).length ? `<optgroup label="One AutoAi run">${options(hunts)}</optgroup>` : ''}${Object.keys(people).length ? `<optgroup label="One person">${options(people)}</optgroup>` : ''}${options(others)}`;
     byId('fx-finder').value = state.finder;
     byId('fx-look').innerHTML = options({ '': 'AI: anything', ...LOOKS }, state.aiLook);
     byId('fx-look').value = state.aiLook;
@@ -376,14 +376,14 @@
   }
   function emptyText() {
     if (state.q || filters().length) return 'No finding matches. <button type="button" class="tri-link" data-fx="clear">Clear filters</button>';
-    return 'No findings yet. Finished scans and hunts bring them, or add one yourself.';
+    return 'No findings yet. Finished scans and AutoAi runs bring them, or add one yourself.';
   }
   const rows = () => (state.group ? [...state.opened.values()].flatMap((g) => g.items || []) : state.items);
   // One line for a group, and its findings below when it is open.
   function groupHTML(g, i) {
     const by = state.group;
     const [none, name] = {
-      hunt: ['Not from a hunt', huntName(g.key, g.name)], program: ['No program', programLabel({ platform: g.platform, program: g.name })], host: ['No host', g.key],
+      hunt: ['Not from an AutoAi run', huntName(g.key, g.name)], program: ['No program', programLabel({ platform: g.platform, program: g.name })], host: ['No host', g.key],
       severity: ['Not set', SEVERITIES[g.key]], status: ['', STATUSES[g.key]], report: ['', REPORTS[g.key]],
     }[by];
     const open = state.opened.get(g.key);
@@ -653,7 +653,7 @@
           <button type="button" class="btn btn-ghost btn-sm" data-fx="remind">Remind me</button>
           <button type="button" class="btn btn-ghost btn-sm" data-fx="discord">Send to Discord</button>
           <details class="eg-menu-wrap"><summary class="tk-icon-btn" aria-label="More">${icon('more', 16)}</summary>
-            <div class="eg-menu">${item('copy-link', 'Copy link')}${item('copy-id', 'Copy ID')}${huntPath(f) ? item('hunt', 'Open in hunt') : f.scan_id ? item('scan', 'Open scan') : ''}${item('share', 'Share with a collaborator')}${item('delete', 'Delete')}</div></details>
+            <div class="eg-menu">${item('copy-link', 'Copy link')}${item('copy-id', 'Copy ID')}${huntPath(f) ? item('hunt', 'Open the AutoAi run') : f.scan_id ? item('scan', 'Open scan') : ''}${item('share', 'Share with a collaborator')}${item('delete', 'Delete')}</div></details>
           <button type="button" class="tk-icon-btn" data-fx="close" aria-label="Close">${icon('close', 16)}</button>
         </header>
         <textarea class="fx-title" id="fx-title" data-fx-field="title" rows="1" maxlength="300" dir="auto" aria-label="Title">${esc(f.title)}</textarea>
@@ -685,9 +685,10 @@
       </aside>`;
   }
   // decoyHTML says over a report that the hunt doubts its own proof, until a person sets the
-  // status. Without a report the notes are shown, and they say it.
+  // status. Without a report the notes are shown, and they say it. The stored text says "in the hunt".
   function decoyHTML(f) {
-    const { provider, reason } = f.ai || {};
+    const { provider } = f.ai || {};
+    const reason = String(f.ai?.reason || '').replace('in the hunt', 'in the AutoAi run');
     return f.report_md && !f.bug_status_set && provider === 'autoar-hunt' && /\bdecoy\b/.test(reason) ? `<p class="fx-ready">${esc(reason)}</p>` : '';
   }
   const lookHTML = (f) => (lookChip(f) ? `<p class="fx-ready">${lookChip(f)} ${esc(f.ai_look_why)}</p>` : '');

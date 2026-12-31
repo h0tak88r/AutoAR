@@ -32,19 +32,30 @@ test("a program has no test accounts only once the answer says so", () => {
   assert.match(show(ProgramAccounts, { type: "accountsLoaded", accounts: [] }), /No test accounts saved/);
 });
 
+test("whether only the ticked assets count is asked once some are not ticked", () => {
+  const two = { type: "detailLoaded", detail: { ...detail, in_scope: ["a.example.com", "b.example.com"] } };
+  const untick = (...targets) => ({ type: "targetsTicked", targets, ticked: false });
+  assert.doesNotMatch(show(ProgramScope, two), /Only the ticked assets/);
+  assert.doesNotMatch(show(ProgramScope, two, untick("a.example.com", "b.example.com")), /Only the ticked assets/);
+  const some = show(ProgramScope, two, untick("a.example.com"));
+  assert.match(some, /Covers them and nothing else/);
+  const rest = show(ProgramScope, two, untick("a.example.com"), { type: "targetsOnlyTicked", ticked: false });
+  assert.match(rest, /covers the rest of the scope too/);
+});
+
 test("the mailbox is used only when its switch is on, and cannot be switched on without one", () => {
   const off = /aria-checked="false"[^>]* disabled=""/;
   assert.match(show(ProgramInbox), off);
   assert.match(show(ProgramInbox), /Loading/);
   const none = show(ProgramInbox, { type: "inboxLoaded", inbox: null });
   assert.match(none, off);
-  assert.match(none, /Could not check whether the hunt can sign up/);
+  assert.match(none, /Could not check whether the AutoAi run can sign up/);
   const inbox = { mailboxes: ["tester@example.com"], address: "", all_mail: false };
   const loaded = show(ProgramInbox, { type: "inboxLoaded", inbox });
   assert.match(loaded, /aria-checked="false"/);
   assert.doesNotMatch(loaded, off);
   assert.match(loaded, /tester@example\.com.*up to 5 test accounts with it/s);
-  assert.match(loaded, /Off: the hunt makes no test accounts itself/);
+  assert.match(loaded, /Off: the AutoAi run makes no test accounts itself/);
   const alias = { type: "inboxLoaded", inbox: { ...inbox, address: "hunter-7@wearehackerone.com" } };
   const on = show(ProgramInbox, alias, { type: "signupsTicked", ticked: true });
   assert.match(on, /up to 5 test accounts with hunter-7@wearehackerone\.com/);
