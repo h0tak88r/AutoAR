@@ -16,6 +16,13 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.32.0
+
+- **A lent Chrome works by itself:** the agents of a hunt open their tabs in a window of their own with a tab group that has the hunt's name, follow the tabs that a page opens, and can go on in a tab that you have open on a host in scope. They never close yours.
+- **Sign-in pages with a password manager:** Chrome kept the hunt away from every page with a frame of another extension. AutoAR Browser Link now empties those frames in the hunt's tabs.
+- **Fewer questions about the browser:** a Cloudflare check that passes by itself is no question any more, and a computer that sleeps is not taken for a browser that you switched off. When a check needs you, **Show** in the popup opens its tab.
+- **To do once:** download the extension again (1.3.0) from the hunt's page, reload it in Chrome, then switch **Let the hunt use this browser** off and on. Chrome asks for all sites.
+
 ## New in 7.31.0
 
 - **Quick hunts are full hunts:** a quick hunt ended with its first bug. It now covers all of the new address, for a wildcard every live host under it, and goes on after each finding. Only that address is on its list of what to test; the program's other hosts stay reachable for an API or a sign-in that it uses, and nothing opens that was closed before. One that has nothing more to try and waits for you gives its place to the next.

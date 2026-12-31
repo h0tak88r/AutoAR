@@ -5,12 +5,18 @@
 // listed, a click or key that would land in a frame is refused, and every answer names the check
 // that is on the page.
 
-import { hostOf } from './scope.js';
+import { emptyFrames } from './frames.js';
+import { EVERYWHERE, hostOf } from './scope.js';
+
+// ALL_SITES is what a loan from before this permission still needs.
+export const ALL_SITES = 'The person has to switch “Let the hunt use this browser” off and on again once, and to allow all sites.';
 
 const LIMITS = { read: [12_000, 300], step: [3_000, 120] }; // letters and elements in an answer
 const MOST_PICTURE = 2_500_000; // letters of a screenshot
 const LOAD = 10_000; // the longest it waits for a page
 const SOON = 500; // what a click sets off starts within this time
+const PASSES = 12_000; // Cloudflare's page before a site lets most browsers through by itself in this time
+const TRIES = 5; // to get to a page that holds a frame of another extension
 
 // These run in the tab, in a world of the extension's own, so the page does not see them. The
 // elements of the last look stay there, and an agent names one by its number.
@@ -20,7 +26,7 @@ const inPage = {
     const CHECKS = [
       ['reCAPTCHA', 'iframe[src*="/recaptcha/"]', '[name=g-recaptcha-response]'],
       ['hCaptcha', 'iframe[src*="hcaptcha.com"],.h-captcha', '[name=h-captcha-response]'],
-      ['Cloudflare', 'iframe[src*="challenges.cloudflare.com"],.cf-turnstile,#challenge-stage', '[name=cf-turnstile-response]'],
+      ['Cloudflare', 'iframe[src*="challenges.cloudflare.com"],.cf-turnstile,#challenge-stage,:has(> [name=cf-turnstile-response])', '[name=cf-turnstile-response]'],
       ['PerimeterX', '#px-captcha'],
       ['DataDome', 'iframe[src*="captcha-delivery.com"]'],
       ['Arkose', 'iframe[src*="arkoselabs.com"],iframe[src*="funcaptcha.com"]', '[name=fc-token]'],
@@ -45,7 +51,10 @@ const inPage = {
       return 'button';
     };
     const names = (el) => [el.getAttribute('aria-label'), el.labels?.[0]?.innerText, el.placeholder, el.matches('select') ? '' : el.innerText, el.title, el.alt, el.matches('input[type=submit],input[type=button]') ? el.value : '', el.name, el.id];
-    const checks = CHECKS.filter(([, shown, answer]) => all(shown).some((el) => visible(el) && !el.closest('.grecaptcha-badge')) && !(answer && all(answer).some((el) => el.value)));
+    const checks = CHECKS.filter(([, shown, answer]) => all(shown).some((el) => visible(el) && !el.closest('.grecaptcha-badge')) && !(answer && all(answer).some((el) => el.value))).map(([name]) => name);
+    // Cloudflare's page before a site. Its box is in a closed part of the page, where nothing finds it.
+    const passes = [...document.scripts].some((el) => /\/cdn-cgi\/challenge-platform\/.*\/orchestrate\//.test(el.src) || el.textContent.includes('_cf_chl_opt'));
+    if (passes && !checks.includes('Cloudflare')) checks.push('Cloudflare');
 
     const found = all('a[href],button,input:not([type=hidden]),textarea,select,summary,[contenteditable=""],[contenteditable=true],[onclick],[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=combobox]')
       .filter((el) => visible(el) && !el.closest(WIDGETS) && !el.matches('input[name*=captcha i],input[id*=captcha i]'))
@@ -57,7 +66,8 @@ const inPage = {
       title: line(document.title),
       text: text.slice(0, maxText),
       more: text.length > maxText,
-      checks: checks.map(([name]) => name),
+      checks,
+      passes,
       elements: found.map((el, ref) => ({
         ref,
         kind: kindOf(el),
@@ -111,6 +121,8 @@ const inPage = {
   },
 
   inFrame: () => document.activeElement?.tagName === 'IFRAME',
+
+  loading: () => document.readyState === 'loading',
 };
 
 const KEYS = {
@@ -120,7 +132,15 @@ const KEYS = {
   Backspace: { code: 'Backspace', windowsVirtualKeyCode: 8 },
   ArrowDown: { code: 'ArrowDown', windowsVirtualKeyCode: 40 },
   ArrowUp: { code: 'ArrowUp', windowsVirtualKeyCode: 38 },
+  ArrowLeft: { code: 'ArrowLeft', windowsVirtualKeyCode: 37 },
+  ArrowRight: { code: 'ArrowRight', windowsVirtualKeyCode: 39 },
+  PageUp: { code: 'PageUp', windowsVirtualKeyCode: 33 },
+  PageDown: { code: 'PageDown', windowsVirtualKeyCode: 34 },
+  Home: { code: 'Home', windowsVirtualKeyCode: 36 },
+  End: { code: 'End', windowsVirtualKeyCode: 35 },
+  Delete: { code: 'Delete', windowsVirtualKeyCode: 46 },
 };
+const MOVES = ['goto', 'look', 'click', 'key', 'back', 'forward', 'reload'];
 const NO_ELEMENT = 'There is no such element on the page now. Read the page again for the numbers.';
 const IN_FRAME = 'A frame of another page lies there, as a CAPTCHA does. Only the person can use it.';
 const REFUSED = {
@@ -130,6 +150,10 @@ const REFUSED = {
   fixed: 'This element cannot be typed in.',
   choice: 'This choice has no such option. Its options are in the answer of read.',
 };
+
+const CLOSED = 'Chrome lets nobody into this page: it is a PDF, or it holds a frame of another extension, as a password manager puts one at a sign-in.';
+const NOT_ALLOWED = `${CLOSED} The extension can empty such a frame when it may. ${ALL_SITES}`;
+const isClosed = ({ message }) => /chrome-extension:\/\//.test(message);
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -141,6 +165,8 @@ export function createDriver(chrome, tabId, { covers, isOwn }) {
   let accept = false; // what the page asks with confirm() or prompt() in this step
   let dialog = null; // that is open
   let said = []; // by the page's dialogs since the last answer
+  let did = false; // the step has reached the page
+  let end = 0; // of the time that the step has
 
   const send = (method, params = {}) => chrome.debugger.sendCommand({ tabId }, method, params);
 
@@ -160,14 +186,30 @@ export function createDriver(chrome, tabId, { covers, isOwn }) {
   }
   const allowed = (url) => covers(hostOf(url)) !== '' && !isOwn(url);
 
+  // attach also gets into a page with frames of other extensions, which Chrome keeps closed. An
+  // error it leaves with is marked as closed then.
   async function attach() {
-    try {
-      await chrome.debugger.attach({ tabId }, '1.3');
-    } catch (e) {
-      await send('Page.getFrameTree').catch(() => { throw e; }); // from before Chrome stopped the worker
+    for (let tries = 1; ; tries++) {
+      try {
+        await chrome.debugger.attach({ tabId }, '1.3');
+        break;
+      } catch (e) {
+        if (isClosed(e)) await open(tries);
+        else if (await send('Page.getFrameTree').then(() => true, () => false)) break; // from before Chrome stopped the worker
+        else throw e;
+      }
     }
     await send('Page.enable');
     await send('Emulation.setFocusEmulationEnabled', { enabled: true }); // a tab in the back works like one in front
+  }
+
+  async function open(tries) {
+    const closed = (message) => Object.assign(new Error(message), { closed: true });
+    if (tries === TRIES) throw closed(CLOSED);
+    await emptyFrames(chrome, tabId).catch(async () => { // also at a page of Chrome's own, which stays closed
+      if (!(await chrome.permissions.contains({ origins: [EVERYWHERE] }))) throw closed(NOT_ALLOWED);
+    });
+    await wait(100 * tries);
   }
 
   function onEvent(source, method, params) {
@@ -192,12 +234,14 @@ export function createDriver(chrome, tabId, { covers, isOwn }) {
 
   async function settle() {
     await wait(SOON);
-    for (const end = Date.now() + LOAD; loading && Date.now() < end; ) await wait(100);
+    for (const until = Math.min(Date.now() + LOAD, end); loading && Date.now() < until; ) await wait(100);
   }
 
-  // run does one step and answers with the page as it is then.
-  async function run(step) {
+  // run does one step until the time until, and answers with the page as it is then.
+  async function run(step, until = Infinity) {
     busy = true;
+    did = false;
+    end = until;
     accept = step.accept === true;
     try {
       if (dialog) await answerDialog();
@@ -217,33 +261,60 @@ export function createDriver(chrome, tabId, { covers, isOwn }) {
     }
     const done = await act(step);
     if (done?.error) return { host, ...done };
-    // Where it is now, and the page of that place: it can go on in between.
+    let seen = await see(step);
+    // The check of Cloudflare's own page mostly passes without anybody. Then nobody is asked.
+    if (MOVES.includes(step.do)) {
+      for (const until = Math.min(Date.now() + PASSES, end); seen?.page.passes && Date.now() < until; ) {
+        await wait(1_000);
+        seen = await see(step).catch(() => seen); // the page is just going on
+        if (!seen?.page.passes) {
+          await settle();
+          seen = await see(step);
+        }
+      }
+    }
+    if (!seen) return { error: 'The step was done. The tab is on a page outside the hunt’s scope now: only the person can use that one. goto opens one in scope.' };
+    delete seen.page.passes;
+    return { ...done, ...seen };
+  }
+
+  // see is where the tab is now, and the page of that place: it can go on in between. It is
+  // nothing when that is outside the scope.
+  async function see(step) {
     const now = await whereNow();
     const page = now && (await inTab(inPage.look, ...(step.do === 'read' ? LIMITS.read : LIMITS.step)));
-    if (!now || !allowed(page.url)) return { error: 'The step was done. The tab is on a page outside the hunt’s scope now: only the person can use that one. goto opens one in scope.' };
-    return { host: hostOf(page.url), ...done, page };
+    return now && allowed(page.url) ? { host: hostOf(page.url), page } : null;
   }
 
   async function act({ do: what, url, ref, text = '', key, down }) {
     switch (what) {
       case 'read':
         return {};
+      case 'look': // what came of a step in whose middle Chrome sent the debugger away
+        for (const until = Math.min(Date.now() + LOAD, end); (await inTab(inPage.loading)) && Date.now() < until; ) await wait(200);
+        return settle();
       case 'goto': {
         if (!allowed(url)) return { error: `${hostOf(url) || 'This address'} is outside the hunt’s scope.` };
         const { errorText } = await send('Page.navigate', { url });
+        did = true;
         if (errorText) return { error: `Chrome could not open it: ${errorText}` };
         return settle();
       }
-      case 'back': {
+      case 'back':
+      case 'forward': {
         const { currentIndex, entries } = await send('Page.getNavigationHistory');
-        if (!allowed(entries[currentIndex - 1]?.url ?? '')) return { error: 'There is no page in scope to go back to.' };
-        await send('Page.navigateToHistoryEntry', { entryId: entries[currentIndex - 1].id });
+        const to = entries[currentIndex + (what === 'back' ? -1 : 1)];
+        if (!allowed(to?.url ?? '')) return { error: `There is no page in scope to go ${what} to.` };
+        did = true;
+        await send('Page.navigateToHistoryEntry', { entryId: to.id });
         return settle();
       }
       case 'reload':
+        did = true;
         await send('Page.reload');
         return settle();
       case 'scroll':
+        did = true;
         await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 200, y: 200, deltaX: 0, deltaY: down === false ? -700 : 700 });
         return wait(SOON);
       case 'screenshot': {
@@ -253,6 +324,7 @@ export function createDriver(chrome, tabId, { covers, isOwn }) {
       case 'key':
         if (!Object.hasOwn(KEYS, key)) return { error: `The keys are ${Object.keys(KEYS).join(', ')}.` };
         if (await inTab(inPage.inFrame)) return { error: IN_FRAME };
+        did = true;
         await press(key);
         return settle();
       case 'fill': {
@@ -261,11 +333,14 @@ export function createDriver(chrome, tabId, { covers, isOwn }) {
         if (how === 'type') await (text ? send('Input.insertText', { text }) : press('Backspace'));
         return wait(100);
       }
+      case 'hover':
       case 'click': {
         const at = await inTab(inPage.aim, ref);
         if (REFUSED[at]) return { error: REFUSED[at] };
         const mouse = { ...at, button: 'left', clickCount: 1 };
+        did = true;
         await send('Input.dispatchMouseEvent', { ...at, type: 'mouseMoved' });
+        if (what === 'hover') return wait(SOON);
         await send('Input.dispatchMouseEvent', { ...mouse, type: 'mousePressed', buttons: 1 });
         await send('Input.dispatchMouseEvent', { ...mouse, type: 'mouseReleased' });
         return settle();
@@ -280,5 +355,6 @@ export function createDriver(chrome, tabId, { covers, isOwn }) {
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key, ...KEYS[key], text: undefined });
   }
 
-  return { attach, onEvent, run };
+  // reached tells whether the last step has done something to the page, so that it is not done twice.
+  return { attach, onEvent, run, reached: () => did };
 }
