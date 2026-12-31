@@ -141,7 +141,7 @@ func (s *Server) autoarBrowserHint(w http.ResponseWriter, r *http.Request) {
 	}
 	hint := fmt.Sprintf("The operator's browser is signed in to %s as %q. In a work on that site, the tool browser_session gives the current cookies and Authorization header of this account, to test as that signed-in user. What the operator records in this browser is in the traffic of this task: traffic_search finds it.", req.Site, req.Account)
 	if req.Lent {
-		hint = fmt.Sprintf("The operator lends their own Chrome to this task, as %q. Workers open pages in scope there with the tool operator_browser, each in a tab of its own. It is for what their own browser cannot do: a site that turns automated browsers away, or a sign-in that is only there. A CAPTCHA there is for the operator to solve: ask with ask_operator.", req.Account)
+		hint = fmt.Sprintf("The operator lends their own Chrome to this task, as %q. Workers open pages in scope there by themselves with the tool operator_browser, in tabs of their own: nobody has to open or keep a tab for them. It is for what their own browser cannot do: a site that turns automated browsers away, or a sign-in that is only there. A CAPTCHA there is for the operator to solve: ask with ask_operator.", req.Account)
 	}
 	if status, err := s.hintTask(t, hint); err != nil {
 		writeErr(w, status, err.Error())

@@ -4,8 +4,7 @@
 // AutoAR. The sites' own Authorization headers are in chrome.storage.session, which Chrome
 // never writes to the disk.
 
-import { EVERYWHERE } from './agents.js';
-import { hidden, hostOf, originOf, patternFor, sentTo, wire } from './scope.js';
+import { EVERYWHERE, hidden, hostOf, originOf, patternFor, sentTo, wire } from './scope.js';
 
 const QUIET = 2_000; // a sign-in changes several cookies, one after the other
 const EVERY = 10_000; // at most one update of a site in this time

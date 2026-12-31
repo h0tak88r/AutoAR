@@ -67,6 +67,9 @@ func newLinkTest(t *testing.T) *linkTest {
 	t.Helper()
 	x := &linkTest{gmailTest: newGmailTest(t), e: newFakeEngine(t), logs: &bytes.Buffer{}}
 	x.e.tasks = []map[string]any{x.hunt(12), x.hunt(13)}
+	since := browserDrivesSince
+	browserDrivesSince = time.Time{} // AutoAR runs for long
+	t.Cleanup(func() { browserDrivesSince = since })
 	was := log.Writer()
 	log.SetOutput(x.logs)
 	t.Cleanup(func() { log.SetOutput(was) })

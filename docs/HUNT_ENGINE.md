@@ -811,11 +811,19 @@ Chrome for one entry of the hunt's scope at a time, when you press a button on a
   never recorded. The content of images and fonts, of answers that the page itself does not read,
   and frames of another site are left out, and bodies are cut at 256 KB.
 
-- **Let the hunt use this browser** lends the whole browser, until you switch it off. The agents of the hunt open tabs of their own in it,
-  one each and at most 8, and read, click and type there with the tool `operator_browser`. They use it where their own browser is turned
-  away, or where a sign-in exists only in yours. Lend a Chrome profile that you made for testing: the tabs have all its sign-ins.
-  - They open hosts in scope only. When a click leads elsewhere, they learn nothing of that page. Tabs that you opened are never touched.
-  - A CAPTCHA is yours to solve. They do not touch it and ask you; the extension's icon shows a **!**, and the popup names the host.
+- **Let the hunt use this browser** lends the whole browser, until you switch it off. The agents of the hunt open their tabs by themselves, at
+  most 8, in a window of their own with the tab group **AutoAR: name of the hunt**, and read, click and type there with the tool
+  `operator_browser`. You never have to open or keep a tab for them. They use it where their own browser is turned away, or where a
+  sign-in exists only in yours. Lend a Chrome profile that you made for testing: the tabs have all its sign-ins. Chrome asks you once, for all sites
+  (extension 1.3.0 or newer; one that was lent before needs the switch off and on again).
+  - They open hosts in scope only. When a click leads elsewhere, they learn nothing of that page. A tab that a page of theirs opens is theirs too.
+  - They can go on in a tab that you have open on a host in scope, for example where you signed in. They never close it or send it to another
+    address, and learn nothing of your other tabs.
+  - A CAPTCHA is yours to solve. They do not touch it and ask you: the tab comes to the front of the hunt's window, the extension's icon shows
+    a **!**, and **Show** in the popup brings you there. A check that passes by itself within some seconds, as Cloudflare's mostly does, is no question.
+  - Chrome keeps everybody away from a page with a frame of another extension, and a password manager puts one at each sign-in. In the hunt's tabs
+    AutoAR Browser Link empties those frames, so your password manager offers nothing there. A PDF cannot be read in these tabs.
+  - While your computer sleeps or Chrome is closed the hunt goes on without the browser, and does not ask you to switch it on.
   - What the tabs send lands in Traffic like a recorded tab.
   - These requests come from your computer, not through AutoAR. So the delete check, host rules for single addresses, the rate and the header
     that a program demands do not work on them. The agents are told to sign nobody out and to delete only what the hunt made.

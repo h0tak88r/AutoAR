@@ -133,6 +133,44 @@ func TestBrowserDrive(t *testing.T) {
 		t.Errorf("the extension's own words: %v", got)
 	}
 
+	// The tabs to go to: none that the hunt has no business with, whatever the extension says.
+	a = x.work(12, "", map[string]any{"work": 7, "do": "tabs"})
+	step = x.poll(token)
+	x.stepDone(token, step, map[string]any{"outside": 1, "tabs": []any{
+		map[string]any{"tab": 5, "url": "https://app.example.com/orders", "title": "Orders", "yours": true, "here": true},
+		map[string]any{"tab": 6, "url": "https://bank.example.net/", "title": "SECRET"},
+		map[string]any{"tab": 7, "url": "file:///SECRET", "title": "SECRET"},
+		map[string]any{"tab": 8, "url": "https://app.example.org@evil.example.net/", "title": "SECRET"},
+	}})
+	if got := <-a; got.out["error"] != nil || len(got.out["tabs"].([]any)) != 1 || got.out["outside"] != 1.0 || strings.Contains(fmt.Sprint(got.out), "SECRET") {
+		t.Errorf("the tabs: %v", got)
+	}
+	a = x.work(12, "", map[string]any{"work": 7, "do": "switch", "tab": 5})
+	if step = x.poll(token); step["tab"] != 5.0 || step["on"] != nil {
+		t.Errorf("a switch: %v", step)
+	}
+	x.stepDone(token, step, map[string]any{"host": "app.example.com", "page": page, "shown": "AutoAR: Hunt of 12"})
+	if got := <-a; got.out["shown"] != "AutoAR: Hunt of 12" {
+		t.Errorf("where the tab is: %v", got)
+	}
+	a = x.work(12, "", map[string]any{"work": 7, "do": "tabs"})
+	step = x.poll(token)
+	x.stepDone(token, step, nil)
+	<-a
+	a = x.work(12, "", map[string]any{"work": 7, "do": "show"})
+	if step = x.poll(token); step["on"] != "app.example.com" {
+		t.Errorf("after the list it is where it was: %v", step)
+	}
+	x.stepDone(token, step, map[string]any{"host": "app.example.com", "page": page})
+	<-a
+	a = x.work(12, "", map[string]any{"work": 7, "do": "close"})
+	step = x.poll(token)
+	x.stepDone(token, step, nil)
+	if got := <-a; got.code != http.StatusOK || got.out["error"] != nil {
+		t.Errorf("a closed tab is no error: %v", got)
+	}
+	x.refused("after the end of the tab", <-x.work(12, "", map[string]any{"work": 7, "do": "screenshot"}), "You have not seen a page")
+
 	// The switch goes off while a step is on its way, and another one waits.
 	a = x.work(12, "", open)
 	step = x.poll(token)
@@ -202,8 +240,18 @@ func TestBrowserDriveEnds(t *testing.T) {
 		t.Errorf("a step that nobody waits for: %v", step)
 	}
 	shorter(t, &browserDriveGrace, 0)
-	x.refused("a browser that asks no more", <-x.work(12, "", open), "No browser is lent")
+	x.refused("a browser that asks no more", <-x.work(12, "", open), "it has not answered for")
+	if l := x.links(12)[0].(map[string]any); l["lent"] != false || l["seen_seconds_ago"].(float64) > 60 {
+		t.Errorf("its line: %v", l)
+	}
+	dropBrowserDrive(x.links(12)[0].(map[string]any)["id"].(string))
+	x.refused("nobody lends it", <-x.work(12, "", open), "No browser is lent")
+	browserDrivesSince = time.Now()
+	x.refused("AutoAR has just started", <-x.work(12, "", open), "try again then")
+	x.refused("a hunt without a linked browser", <-x.work(13, "", open), "No browser is lent")
+	browserDrivesSince = time.Time{}
 	browserDriveGrace = time.Minute
+	x.poll(token)
 
 	for path, in := range map[string]any{"/api/browser-link/drive": map[string]any{}, "/api/browser-link/drive/done": map[string]any{"id": 1}} {
 		if code, _ := x.call("abl_wrong", "POST", path, in); code != http.StatusUnauthorized {

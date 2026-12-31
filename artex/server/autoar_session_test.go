@@ -315,7 +315,7 @@ func TestOperatorBrowser(t *testing.T) {
 	for args, why := range map[string]string{
 		`{"do":"goto","url":"https://evil.test/"}`: "not in the scope", `{"do":"goto","url":"https://careers.acme.test/"}`: "not in the scope", `{"do":"goto","url":"https://www.acme.test@evil.test/"}`: "full address",
 		`{"do":"goto","url":"file:///etc/passwd"}`: "full address", `{"do":"goto","url":"www.acme.test"}`: "full address", `{"do":"goto","url":"http://127.0.0.1/"}`: "not in the scope",
-		`{"do":"click"}`: "`ref`", `{"do":"key"}`: "`key`", `{"do":"dance"}`: "one of goto", `{}`: "one of goto", `{"do":7}`: "not valid",
+		`{"do":"click"}`: "`ref`", `{"do":"hover"}`: "`ref`", `{"do":"switch"}`: "`tab`", `{"do":"key"}`: "`key`", `{"do":"dance"}`: "one of goto", `{}`: "one of goto", `{"do":7}`: "not valid",
 	} {
 		if out, bad := call(args); !bad || !strings.Contains(out, why) || len(asked) != 0 {
 			t.Errorf("%s: %s, asked %v", args, out, asked)
@@ -327,6 +327,8 @@ func TestOperatorBrowser(t *testing.T) {
 		`{"do":"fill","ref":3,"text":"a@evil.test"}`:                                 `{"accept":false,"do":"fill","ref":3,"text":"a@evil.test","work":7}`,
 		`{"do":"scroll","up":true}`:                                                  `{"accept":false,"do":"scroll","down":false,"work":7}`,
 		`{"do":"read"}`:                                                              `{"accept":false,"do":"read","work":7}`,
+		`{"do":"goto","url":"https://www.acme.test/","new_tab":true}`:                `{"accept":false,"do":"goto","new_tab":true,"url":"https://www.acme.test/","work":7}`,
+		`{"do":"switch","tab":12}`:                                                   `{"accept":false,"do":"switch","tab":12,"work":7}`,
 	} {
 		asked = nil
 		out, bad := call(args)
@@ -341,6 +343,24 @@ func TestOperatorBrowser(t *testing.T) {
 	reply = `{"host":"www.acme.test","page":{"url":"https://www.acme.test/login","checks":["hCaptcha"]},"dialogs":[{"type":"alert","message":"Hi"}]}`
 	if out, bad := call(`{"do":"read"}`); bad || !strings.Contains(out, "(hCaptcha). Do not try to pass it: ask the operator with ask_operator to solve it on www.acme.test") || !strings.Contains(out, `"message":"Hi"`) {
 		t.Errorf("a check for people: %s", out)
+	}
+	reply = `{"host":"www.acme.test","page":{"url":"https://www.acme.test/login","checks":["Cloudflare"]},"shown":"AutoAR: Acme"}`
+	if out, bad := call(`{"do":"read"}`); bad || !strings.Contains(out, `the tab group "AutoAR: Acme", where this tab is in front`) {
+		t.Errorf("where the check is: %s", out)
+	}
+	reply = `{"tabs":[{"tab":5,"url":"https://www.acme.test/"}],"outside":1}`
+	if out, bad := call(`{"do":"tabs"}`); bad || !strings.HasPrefix(out, `The tabs in scope: [{"tab":5`) || !strings.Contains(out, "you cannot use: 1.") {
+		t.Errorf("the tabs: %s", out)
+	}
+	if out, bad := call(`{"do":"click","ref":1}`); bad || !strings.HasPrefix(out, "The page opened another tab.") {
+		t.Errorf("a tab that a page opened: %s", out)
+	}
+	reply = `{}`
+	if out, bad := call(`{"do":"tabs"}`); bad || out != "The tabs in scope: []" {
+		t.Errorf("no tabs: %s", out)
+	}
+	if out, bad := call(`{"do":"close"}`); bad || out != "Your tab is closed." {
+		t.Errorf("close: %s", out)
 	}
 	picture := "\xff\xd8\xff\xe0 a picture"
 	reply = `{"host":"www.acme.test","screenshot":"` + base64.StdEncoding.EncodeToString([]byte(picture)) + `"}`

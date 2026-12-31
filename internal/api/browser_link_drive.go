@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -21,14 +22,16 @@ import (
 // A linked browser that its person lends to the hunt: a switch in the extension, off at first.
 // Its agents then open tabs of their own there and work in them with the tool operator_browser
 // (artex/server/autoar_operator_browser.go). The extension asks here for their steps and brings
-// the results. An agent sees a page only when its host is in the hunt's scope, and it acts only on
-// the host it has seen last. A CAPTCHA is left to the person: the extension does not touch it.
+// the results. An agent sees a page only when its host is in the hunt's scope, and of the open tabs
+// only those of such a host. It acts only on the host it has seen last. A CAPTCHA is left to the
+// person: the extension does not touch it.
 //
 // Nothing of this is stored. After a restart of AutoAR the extension simply asks again.
 
 const (
 	browserDriveBody = 4 << 20 // a screenshot
 	browserDriveMost = 40      // steps that wait for one browser
+	browserDriveTabs = 40      // in one answer
 )
 
 // Shorter in tests.
@@ -36,10 +39,14 @@ var (
 	browserDrivePoll  = 20 * time.Second // Chrome stops an extension that waits 30 for an answer
 	browserDriveStep  = 50 * time.Second // the extension gives a page 30
 	browserDriveGrace = 10 * time.Second // between two requests of the extension
+	browserDriveBack  = time.Minute      // after a start of AutoAR the lent browsers are there again
 )
+
+var browserDrivesSince = time.Now()
 
 const (
 	browserDriveOff   = "No browser is lent to this hunt right now. Go on without one. When this work needs one, ask the operator with ask_operator to switch on Let the hunt use this browser in the extension AutoAR Browser Link."
+	browserDriveSoon  = "AutoAR has just started again. A browser that is lent to this hunt comes back within a minute: try again then. Do not ask the operator before that."
 	browserDriveTaken = "The operator took the browser back. Go on without it."
 	browserDriveLate  = "The browser did not answer in time. The step may still have been done: read the page before you repeat it."
 )
@@ -55,7 +62,9 @@ type browserStep struct {
 	Key    string `json:"key,omitempty"`
 	Down   *bool  `json:"down,omitempty"`
 	Accept bool   `json:"accept,omitempty"`
-	On     string `json:"on,omitempty"` // the host the agent has seen, for what acts on a page
+	Tab    int64  `json:"tab,omitempty"`     // for switch
+	NewTab bool   `json:"new_tab,omitempty"` // for goto: beside the tab that the work is in
+	On     string `json:"on,omitempty"`      // the host the agent has seen, for what acts on a page
 }
 
 // browserStepDone is what came of it.
@@ -66,6 +75,18 @@ type browserStepDone struct {
 	Page       json.RawMessage `json:"page,omitempty"`
 	Dialogs    json.RawMessage `json:"dialogs,omitempty"`
 	Screenshot string          `json:"screenshot,omitempty"`
+	Tabs       []browserTab    `json:"tabs,omitempty"`
+	Outside    int             `json:"outside,omitempty"` // tabs of the work on pages outside the scope
+	Shown      string          `json:"shown,omitempty"`   // the tab is in front, in the tab group of this name
+}
+
+// browserTab is a tab an agent can go to: one of its own, or one the person has open.
+type browserTab struct {
+	Tab   int64  `json:"tab"`
+	URL   string `json:"url"`
+	Title string `json:"title"`
+	Yours bool   `json:"yours"`
+	Here  bool   `json:"here"` // the one the agent is in
 }
 
 type browserStepAsk struct {
@@ -117,6 +138,18 @@ func browserIsLent(link string) bool {
 	defer browserDrives.Unlock()
 	d := browserDrives.of[link]
 	return d != nil && d.lent()
+}
+
+// browserAway says since when a lent browser has not asked for steps: its computer sleeps, or
+// Chrome is closed. It is nothing for one that nobody lends.
+func browserAway(link string) time.Duration {
+	browserDrives.Lock()
+	defer browserDrives.Unlock()
+	d := browserDrives.of[link]
+	if d == nil || d.seen.IsZero() || d.lent() {
+		return 0
+	}
+	return time.Since(d.seen)
 }
 
 // dropBrowserDrive ends the loan, and what agents wait for with it.
@@ -218,14 +251,38 @@ func browserLinkDriveDone(c *gin.Context) {
 		return
 	}
 	host := browserHost(done.Host)
+	done.Tabs = done.Tabs[:min(len(done.Tabs), browserDriveTabs)]
+	hosts := []string{host}
+	for _, t := range done.Tabs {
+		at := ""
+		if u, err := url.Parse(t.URL); err == nil && (u.Scheme == "https" || u.Scheme == "http") {
+			at = browserHost(u.Hostname())
+		}
+		hosts = append(hosts, at)
+	}
+	do := ""
+	browserDriveOf(l.ID, func(d *browserDrive) {
+		if a := d.given[done.ID]; a != nil {
+			do = a.step.Do
+		}
+	})
 	ctx, cancel := context.WithTimeout(c.Request.Context(), browserLinkWait)
 	defer cancel()
-	s, ok := linkedHunt(ctx, c, &l, []string{host})
+	s, ok := linkedHunt(ctx, c, &l, hosts)
 	if !ok {
 		return
 	}
+	var tabs []browserTab
+	for i, t := range done.Tabs {
+		if s.In[i+1] {
+			t.URL, t.Title = clipRunes(t.URL, 300), clipRunes(t.Title, 120)
+			tabs = append(tabs, t)
+		}
+	}
+	done.Tabs, done.Shown = tabs, clipRunes(done.Shown, 80)
+	noPage := do == "close" || do == "tabs" // they answer without one
 	if !s.In[0] {
-		if len(done.Page) > 0 || done.Error == "" {
+		if len(done.Page) > 0 || done.Error == "" && !noPage {
 			done.Error = "The tab is on a page outside the scope of this hunt now. goto opens one in scope."
 		}
 		host, done.Host, done.Page, done.Screenshot = "", "", nil, ""
@@ -236,8 +293,12 @@ func browserLinkDriveDone(c *gin.Context) {
 			return // nobody waits for it any more
 		}
 		delete(d.given, done.ID)
-		if d.at[a.step.Work] = host; host == "" || a.step.Do == "close" {
+		switch {
+		case do == "tabs": // it is where it was
+		case host == "" || do == "close":
 			delete(d.at, a.step.Work)
+		default:
+			d.at[a.step.Work] = host
 		}
 		a.answer <- done
 	})
@@ -287,7 +348,7 @@ func hintBrowserDrive(ctx context.Context, l db.BrowserLink) {
 // was not handed over.
 func (b browserStep) drive(ctx context.Context, link string) (done browserStepDone, why string) {
 	a := &browserStepAsk{step: b, answer: make(chan browserStepDone, 1)}
-	acts := !slices.Contains([]string{"goto", "read", "close"}, b.Do) // on a page that the agent has to have seen
+	acts := !slices.Contains([]string{"goto", "read", "tabs", "switch", "close"}, b.Do) // on a page that the agent has to have seen
 	browserDriveOf(link, func(d *browserDrive) {
 		switch {
 		case !d.lent():
@@ -342,8 +403,10 @@ func huntBrowserDrive(c *gin.Context) {
 		return
 	}
 	var lent, names []string
+	var away time.Duration
 	for _, l := range links {
 		if !browserIsLent(l.ID) {
+			away = max(away, browserAway(l.ID))
 			continue
 		}
 		names = append(names, l.Name)
@@ -354,6 +417,12 @@ func huntBrowserDrive(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	refuse := func(why string) { c.JSON(http.StatusConflict, gin.H{"error": why}) }
 	switch {
+	case len(names) == 0 && away > 0:
+		refuse(fmt.Sprintf("The operator lends a browser to this hunt, but it has not answered for %s: its computer sleeps, or Chrome is closed. Go on without it and try again later. Do not ask the operator to switch it on: it is on.", away.Round(time.Second)))
+		return
+	case len(names) == 0 && len(links) > 0 && time.Since(browserDrivesSince) < browserDriveBack:
+		refuse(browserDriveSoon)
+		return
 	case len(names) == 0:
 		refuse(browserDriveOff)
 		return

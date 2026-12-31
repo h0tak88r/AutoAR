@@ -211,7 +211,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   The page of a hunt links a browser under Credentials (`web/src/app/(main)/function/tasks/detail/_components/linked-browsers.tsx`).
 - **Lent browser** (`server/autoar_operator_browser.go`): the operator can let the workers of a hunt work in their own Chrome, with a switch in
   the same extension. The tool `operator_browser` hands one step at a time to AutoAR, which gives it to the extension and gives back the page, on
-  hosts in scope only. The target gate reads the address that `goto` opens as it does for `WebFetch` (`intercept/target_extract.go`). A CAPTCHA is left to
+  hosts in scope only. A work has tabs of its own there and can go on in one that the operator has open in scope (`tabs`, `switch`). The target gate reads the address that `goto` opens as it does for `WebFetch` (`intercept/target_extract.go`). A CAPTCHA is left to
   the person. These requests do not come through the recording proxy, so the delete guard, the pace and the identity header do not see them.
 - **CAPTCHA solver** (`server/autoar_captcha.go`): the workers of every hunt have one more tool, `captcha_solve`, for a CAPTCHA
   that is really shown or a form that really refuses the answer on a page in scope. It asks AutoAR to solve it (`POST /internal/hunt/captcha-solve`,

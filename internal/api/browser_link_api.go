@@ -317,7 +317,8 @@ func apiBrowserLinks(c *gin.Context) {
 			}
 			out = append(out, gin.H{"id": l.ID, "name": l.Name, "browser": l.Browser, "sites": sites,
 				"linked_at": l.LinkedAt.UTC().Format(time.RFC3339), "last_seen": l.LastSeen.UTC().Format(time.RFC3339),
-				"connected": time.Since(l.LastSeen) < browserLinkConnected, "lent": browserIsLent(l.ID)})
+				"seen_seconds_ago": max(0, int(time.Since(l.LastSeen).Seconds())), // an agent reads the time of day wrong
+				"connected":        time.Since(l.LastSeen) < browserLinkConnected, "lent": browserIsLent(l.ID)})
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"links": out})

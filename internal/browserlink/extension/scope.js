@@ -20,7 +20,10 @@ export function patternFor(scope, host) {
   return wildcards[0] ?? covering[0] ?? '';
 }
 
-// originOf is that entry as Chrome's permission.
+// EVERYWHERE is Chrome's permission for all sites.
+export const EVERYWHERE = '*://*/*';
+
+// originOf is an entry of the scope as Chrome's permission.
 export const originOf = (pattern) => `*://${pattern}/*`;
 
 // sentTo tells whether a browser sends cookie to host, whatever the path. A partitioned cookie
