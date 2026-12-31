@@ -26,7 +26,7 @@ func TestReportFindingWithoutItsFields(t *testing.T) {
 	ts := NewToolSet(nil, "")
 	ts.ts, ts.taskID = d.Exploration(task.ExplorationID), task.ID
 	notices := 0
-	ts.notifyFinding = func(int64, string) { notices++ }
+	ts.notifyFinding = func(int64, string, bool) { notices++ }
 	call := func(body string) string {
 		t.Helper()
 		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(body), nil)

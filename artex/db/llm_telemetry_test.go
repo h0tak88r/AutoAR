@@ -3,16 +3,40 @@ package db
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// filesBeforeTTFT are all migrations but the one that these tests are about: in AutoAR others
+// that lock the same table come after 0049, too.
+func filesBeforeTTFT(t *testing.T) fstest.MapFS {
+	t.Helper()
+	files := fstest.MapFS{}
+	names, err := fs.Glob(migrationsFS(), "*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if name == "llm_usage_ttft.sql" {
+			continue
+		}
+		b, err := fs.ReadFile(migrationsFS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[name] = &fstest.MapFile{Data: b}
+	}
+	return files
+}
+
 func openTimingUpgrade(t *testing.T, setup string) *DB {
 	t.Helper()
 	dsn := scratchDSN(t, "timing")
-	old, err := openWithMigrations(dsn, numberedFiles(t))
+	old, err := openWithMigrations(dsn, filesBeforeTTFT(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +55,7 @@ func openTimingUpgrade(t *testing.T, setup string) *DB {
 
 func TestLLMTimingUpgradeWithActiveReader(t *testing.T) {
 	dsn := scratchDSN(t, "timing_lock")
-	d, err := openWithMigrations(dsn, numberedFiles(t))
+	d, err := openWithMigrations(dsn, filesBeforeTTFT(t))
 	if err != nil {
 		t.Fatal(err)
 	}
