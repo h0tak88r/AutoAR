@@ -40,7 +40,7 @@ func hostAskText(scope TargetScope, toolName string, input []byte, t TargetReque
 	return "Title: Open " + t.Host + " for " + name + "\n" +
 		"Reason: " + strings.Join(strings.Fields(ask.Reason), " ") + "\n" +
 		"Scope: " + listed + "\n" +
-		"If you allow it: " + who + " alone can connect to " + t.Host + ", on " + ports + ". No other hunt gets it, and a private address stays closed.\n" +
+		"If you allow it: " + who + " alone can connect to " + t.Host + ", on " + ports + ". No other run gets it, and a private address stays closed.\n" +
 		"If you refuse it: The host stays closed, and " + name + " does not ask for it again.", true
 }
 

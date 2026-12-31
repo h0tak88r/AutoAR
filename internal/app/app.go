@@ -196,6 +196,10 @@ func StartAPI() error {
 		// Program announcements from the bug bounty platforms.
 		api.StartAnnouncementsSync()
 
+		// Reports that the operator's HackerOne programs disclosed (disable:
+		// DISCLOSURE_WATCH=off).
+		api.StartDisclosureWatch()
+
 		// Self health monitor: DB reachability, disk and memory, alerting
 		// Discord at most once an hour when a threshold is crossed.
 		api.StartHealthMonitor()

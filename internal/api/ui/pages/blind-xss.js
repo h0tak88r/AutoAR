@@ -31,7 +31,7 @@
    const data = (await window.apiFetch('/api/bxss/callbacks')) || {};
    huntCallbacks = data.callbacks || [];
    huntWaiting = data.waiting || 0;
-  } catch (e) { huntCallbacks = []; huntWaiting = 0; bxssError('Could not load the callbacks of hunts', e); }
+  } catch (e) { huntCallbacks = []; huntWaiting = 0; bxssError('Could not load the callbacks of AutoAi runs', e); }
  }
 
  async function loadPayloads() {
@@ -129,10 +129,10 @@
  function renderHuntCallbacks() {
   const waiting = huntWaiting === 1 ? '1 address waits for a first hit.' : `${huntWaiting} addresses wait for a first hit.`;
   return `<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
-    <h3 style="margin:0;font-size:14px;font-weight:600">From hunts</h3>
+    <h3 style="margin:0;font-size:14px;font-weight:600">From AutoAi runs</h3>
     <span style="color:var(--text-muted);font-size:12px">${waiting}</span>
    </div>
-   ${huntCallbacks.length ? huntCallbacks.map(renderHuntCallback).join('') : '<p style="color:var(--text-muted);font-size:13px">Nothing has arrived for a hunt yet.</p>'}`;
+   ${huntCallbacks.length ? huntCallbacks.map(renderHuntCallback).join('') : '<p style="color:var(--text-muted);font-size:13px">Nothing has arrived for an AutoAi run yet.</p>'}`;
  }
 
  function renderHuntCallback(cb) {
@@ -141,7 +141,7 @@
   return `<div style="padding:8px;border-radius:6px;border:1px solid var(--border);font-size:12px;margin-bottom:4px">
    <div style="display:flex;align-items:center;gap:8px">
     <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(huntHitText(best))}">${esc(huntHitText(best))}</span>
-    ${best.own ? '<span class="badge badge-muted" style="font-size:10px" title="The hunt opened it itself, so it proves nothing">Own test</span>' : ''}
+    ${best.own ? '<span class="badge badge-muted" style="font-size:10px" title="The AutoAi run opened it itself, so it proves nothing">Own test</span>' : ''}
     <a href="${esc(cb.link)}" style="color:var(--accent-cyan);white-space:nowrap">${esc(cb.hunt)}</a>
     <span style="color:var(--text-muted);white-space:nowrap;font-size:11px">${timeAgo(cb.last_hit)}</span>
    </div>

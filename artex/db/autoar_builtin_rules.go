@@ -88,7 +88,7 @@ WHERE task_id=$1 AND approved_by_operator AND NOT COALESCE(expanded,false) AND k
 	}
 	defer rows.Close()
 	for rows.Next() {
-		r := AssetInterceptRule{Enabled: true, Action: "allow", Note: "opened for this hunt"}
+		r := AssetInterceptRule{Enabled: true, Action: "allow", Note: "opened for this run"}
 		if err := rows.Scan(&r.Kind, &r.Pattern); err != nil {
 			return nil, err
 		}

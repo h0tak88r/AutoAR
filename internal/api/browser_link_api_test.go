@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
@@ -67,6 +68,9 @@ func newLinkTest(t *testing.T) *linkTest {
 	t.Helper()
 	x := &linkTest{gmailTest: newGmailTest(t), e: newFakeEngine(t), logs: &bytes.Buffer{}}
 	x.e.tasks = []map[string]any{x.hunt(12), x.hunt(13)}
+	since := browserDrivesSince
+	browserDrivesSince = time.Time{} // AutoAR runs for long
+	t.Cleanup(func() { browserDrivesSince = since })
 	was := log.Writer()
 	log.SetOutput(x.logs)
 	t.Cleanup(func() { log.SetOutput(was) })
@@ -766,7 +770,7 @@ func TestBrowserLinkEnds(t *testing.T) {
 	if code := x.put(token, in); code != http.StatusUnauthorized {
 		t.Errorf("a sign-in for a hunt that is over: %d", code)
 	}
-	ended("the hunt is over", token)
+	ended("the AutoAi run is over", token)
 
 	token = link()
 	x.e.tasks[0]["created_unix"] = 1_900_000_000 // the engine began again, the number came back
@@ -1059,5 +1063,90 @@ func TestBrowserLinkExtension(t *testing.T) {
 	t.Setenv("AUTOAR_PUBLIC_URL", "https://hooks.example.com")
 	if config, _ = get(); config["server"] != "http://autoar.example.com" {
 		t.Errorf("the dashboard is somewhere else: %v", config)
+	}
+}
+
+// An MCP token fetches the extension too; a person's sign-in is unchanged. No other route
+// takes an MCP token, no agent of a hunt gets in, and the zip holds no secret.
+func TestBrowserLinkExtensionWithMCPToken(t *testing.T) {
+	x := newSignupTest(t)
+	hunt := x.hunt()
+	const password = "fixture-" + "pppppp"
+	t.Setenv("AUTOAR_JWT_SECRET", "unit-test-secret-key-please-ignore")
+	t.Setenv("AUTOAR_API_AUTH_DISABLED", "")
+	t.Setenv("DASHBOARD_USER", "ann")
+	t.Setenv("DASHBOARD_PASSWORD", password)
+	resetAuthStateForTest()
+	t.Cleanup(resetAuthStateForTest)
+	pages := gin.New()
+	registerHuntEngineRoutes(pages, supabaseJWTAuth())
+	_, adminTok := mcpTestEngine(t)
+	_, memberTok := mcpMemberIssue(t, "agent")
+	cfg, err := huntengine.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, tok string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, nil)
+		r.Host = "autoar.example.com"
+		if tok != "" {
+			r.Header.Set("Authorization", "Bearer "+tok)
+		}
+		w := httptest.NewRecorder()
+		pages.ServeHTTP(w, r)
+		return w
+	}
+	for name, tok := range map[string]string{"admin": adminTok, "member": memberTok} {
+		w := do("GET", "/api/browser-link/extension", tok)
+		if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), "application/zip") {
+			t.Fatalf("%s MCP token: %d %s", name, w.Code, w.Body)
+		}
+		z, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, err := fs.ReadFile(z, "manifest.json"); err != nil {
+			t.Errorf("%s: manifest.json: %v", name, err)
+		}
+		raw, err := fs.ReadFile(z, "config.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config map[string]string
+		if err := json.Unmarshal(raw, &config); err != nil || len(config) != 1 || config["server"] != "http://autoar.example.com" {
+			t.Errorf("%s: config %q %v", name, raw, err)
+		}
+		for _, entry := range z.File {
+			b, err := fs.ReadFile(z, entry.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, secret := range []string{adminTok, memberTok, cfg.EngineToken(), hunt.grant, password, "unit-test-secret-key-please-ignore"} {
+				if strings.Contains(string(b), secret) {
+					t.Errorf("%s: the zip holds a secret in %s", name, entry.Name)
+				}
+			}
+		}
+	}
+	for what, tok := range map[string]string{"a wrong one": "not-a-token", "no token": "", "a hunt's grant": hunt.grant, "the engine's token": cfg.EngineToken()} {
+		if w := do("GET", "/api/browser-link/extension", tok); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: %d %s", what, w.Code, w.Body)
+		}
+	}
+	for name, tok := range map[string]string{"admin": adminTok, "member": memberTok} {
+		if w := do("GET", "/api/hunt/engine/browser-links", tok); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s MCP token on another route: %d %s", name, w.Code, w.Body)
+		}
+		if w := do("POST", "/api/browser-link/extension", tok); w.Code == http.StatusOK {
+			t.Errorf("%s MCP token by POST: %d", name, w.Code)
+		}
+	}
+	signed, err := issueLocalJWTTTL("ann", roleAdmin, tokenModeEnv, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := do("GET", "/api/browser-link/extension", signed); w.Code != http.StatusOK {
+		t.Errorf("a signed-in person: %d %s", w.Code, w.Body)
 	}
 }

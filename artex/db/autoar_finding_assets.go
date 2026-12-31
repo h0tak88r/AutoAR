@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 // AddFindingAssets links assets to a finding of the hunt and returns those it did not have.
@@ -24,7 +27,7 @@ func (s *ExplorationStore) AddFindingAssets(ctx context.Context, taskID, finding
 		err := tx.QueryRowContext(ctx, `SELECT f.node_id, COALESCE(f.asset_ids,'[]'::jsonb) FROM findings f
 JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=$3 WHERE f.id=$1 AND f.task_id=$2`, findingID, taskID, s.expID).Scan(&node, &raw)
 		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("the finding belongs to another hunt")
+			return errors.New("the finding belongs to another run")
 		} else if err != nil {
 			return err
 		}
@@ -54,4 +57,54 @@ JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=$3 WHERE f.id=$1
 		return nil, err
 	}
 	return added, nil
+}
+
+const (
+	alsoOn           = "\n\nAlso on: "
+	routeReportRunes = 2000  // what one route adds to the evidence
+	routesTotalRunes = 40000 // from here on a route is only listed
+)
+
+// AddFindingRoute notes that a finding of the hunt has its flaw on one more route: the summary
+// lists it, and the report that proved it goes to the end of the evidence. A route that the
+// finding has already is not added.
+func (s *ExplorationStore) AddFindingRoute(ctx context.Context, taskID, findingID int64, route, report string) (added bool, err error) {
+	route = truncateRunes(strings.ReplaceAll(strings.Join(strings.Fields(utf8Clean(route)), " "), ";", ","), 200)
+	err = s.db.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		added = false
+		if err := LockFindingEvidenceTx(tx, findingID, nil); err != nil {
+			return err
+		}
+		var node int64
+		var name, summary, evidence string
+		err := tx.QueryRowContext(ctx, `SELECT f.node_id, f.name, f.summary, f.evidence FROM findings f
+JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=$3 WHERE f.id=$1 AND f.task_id=$2`, findingID, taskID, s.expID).Scan(&node, &name, &summary, &evidence)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("the finding belongs to another run")
+		} else if err != nil {
+			return err
+		}
+		_, listed, some := strings.Cut(summary, alsoOn)
+		if route == "" || strings.Contains(name+" ", route+" ") || slices.Contains(strings.Split(listed, "; "), route) {
+			return nil
+		}
+		if some {
+			summary += "; " + route
+		} else {
+			summary = strings.TrimSpace(summary) + alsoOn + route
+		}
+		if utf8.RuneCountInString(evidence) < routesTotalRunes {
+			evidence = strings.TrimSpace(evidence + "\n\n### Also on " + route + " (" + time.Now().UTC().Format(time.DateOnly) + ")\n\n" + truncateRunes(utf8Clean(report), routeReportRunes))
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE findings SET summary=$2, evidence=$3 WHERE id=$1`, findingID, summary, evidence); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=jsonb_set(CASE WHEN jsonb_typeof(payload->'evidence')='object'
+	THEN jsonb_set(payload,'{evidence,poc}',to_jsonb($3::text)) ELSE payload END,'{summary}',to_jsonb($2::text)) WHERE id=$1`, node, summary, evidence); err != nil {
+			return err
+		}
+		added = true
+		return bumpEvidenceVersionTx(tx, findingID) // AutoAR copies a finding again when this moves
+	})
+	return added && err == nil, err
 }

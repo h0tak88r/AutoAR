@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -316,5 +317,114 @@ func TestCoverageNodeCitations(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("citations in %q = %v, want %v", text, got, want)
 		}
+	}
+}
+
+func TestCoverageSurfaceMatchesAddressRanges(t *testing.T) {
+	const cidr = "192.0.2.0/24"
+	surface := parseCoverageSurface(cidr, "")
+	for _, tc := range []struct {
+		name, request string
+		want          bool
+	}{
+		{"address in range", "https://192.0.2.7/orders", true},
+		{"network address", "https://192.0.2.0/", true},
+		{"address outside range", "https://192.0.3.7/orders", false},
+		{"name not an address", "https://example.com/orders", false},
+		{"bare address with port", "https://192.0.2.99:8443/x", true},
+	} {
+		if got := surface.requestedBy(tc.request, false); got != tc.want {
+			t.Errorf("%s: requestedBy(%q) = %v, want %v", tc.name, tc.request, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		scope factScopeTarget
+		text  string
+		want  bool
+	}{
+		{"scope host in range", factScopeTarget{hasScope: true, host: "192.0.2.7"}, "", true},
+		{"scope host outside range", factScopeTarget{hasScope: true, host: "192.0.3.7"}, "", false},
+		{"text names the range", factScopeTarget{}, "checked 192.0.2.0/24", true},
+		{"text names an address inside", factScopeTarget{}, "https://192.0.2.5/orders", true},
+		{"text names an address outside", factScopeTarget{}, "https://192.0.3.5/orders", false},
+		{"text names another range", factScopeTarget{}, "198.51.100.0/24", false},
+	} {
+		if got := surface.namedIn(tc.scope, tc.text); got != tc.want {
+			t.Errorf("%s: namedIn(%q) = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+	if s := parseCoverageSurface("https://192.0.2.7/orders", ""); s.within.IsValid() || s.host != "192.0.2.7" || s.path != "/orders" {
+		t.Errorf("a URL with an address is not a range: %+v", s)
+	}
+	if s := parseCoverageSurface("2001:db8::/32", ""); !s.within.IsValid() || !s.requestedBy("https://[2001:db8::1]/", false) || s.requestedBy("https://[2001:db9::1]/", false) {
+		t.Errorf("IPv6 range not matched")
+	}
+	if s := parseCoverageSurface("192.0.2.77/24", ""); !s.within.IsValid() || s.within.String() != "192.0.2.0/24" {
+		t.Errorf("host bits not masked: %+v", s)
+	}
+}
+
+// A host name with no address of its own cannot be tested; the server proves it
+// when the worker records not_applicable.
+func TestCoverageUnreachableHostClosesCellsPG(t *testing.T) {
+	const domain = "unreachable.acme.test"
+	const page = "https://" + domain + "/orders"
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("coverage unreachable", "test "+domain, db.TaskCreateOptions{TaskMode: db.TaskModeCoverage, CoverageRiskClasses: []string{"injection"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	s, as := d.Exploration(task.ExplorationID), d.Assets()
+	ts := NewToolSet(s, "worker-1")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(as, d.Companies())
+	if _, err := as.AddOperatorScope(task.ID, "root_domain", domain, "test scope"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"GET", "POST", "DELETE"} {
+		if _, err := as.UpsertEndpoint(db.UpsertEndpointReq{URL: page, Method: m, TaskID: task.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func() string {
+		t.Helper()
+		if _, _, err := as.RefreshFrontierFromTaskAssets(task.ID); err != nil {
+			t.Fatal(err)
+		}
+		var out string
+		if err := d.QueryRow(`SELECT string_agg(vector || '=' || state, ' ' ORDER BY vector COLLATE "C") FROM coverage_frontier WHERE task_id=$1 AND surface=$2`, task.ID, page).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	record := func() string {
+		t.Helper()
+		res := callGuardTool(t, ts.recordCoverage(), `{"surface":"`+page+`","risk_area":"injection","outcome":"not_applicable","reason":"no DNS record"}`)
+		if res.IsError {
+			return "ERROR " + res.Flatten()
+		}
+		return res.Flatten()
+	}
+	const untested = "http:delete=untested http:get=untested http:post=untested"
+	if out := record(); !strings.Contains(out, "stays open") || state() != untested {
+		t.Fatalf("without the check: %q, %s", out, state())
+	}
+	calls := 0
+	ts.SetUnreachable(func(_ context.Context, host string) string {
+		calls++
+		if host != domain {
+			t.Errorf("checked host %q, want %q", host, domain)
+		}
+		return "the host name has no DNS record"
+	})
+	out := record()
+	if !strings.Contains(out, "proven unreachable") || calls != 1 {
+		t.Fatalf("with the check: %q, calls %d", out, calls)
+	}
+	if got := state(); got != "http:delete=out_of_scope http:get=out_of_scope http:post=out_of_scope" {
+		t.Fatalf("cells after the check: %s", got)
 	}
 }

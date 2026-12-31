@@ -140,6 +140,9 @@ var knownSettings = slices.Concat([]setting{
 	{name: "PROGRAM_MONITOR", kind: settingOver, def: "on", check: onOff("on", "off")},
 	{name: "PROGRAM_MONITOR_PLATFORMS", kind: settingOver, check: watchPlatforms},
 	{name: "PROGRAM_WATCH_INTERVAL", kind: settingOver, def: "5m", check: watchInterval},
+	{name: "DISCLOSURE_WATCH", kind: settingOver, def: "on", check: onOff("on", "off")},
+	{name: "DISCLOSURE_WATCH_PROGRAMS", kind: settingOver, def: "private", check: oneOf("private", "reported", "all")},
+	{name: "DISCLOSURE_WATCH_INTERVAL", kind: settingOver, def: "1h", check: watchInterval},
 	{name: programTasksKey, kind: settingOver, def: "on", check: onOff("on", "off")},
 	{name: "FINGERPRINT_BACKFILL", kind: settingOver, def: "on", check: onOff("on", "off")},
 	{name: "FINGERPRINT_THREADS", kind: settingOver, def: "50", check: whole(1, 200)},
@@ -154,7 +157,7 @@ var knownSettings = slices.Concat([]setting{
 	{name: "RESCAN_DIGEST", kind: settingServer, def: "on", check: onOff("on", "off")},
 
 	// Hunts (Settings ▸ AutoAi). The hosts and limits go to the hunt engine (hunt_engine_limits.go).
-	{name: huntAllowHostsEnv, kind: settingOver, check: hostList, noMCP: "every hunt can reach these hosts, so only a person changes them, in Settings, AutoAi"},
+	{name: huntAllowHostsEnv, kind: settingOver, check: hostList, noMCP: "every AutoAi run can reach these hosts, so only a person changes them, in Settings, AutoAi"},
 	{name: publicURLEnv, kind: settingOver, check: webOrigin, noMCP: "only a person changes it, in Settings, AutoAi"},
 	{name: "ARTEX_TASK_BUDGET_TOKENS", kind: settingOver, def: "0", check: whole(0, 1e12)},
 	{name: "ARTEX_TASK_BUDGET_TURNS", kind: settingOver, def: "0", check: whole(0, 1e9)},

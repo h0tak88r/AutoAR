@@ -25,7 +25,7 @@ var mcpBlindXSSTool = mcpTool{
 		"edit_payload (id, and any field of create_payload: what you leave out stays) | " +
 		"toggle_payload (id: pause/resume) | delete_payload (id; also deletes its reports) | " +
 		"list_reports (optional payload_id, limit, offset) | get_report (id: uri, origin, referer, user agent, IP, cookies, storage, DOM excerpt) | delete_report (id) | " +
-		"list_callbacks (the callback addresses of hunts that were called, with their hits; waiting counts those nobody called yet).",
+		"list_callbacks (the callback addresses of AutoAi runs that were called, with their hits; waiting counts those nobody called yet).",
 	InputSchema: obj(map[string]any{
 		"action":             strProp("list_payloads | create_payload | edit_payload | toggle_payload | delete_payload | list_reports | get_report | delete_report | list_callbacks"),
 		"id":                 strProp("payload id (edit/toggle/delete_payload) or report id (get/delete_report)"),

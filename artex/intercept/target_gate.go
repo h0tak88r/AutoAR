@@ -272,6 +272,9 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 	if guarded {
 		declared.incompleteReason = "" // the guard sees every connection, also those of a text nobody can read
 	}
+	if i.scopeGuarded() {
+		declared.withoutVirtualHosts(toolName, text)
+	}
 	if len(declared.targets) == 0 && declared.incompleteReason == "" {
 		return nil, TargetResult{}
 	}

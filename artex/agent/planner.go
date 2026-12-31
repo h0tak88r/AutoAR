@@ -914,6 +914,8 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
 	sysBody += plannerSearchNotice(sysBody, tools)
 	constraints := ""
+	sysBody += bugHuntBlock(ts)    // AutoAR
+	sysBody += noAccountsBlock(ts) // AutoAR
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
 		sysBody += constraints // inject the operation constraints (if any) into the system prompt, bounding exploration

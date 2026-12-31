@@ -66,7 +66,7 @@ export function DreamerFacts({ taskId, live }: { taskId: string; live: boolean }
       </div>
       <p className="text-xs text-muted-foreground">
         {t(
-          "When enabled, Dreamer automatically adds new candidates to this hunt as unverified facts or open intents. Turning it off leaves existing candidates and hunt records in place.",
+          "When enabled, Dreamer automatically adds new candidates to this AutoAi run as unverified facts or open intents. Turning it off leaves existing candidates and run records in place.",
         )}
       </p>
       {error && (

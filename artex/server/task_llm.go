@@ -908,6 +908,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	wk.SetWebSearch(s.webSearchFor("worker"))
 	wk.SetConstraintInject(s.constraintInjectWorker) // operation-constraint injection into the worker (configurable, on by default)
+	wk.SetUnreachable(s.unreachableFor(t.ID))        // AutoAR
 	pl := agent.NewPlanner(plannerRuntime, "task-router", s.m.dir, tx, plannerRuntime.CompactionWindow(), s.agentMaxTurns("planner"))
 	// The planner's run budget bounds one planning round the same way the worker's
 	// bounds one intent: Planner.Plan turns it into MaxDuration (plus the round
@@ -1066,9 +1067,9 @@ func (s *Server) emitManualTaskLLMSwitch(t *Task, previousID, nextID *int64) db.
 	if nextID != nil {
 		next = s.llmAuditProfile(*nextID)
 	}
-	summary := fmt.Sprintf("user manually switched the hunt LLM from %s to %s", llmAuditProfileLabel(previous), llmAuditProfileLabel(next))
+	summary := fmt.Sprintf("user manually switched the LLM of the run from %s to %s", llmAuditProfileLabel(previous), llmAuditProfileLabel(next))
 	metadata, _ := json.Marshal(llmActivityMetadata{LLMTransition: llmTransitionAudit{
-		Mode: "manual", Reason: "user manually switched the hunt LLM", Previous: previous, Next: next,
+		Mode: "manual", Reason: "user manually switched the LLM of the run", Previous: previous, Next: next,
 	}})
 	return s.engine.emitActivity(t, db.Activity{Worker: "system", Kind: "llm_switch", Summary: summary, Detail: summary, Metadata: metadata})
 }

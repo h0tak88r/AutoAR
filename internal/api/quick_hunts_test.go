@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -331,9 +332,20 @@ func TestQuickRound(t *testing.T) {
 		}
 	}
 	round(1) // the one a person asked for comes first
-	if got := e.created[0]; got["name"] != "Quick hunt: pay.gamma.example" || got["started_by"] != "adm" || got["started_by_role"] != huntengine.RoleAdmin ||
+	if got := e.created[0]; got["name"] != "Quick run: pay.gamma.example" || got["started_by"] != "adm" || got["started_by_role"] != huntengine.RoleAdmin ||
 		fmt.Sprint(got["timeout_seconds"]) != "0" && got["timeout_seconds"] != nil || !strings.Contains(fmt.Sprint(got["goal"]), "pay.gamma.example") {
 		t.Errorf("the hunt: %v", got)
+	}
+	// It goes on after a bug, and has only its own address to cover.
+	if got := e.created[0]; got["task_mode"] != "coverage" || got["coverage_profile"] != "web_api" || got["auto_open_hosts"] != nil || got["no_accounts"] != nil || got["turbo"] != false {
+		t.Errorf("the mode of the hunt: %v", got)
+	}
+	var scope []string
+	for _, g := range huntSent(e.created[0], "scope") {
+		scope = append(scope, fmt.Sprint(g["kind"], " ", g["value"], " ", g["use"]))
+	}
+	if want := []string{"exact_host pay.gamma.example <nil>", "subdomain gamma.example reach"}; !slices.Equal(scope, want) {
+		t.Errorf("the scope of the hunt: %q, want %q", scope, want)
 	}
 	run := state(asked)
 	if run.State != db.QuickRunning || run.TaskID == 0 || fmt.Sprint(run.TaskID) != e.tasks[0]["id"] {
@@ -351,16 +363,26 @@ func TestQuickRound(t *testing.T) {
 	}
 	round(1)
 	e.tasks[0]["findings"] = map[string]any{"high": 1, "low": 2}
-	e.tasks[0]["paused"] = true // leaves its place: the next one is out of scope, so the one after it starts
+	e.tasks[0]["planning"] = map[string]any{"state": "waiting"} // plans on when its workers are done
+	round(1)
+	e.tasks[0]["planning"] = map[string]any{"state": "needs_attention"} // leaves its place: the next one is out of scope, so the one after it starts
 	round(2)
 	if got := state(bad); got.State != db.QuickFailed || got.Reason == "" {
 		t.Errorf("out of scope: %+v", got)
 	}
 	if got := state(asked); got.Findings.High != 1 || got.Findings.Low != 2 || got.State != db.QuickRunning {
-		t.Errorf("paused: %+v", got)
+		t.Errorf("waits for a person: %+v", got)
 	}
+	e.tasks[0]["planning"], e.tasks[0]["paused"] = nil, true // so does one that is paused
+	next := add("new.gamma.example", "")
+	e.tasks[1]["paused"] = true
+	round(3)
+	if got := state(next); got.State != db.QuickRunning {
+		t.Errorf("after two that are paused: %+v", got)
+	}
+	e.tasks[1]["paused"] = false
 	e.tasks[0]["paused"], e.tasks[0]["status"] = false, "done"
-	round(2)
+	round(3)
 	if got := state(asked); got.State != db.QuickDone || got.EndedAt == 0 {
 		t.Errorf("done: %+v", got)
 	}
@@ -368,7 +390,7 @@ func TestQuickRound(t *testing.T) {
 		t.Errorf("started by itself as %v %v", got["started_by"], got["started_by_role"])
 	}
 	e.tasks[1]["status"] = "failed"
-	round(2)
+	round(3)
 	if got := state(auto); got.State != db.QuickFailed || !strings.Contains(got.Reason, "Open it") {
 		t.Errorf("failed: %+v", got)
 	}
@@ -389,14 +411,18 @@ func TestQuickRoundAfterARestart(t *testing.T) {
 		quickSave(h, db.QuickQueued)
 		return h
 	}
-	there, lost := add("app.gamma.example"), add("pay.gamma.example")
-	e.tasks = append(e.tasks, map[string]any{"id": "77", "name": quickName(there.Target), "status": "running", "created_unix": started.Unix() + 5})
+	there, older, lost := add("app.gamma.example"), add("old.gamma.example"), add("pay.gamma.example")
+	e.tasks = append(e.tasks, map[string]any{"id": "77", "name": quickName(there.Target), "status": "running", "created_unix": started.Unix() + 5},
+		map[string]any{"id": "78", "name": "Quick hunt: old.gamma.example", "status": "running", "created_unix": started.Unix() + 5}) // as 7.32 named it
 	quickReady = func() string { return "No key." }
 	if err := quickRound(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}
 	if h, _ := db.GetQuickHunt(there.ID); h.TaskID != 77 || h.State != db.QuickRunning || !quickTasks.has("77") {
 		t.Errorf("found again: %+v", h)
+	}
+	if h, _ := db.GetQuickHunt(older.ID); h.TaskID != 78 {
+		t.Errorf("found under its old name: %+v", h)
 	}
 	if h, _ := db.GetQuickHunt(lost.ID); h.State != db.QuickQueued || h.StartedAt != 0 {
 		t.Errorf("never started: %+v", h)
@@ -471,7 +497,7 @@ func TestQuickHuntRoutes(t *testing.T) {
 	}
 	yes, no := map[string]any{"hunt": true}, map[string]any{"hunt": false}
 	decide(id, map[string]any{}, 400, "hunt: true")
-	decide("999", yes, 404, "no quick hunt 999")
+	decide("999", yes, 404, "no quick run 999")
 	decide(id, yes, 409, "in the queue already")
 	decide(id, no, 200, "Skipped app.gamma.example.")
 	decide(id, no, 409, "it is skipped")

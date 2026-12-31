@@ -3,9 +3,8 @@
 // Chrome's question for the sites comes with the switch, once for all, because only a person can
 // answer it. Without the switch no page can say anything to the extension.
 
-import { hostOf } from './scope.js';
+import { EVERYWHERE, hostOf } from './scope.js';
 
-export const EVERYWHERE = '*://*/*';
 const PAGE = '/browser-link';
 const BRIDGE = { id: 'bridge', js: ['bridge.js'], runAt: 'document_start' };
 

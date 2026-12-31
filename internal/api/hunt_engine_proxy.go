@@ -61,12 +61,12 @@ func huntProxy(c *gin.Context, auth gin.HandlerFunc) {
 
 	cfg, err := huntengine.Load()
 	if errors.Is(err, huntengine.ErrOff) {
-		huntProxyFail(c, isAPI, http.StatusNotFound, "The hunt engine is not set up on this server.")
+		huntProxyFail(c, isAPI, http.StatusNotFound, "The AutoAi engine is not set up on this server.")
 		return
 	}
 	if err != nil {
 		utils.GetLogger().Warnf("[HUNT] engine configuration: %v", err)
-		huntProxyFail(c, isAPI, http.StatusBadGateway, "The hunt engine is not set up correctly. See AutoAR's log.")
+		huntProxyFail(c, isAPI, http.StatusBadGateway, "The AutoAi engine is not set up correctly. See AutoAR's log.")
 		return
 	}
 
@@ -131,9 +131,9 @@ func huntProxy(c *gin.Context, auth gin.HandlerFunc) {
 				return
 			}
 			utils.GetLogger().Warnf("[HUNT] engine request %s %s: %v", r.Method, path, err)
-			msg := "The hunt engine is not answering."
+			msg := "The AutoAi engine is not answering."
 			if errors.Is(err, errHuntIdentity) {
-				msg = "The hunt engine refused AutoAR's sign-in. " + huntengine.SecretEnv + " and the clock must be the same on both."
+				msg = "The AutoAi engine refused AutoAR's sign-in. " + huntengine.SecretEnv + " and the clock must be the same on both."
 			}
 			huntProxyFail(c, isAPI, http.StatusBadGateway, msg)
 		},

@@ -49,6 +49,8 @@ test('each row says what holds now and where that comes from', async () => {
   assert.match(x.row('radar'), /every 15 minutes\.\|<input [^>]*data-srv-switch="CVE_RADAR" checked>/);
   assert.match(x.row('race'), /title="From the server’s file \.env" data-srv-switch="RACE_PASS" >/);
   assert.match(x.row('programs'), /\(Needs a Discord channel\).*on h1, ywh\./);
+  assert.match(x.row('disclosures'), /every 1h\. Private programs\.\|.*data-srv-switch="DISCLOSURE_WATCH" checked>/);
+  assert.match(x.row('disclosures'), /<option value="" selected>Default \(private programs\)<\/option>.*<option value="reported" >/);
   // Those that AutoAR reads only at its start have no switch.
   assert.match(x.row('h1'), /\(Off\).*Set on the server\.\|<edit><\/edit>/);
   assert.match(x.row('templates'), /\(On\).*every 30 minutes\. Set on the server\.\|<edit>/);
@@ -106,12 +108,12 @@ test('the re-scan and the digest are changed, unless the server holds them off',
 test('hunts show their hosts, limits and AutoAR’s address, and what is missing', async () => {
   let x = await open(values({}, { public: { address: '', why_not: 'AutoAR does not know its public address.' } }));
   assert.match(x.row('hosts'), /\(None\)/);
-  assert.match(x.row('hosts'), /Every hunt can then reach these hosts and their sub-domains, also outside its scope/);
+  assert.match(x.row('hosts'), /Every AutoAi run can then reach these hosts and their sub-domains, also outside its scope/);
   assert.match(x.row('task'), /No limit/);
   assert.match(x.row('public'), /\(Missing\)\]<span class="is-bad">Callback addresses do not work until AutoAR knows it\.<\/span>/);
   assert.match(x.row('browsers'), /6 browsers at once, 6 GB of memory\. Set on the server\.\|<edit><\/edit>/);
   x = await open(values({ AUTOAR_HUNT_ALLOW_HOSTS: 'crt.sh,<b>.example.com', ARTEX_TASK_BUDGET_TOKENS: '2000000', ARTEX_TASK_BUDGET_COST: ['2.50', 'server', '2.50'], ARTEX_INTENT_BUDGET_TURNS: '1' }));
-  assert.match(x.row('hosts'), /\(2 hosts\)\]Every hunt can reach crt\.sh, &lt;b&gt;\.example\.com, whatever its scope says\./);
+  assert.match(x.row('hosts'), /\(2 hosts\)\]Every AutoAi run can reach crt\.sh, &lt;b&gt;\.example\.com, whatever its scope says\./);
   assert.match(x.row('task'), /2,000,000 tokens, 2\.5 EUR/);
   assert.match(x.row('check'), /\]1 call\|/);
   x.typed['srv-AUTOAR_HUNT_ALLOW_HOSTS'] = { value: '' };

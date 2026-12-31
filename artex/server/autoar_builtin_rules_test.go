@@ -131,6 +131,7 @@ func TestAHuntReachesTheGovernmentHostsItsScopeNames(t *testing.T) {
 // it. Approved, it is open alone.
 func TestGovernmentHostOfAPatternIsPutToTheOperator(t *testing.T) {
 	g := newGateServer(t)
+	g.m.interceptor.SetResolver(&countingResolver{}) // no answer is no proof that a name is gone
 	_, made := g.do(t, "POST", "/api/tasks", `{"description":"ask","goal":"`+gateTestGoal+`","target_gate":true,"turbo":false,"scope":[{"kind":"subdomain","value":"agency.gov","reason":"program"}],
 		"intercept_rules":[{"enabled":true,"action":"allow","kind":"exact_domain","pattern":"agency.gov"},{"enabled":true,"action":"allow","kind":"fuzzy_domain","pattern":".agency.gov"},
 		{"enabled":true,"action":"allow","kind":"exact_domain","pattern":"api-1.agency.gov"}]}`)

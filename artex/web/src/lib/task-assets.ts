@@ -19,7 +19,7 @@ const TASK_ASSET_SOURCE_LABELS: Record<string, string> = {
   legacy: t("Legacy association"),
   manual: t("Manually added"),
   system: t("System association"),
-  task: t("Hunt initialization"),
+  task: t("AutoAi run initialization"),
 };
 
 export function taskAssetTypeLabel(type: NewAssetType): string {

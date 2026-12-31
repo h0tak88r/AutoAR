@@ -31,7 +31,7 @@ func TestWriteProvenAtTheLowerLevelIsAnnounced(t *testing.T) {
 	write["verification_note"] = huntWriteNote + ", with its exact words"
 	huntSync(t)
 	huntSync(t)
-	if len(*sent) != 1 || !strings.Contains((*sent)[0], huntWriteReason) || strings.Contains((*sent)[0], "Confirmed by a hunt") {
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], huntWriteReason) || strings.Contains((*sent)[0], "Confirmed by an AutoAi run") {
 		t.Fatalf("told: %q", *sent)
 	}
 	if n, _, _ := db.ListNotifications(5); len(n) != 1 || !strings.HasPrefix(n[0].Title, "AutoAi proved a change") {
@@ -52,7 +52,7 @@ func TestWriteProvenAtTheLowerLevelIsAnnounced(t *testing.T) {
 	write["verification_status"], write["verification_note"] = "verified", ""
 	huntSync(t)
 	huntSync(t)
-	if len(*sent) != 2 || !strings.Contains((*sent)[1], "Confirmed by a hunt") {
+	if len(*sent) != 2 || !strings.Contains((*sent)[1], "Confirmed by an AutoAi run") {
 		t.Fatalf("told: %q", *sent)
 	}
 

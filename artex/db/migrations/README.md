@@ -17,7 +17,7 @@ AutoAR has migrations of its own, so ARTEX's later files have other numbers here
 | 0058 to 0062 | AutoAR |
 | 0063 | ARTEX's 0050_dreamer_created_lease |
 | 0064 | ARTEX's 0050_finding_cvss_vector |
-| 0065 | AutoAR |
+| 0065 to 0068 | AutoAR |
 | `worker_memory_profile`, `task_scope_port`, `expnodes_exploration_id_index` | ARTEX, without a number there too |
 
 To bring in a newer ARTEX (`scripts/merge-artex.sh` of AutoAR merges the rest):

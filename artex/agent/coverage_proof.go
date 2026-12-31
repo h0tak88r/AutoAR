@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -37,11 +38,17 @@ type coverageSurface struct {
 	host, port string // empty when the surface names none
 	path       string // template of the path, "" for the host as a whole
 	web        bool   // false for what no HTTP request can be compared with
+
+	within netip.Prefix // the address range that the surface is, see autoar_unreachable.go
 }
 
 func parseCoverageSurface(surface, vector string) coverageSurface {
 	s := coverageSurface{raw: strings.ToLower(strings.TrimSpace(surface))}
 	text := strings.TrimSpace(surface)
+	if p, err := netip.ParsePrefix(text); err == nil {
+		s.within, s.web = p.Masked(), true
+		return s
+	}
 	switch scheme, _, ok := strings.Cut(text, "://"); {
 	case ok && !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https"):
 		return s
@@ -92,6 +99,9 @@ func coveragePath(p string) string {
 // requestedBy reports whether a request to rawURL is about the surface. Discovery
 // is about everything under it.
 func (s coverageSurface) requestedBy(rawURL string, discovery bool) bool {
+	if s.within.IsValid() {
+		return s.rangeHasURL(rawURL)
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || !s.web {
 		return false
@@ -207,6 +217,9 @@ func (s coverageSurface) hostMatchesText(text string) bool {
 // namedIn reports whether a fact or finding is about the surface: by the place it
 // was observed on, else by naming it in its text.
 func (s coverageSurface) namedIn(scope factScopeTarget, text string) bool {
+	if s.within.IsValid() {
+		return s.rangeNamedIn(scope, text)
+	}
 	low := strings.ToLower(text)
 	if !s.web {
 		if containsToken(low, s.raw) {
@@ -411,6 +424,11 @@ func (t *ToolSet) proveCoverage(ctx context.Context, e db.CoverageEntry, extra s
 		}
 		add(shown, n.Kind == db.KindFinding)
 	}
+	unreachable := t.coverageUnreachable(ctx, e, surface)
+	if unreachable != "" {
+		e.Proven = true
+		methods = append(methods, t.unreachableMethods(ctx, e, want)...)
+	}
 	slices.Sort(methods)
 	e.ProvenMethods = slices.Compact(methods)
 
@@ -428,18 +446,18 @@ func (t *ToolSet) proveCoverage(ctx context.Context, e db.CoverageEntry, extra s
 	case !e.Proven:
 		return e, "its coverage cell stays open: nothing recorded in this task shows the result. Cite " + proof
 	case vector != "":
-		return e, ""
+		return e, unreachable
 	}
 	open, err := t.as.OpenCoverageMethodsContext(ctx, t.taskID, e.Surface, e.RiskArea)
 	if err != nil {
 		slog.Warn("[coverage] open methods not read", "err", err)
-		return e, ""
+		return e, unreachable
 	}
 	open = slices.DeleteFunc(open, func(v string) bool {
 		return slices.Contains(e.ProvenMethods, strings.ToUpper(strings.TrimPrefix(v, db.HTTPVectorPrefix)))
 	})
 	if len(open) == 0 {
-		return e, ""
+		return e, unreachable
 	}
 	return e, "it covers only the HTTP methods its evidence shows. Still open on this surface: " + strings.Join(open, ", ") + " (pass one as vector)"
 }

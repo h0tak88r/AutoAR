@@ -11,11 +11,11 @@
   const KINDS = { subdomain: 'New subdomain', scope: 'New in scope', manual: 'Added by hand' };
   const SEVERITIES = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
   const NONE = {
-    '': 'No other quick hunts yet.', running: 'No quick hunt is running.', queued: 'No quick hunt is waiting for its turn.', checking: 'No address is being checked.',
-    done: 'No quick hunt is done yet.', skipped: 'Nothing was skipped.', failed: 'No quick hunt has failed.',
+    '': 'No other quick runs yet.', running: 'No quick run is active.', queued: 'No quick run is waiting for its turn.', checking: 'No address is being checked.',
+    done: 'No quick run is done yet.', skipped: 'Nothing was skipped.', failed: 'No quick run has failed.',
   };
   // What a click on a row does. A running hunt is stopped on its own page.
-  const AGAIN = { skipped: 'Hunt it', done: 'Hunt again', failed: 'Hunt again' };
+  const AGAIN = { skipped: 'Run it', done: 'Run again', failed: 'Run again' };
   const STOPS = ['queued', 'checking'];
 
   // busy: the ids whose answer is on its way. pending: how many changes are.
@@ -50,7 +50,7 @@
       render();
     } catch (e) {
       if (turn !== state.turn || (quiet && state.data)) return;
-      paint(byId('qh-list'), say('The quick hunts could not be loaded', `${esc(why(e))} <button type="button" class="tri-link" data-qh="retry">Try again</button>`));
+      paint(byId('qh-list'), say('The quick runs could not be loaded', `${esc(why(e))} <button type="button" class="tri-link" data-qh="retry">Try again</button>`));
       byId('qh-pager').hidden = true;
     }
   }
@@ -142,7 +142,7 @@
       <div class="qh-sub">${[programHTML(x), kindOf(x), foundAt(x)].filter(Boolean).join(' · ')}</div>
       ${x.reason ? `<p dir="auto">${esc(x.reason)}</p>` : ''}
       ${facts.length ? `<dl>${facts.map((f) => `<div><dt dir="auto">${esc(f.label)}</dt><dd dir="auto">${esc(f.value)}</dd></div>`).join('')}</dl>` : ''}
-      <div class="qh-act"><button type="button" class="btn btn-primary btn-sm" data-qh="hunt" data-id="${id}"${off}>Hunt it</button><button type="button" class="btn btn-ghost btn-sm" data-qh="skip" data-id="${id}"${off}>Skip</button></div>
+      <div class="qh-act"><button type="button" class="btn btn-primary btn-sm" data-qh="hunt" data-id="${id}"${off}>Run it</button><button type="button" class="btn btn-ghost btn-sm" data-qh="skip" data-id="${id}"${off}>Skip</button></div>
     </article>`;
   }
 
@@ -197,12 +197,12 @@
   }
 
   function emptyHTML() {
-    if (state.q) return say('No quick hunt matches.');
+    if (state.q) return say('No quick run matches.');
     if (state.tab || Object.values(state.data.counts || {}).some((n) => num(n) > 0)) return say(NONE[state.tab]);
     const { subdomains, scope } = state.settings;
     const what = [subdomains && 'new live subdomains', scope && 'addresses newly added to a scope'].filter(Boolean).join(' and ');
-    return say('No quick hunts yet', what ? `AutoAR looks for ${what}. What it finds appears here.`
-      : 'Switch on New subdomains or New scope, and the new addresses that AutoAR finds and hunts appear here. Or start one yourself with Quick hunt.');
+    return say('No quick runs yet', what ? `AutoAR looks for ${what}. What it finds appears here.`
+      : 'Switch on New subdomains or New scope, and the new addresses that AutoAR finds and tests appear here. Or start one yourself with Quick run.');
   }
 
   function tableHTML(rows) {
@@ -223,7 +223,7 @@
       <td class="qh-c-program">${programHTML(x)}</td>
       <td class="qh-c-state"${x.decided_by ? ` title="Decided by ${esc(x.decided_by)}"` : ''}>${has(STATES, x.state) ? `<span class="tri-pill" data-qh-state="${x.state}">${STATES[x.state]}</span>` : esc(x.state)}</td>
       <td class="qh-c-why" title="${esc(x.reason)}">${x.reason ? `<div dir="auto">${esc(x.reason)}</div>` : ''}</td>
-      <td class="qh-c-found">${hunt ? `<a href="${hunt}" data-hunt-link title="Open the hunt">${foundHTML(x)}</a>` : ''}</td>
+      <td class="qh-c-found">${hunt ? `<a href="${hunt}" data-hunt-link title="Open the AutoAi run">${foundHTML(x)}</a>` : ''}</td>
       <td class="qh-c-when" title="${esc(timesOf(x))}">${ago(x.ended_at || x.started_at || x.changed_at || x.created_at)}</td>
       <td class="qh-c-act">${has(AGAIN, x.state) ? button('hunt', AGAIN[x.state]) : STOPS.includes(x.state) ? button('skip', 'Skip') : ''}</td>
     </tr>`;
@@ -232,7 +232,7 @@
   function foundHTML(x) {
     const pills = Object.keys(SEVERITIES).filter((s) => num(x.findings?.[s]) > 0)
       .map((s) => `<span class="tri-pill" data-sev="${s}">${num(x.findings[s]).toLocaleString()} ${SEVERITIES[s]}</span>`).join('');
-    return pills || (x.state === 'done' ? 'No findings' : 'Open hunt');
+    return pills || (x.state === 'done' ? 'No findings' : 'Open AutoAi run');
   }
 
   const timesOf = (x) => [['Found', x.created_at], ['Started', x.started_at], ['Ended', x.ended_at]].filter(([, sec]) => num(sec)).map(([name, sec]) => `${name} ${fullTime(sec)}`).join('\n');
@@ -243,10 +243,10 @@
     state.busy.add(id);
     renderAsks();
     renderList();
-    await change(hunt ? 'The quick hunt was not started' : 'The address was not skipped', async () => {
+    await change(hunt ? 'The quick run was not started' : 'The address was not skipped', async () => {
       try {
         const res = await window.apiPost(`${API}/${id}/decide`, { hunt });
-        toast('success', (res && res.message) || (hunt ? 'The quick hunt is queued' : 'Skipped'));
+        toast('success', (res && res.message) || (hunt ? 'The quick run is queued' : 'Skipped'));
       } finally { state.busy.delete(id); }
       state.asks = state.asks.filter((x) => num(x.id) !== id);
     });
@@ -294,13 +294,13 @@
   }
 
   function add() {
-    const { box, form } = window.TestAccountsPage.openForm('Quick hunt', `
+    const { box, form } = window.TestAccountsPage.openForm('Quick run', `
         <div class="ff-field ff-wide"><span id="qh-new-program">Program</span><div class="tk-suggest-wrap"><input name="program" required maxlength="200" spellcheck="false" autocomplete="off" placeholder="Program name, or h1 acme"
           role="combobox" aria-labelledby="qh-new-program" aria-autocomplete="list" aria-expanded="false" aria-controls="qh-new-hits"><div class="tk-suggest" id="qh-new-hits" role="listbox" hidden></div></div></div>
         <label class="ff-field ff-wide"><span>Address</span><input name="target" required maxlength="500" spellcheck="false" autocomplete="off" placeholder="app.example.com"></label>
         <p class="ta-hint ff-wide">It is hunted without a check whether the address is new.</p>`, 'Start', async (text) => {
       const res = await window.apiPost(API, { ...programIn(text('program')), target: text('target') });
-      toast('success', (res && res.message) || 'The quick hunt is queued');
+      toast('success', (res && res.message) || 'The quick run is queued');
     }, () => load(true));
     box.classList.add('qh-dialog');
     const { program, target } = form.elements;

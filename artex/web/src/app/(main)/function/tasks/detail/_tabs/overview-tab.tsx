@@ -24,6 +24,8 @@ import {
 import { TaskAutoOpenHosts } from "@/components/auto-open-hosts";
 import { confirmDelete } from "@/components/autoar-confirm-delete";
 import { HuntCostText } from "@/components/autoar-cost";
+import { TaskBugHunt } from "@/components/bug-hunt";
+import { TaskNoAccounts } from "@/components/no-accounts";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -509,7 +511,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
-            <TargetIcon className="size-4 text-primary" /> {t("Hunt description & goal")}
+            <TargetIcon className="size-4 text-primary" /> {t("AutoAi run description & goal")}
           </CardTitle>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -521,6 +523,16 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             <div className="text-xs font-medium text-muted-foreground">{t("Goal")}</div>
             <p className="text-sm whitespace-pre-wrap break-words">{task?.goal?.trim() || "—"}</p>
           </div>
+          {task?.bug_hunt !== undefined && task.task_mode !== "ctf" && (
+            <div className="sm:col-span-2">
+              <TaskBugHunt
+                key={taskId}
+                taskId={taskId}
+                value={task.bug_hunt}
+                finished={["done", "failed", "timeout"].includes(task.status)}
+              />
+            </div>
+          )}
         </CardContent>
       </Card>
       {/* Goal management: view/add/edit/delete this task's exploration goals. Adds and edits notify the planner and revive the task;
@@ -530,9 +542,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           <CardTitle className="flex items-center gap-2 text-base">
             <ListChecksIcon className="size-4 text-primary" /> {t("Goal management")}
             <span className="text-muted-foreground text-xs font-normal">
-              {t("(final verifiable goals, {count} in total; adds/edits notify the planner and revive the hunt)", {
-                count: goals.length,
-              })}
+              {t(
+                "(final verifiable goals, {count} in total; adds/edits notify the planner and revive the AutoAi run)",
+                {
+                  count: goals.length,
+                },
+              )}
             </span>
           </CardTitle>
         </CardHeader>
@@ -847,7 +862,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           ) : (
             <p className="text-muted-foreground text-sm">
               {t(
-                "No operation constraints yet. They are extracted automatically from the description/goal at hunt creation; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
+                "No operation constraints yet. They are extracted automatically from the description/goal at AutoAi run creation; you can also add, edit, or delete them here to bound which operations are allowed/denied.",
               )}
             </p>
           )}
@@ -1119,7 +1134,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             </>
           ) : (
             <p className="text-muted-foreground text-sm">
-              {t("No LLM usage yet (the hunt has made no calls, or records are still being written).")}
+              {t("No LLM usage yet (the AutoAi run has made no calls, or records are still being written).")}
             </p>
           )}
         </CardContent>
@@ -1396,12 +1411,17 @@ export function OverviewTab({ taskId }: { taskId: string }) {
       {/* Stat cards */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
         <StatCard label={t("Open intents")} value={open.length} icon={ShieldCheckIcon} sub={t("frontier open")} />
-        <StatCard label={t("Confirmed findings")} value={taskFindings.length} icon={BugIcon} sub={t("this hunt")} />
+        <StatCard
+          label={t("Confirmed findings")}
+          value={taskFindings.length}
+          icon={BugIcon}
+          sub={t("this AutoAi run")}
+        />
         <StatCard
           label={t("Total intents")}
           value={intents.length}
           icon={AlertTriangleIcon}
-          sub={t("all intents of this hunt")}
+          sub={t("all intents of this AutoAi run")}
         />
       </div>
     </div>
@@ -1466,7 +1486,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
     <Card>
       <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
         <CardTitle className="flex items-center gap-2 text-base">
-          <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("Hunt egress")}
+          <ShieldCheckIcon className="size-4 text-emerald-500" /> {t("AutoAi run egress")}
           {view?.sandbox_mode ? <Badge variant="secondary">{view.sandbox_mode}</Badge> : null}
         </CardTitle>
         <Button size="icon-xs" variant="ghost" aria-label={t("Refresh")} disabled={busy} onClick={() => void load()}>
@@ -1489,12 +1509,14 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
             </div>
           ) : (
             <p className="text-xs text-amber-600 dark:text-amber-400">
-              {t("The allowlist is empty: the proxy denies every connection until an operator approves hunt scope.")}
+              {t(
+                "The allowlist is empty: the proxy denies every connection until an operator approves AutoAi run scope.",
+              )}
             </p>
           )}
           {allowRuleCount > 0 ? (
             <p className="text-muted-foreground text-xs">
-              {t("Hunt allow rules also grant egress: {count}.", { count: allowRuleCount })}
+              {t("AutoAi run allow rules also grant egress: {count}.", { count: allowRuleCount })}
             </p>
           ) : null}
         </div>
@@ -1507,7 +1529,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
               {t("decisions from egress.jsonl")}
             </span>
           ) : (
-            <span>{t("The per-hunt audit file is not being written yet.")}</span>
+            <span>{t("The per-AutoAi run audit file is not being written yet.")}</span>
           )}
         </div>
 
@@ -1591,7 +1613,7 @@ function TaskJepaCard({ taskId }: { taskId: string }) {
     [t("Surprises"), counters.surprises],
     [t("Surprises filtered out"), counters.suppressed],
   ];
-  if (status.recording) cells.push([t("Transitions written (all hunts)"), status.transitions_written]);
+  if (status.recording) cells.push([t("Transitions written (all AutoAi runs)"), status.transitions_written]);
   const dropping = status.recording && (status.transitions_dropped > 0 || status.exchanges_dropped > 0);
 
   const compared = calibration.compared;
@@ -1745,6 +1767,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [turboErr, setTurboErr] = React.useState("");
   // undefined = not read yet, or a server without it: there is no switch then.
   const [autoOpenHosts, setAutoOpenHosts] = React.useState<boolean | undefined>(undefined);
+  const [noAccounts, setNoAccounts] = React.useState<boolean | undefined>(undefined);
   // Switching between two task details keeps this card mounted, so a response can arrive after the
   // operator moved to another task. Two things guard every state write: taskIdRef names the task the
   // card shows now (a write started for the previous task returns early), and the request counters drop
@@ -1779,6 +1802,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       // A backend that omits the field reads as unknown, never as "off".
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
       setAutoOpenHosts(task.auto_open_hosts);
+      setNoAccounts(task.no_accounts);
       if (turboRequestRef.current === turboRequest) setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
       setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
     } catch (e) {
@@ -1797,6 +1821,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     setGateErr("");
     setGateBusy(false);
     setAutoOpenHosts(undefined);
+    setNoAccounts(undefined);
     setTurbo(undefined);
     setTurboErr("");
     setTurboBusy(false);
@@ -1914,9 +1939,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
-          <ShieldCheckIcon className="size-4 text-sky-500" /> {t("Hunt-level asset intercept / allow")}
+          <ShieldCheckIcon className="size-4 text-sky-500" /> {t("AutoAi run-level asset intercept / allow")}
           <span className="text-muted-foreground text-xs font-normal">
-            {t("(this hunt only, never global; block rules evaluate before allow rules, {count} in total)", {
+            {t("(this AutoAi run only, never global; block rules evaluate before allow rules, {count} in total)", {
               count: rules.length,
             })}
           </span>
@@ -1971,17 +1996,20 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           {gateErr && targetGate !== undefined && <span className="text-xs text-red-500">{gateErr}</span>}
           {taskFinished && (
             <span className="text-muted-foreground text-xs">
-              {t("This hunt has finished, so no tool call reads this gate.")}
+              {t("This AutoAi run has finished, so no tool call reads this gate.")}
             </span>
           )}
           <span className="basis-full text-muted-foreground text-xs">
             {t(
-              "On or off, the hunt asks you for a new host with a button and goes on with other work; off only means that no tool call waits for you.",
+              "On or off, the AutoAi run asks you for a new host with a button and goes on with other work; off only means that no tool call waits for you.",
             )}
           </span>
         </div>
         {autoOpenHosts !== undefined && (
           <TaskAutoOpenHosts key={taskId} taskId={taskId} value={autoOpenHosts} finished={taskFinished} />
+        )}
+        {noAccounts !== undefined && (
+          <TaskNoAccounts key={taskId} taskId={taskId} value={noAccounts} finished={taskFinished} />
         )}
         {/* Turbo: accepts this task's approval requests automatically. It does not touch the gate above,
             the block rules or any network control. Editable mid-run like the gate. */}
@@ -2008,9 +2036,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
                 ? t("This server does not report Turbo mode.")
                 : turbo
                   ? t(
-                      "On: approvals of this hunt are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.",
+                      "On: approvals of this AutoAi run are accepted automatically and recorded as Turbo decisions. Block rules and network controls still apply; approvals of persistent changes and of commands a deny rule may match still wait for an operator.",
                     )
-                  : t("Off: approvals of this hunt wait for an operator.")}
+                  : t("Off: approvals of this AutoAi run wait for an operator.")}
           </span>
           {turboErr && <span className="text-red-500 text-xs">{turboErr}</span>}
         </div>
@@ -2170,7 +2198,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
         ) : (
           <p className="text-muted-foreground text-sm">
             {t(
-              'No hunt-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this hunt only permits assets that match an allow rule (no whitelist when unconfigured).',
+              'No AutoAi run-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this run only permits assets that match an allow rule (no whitelist when unconfigured).',
             )}
           </p>
         )}

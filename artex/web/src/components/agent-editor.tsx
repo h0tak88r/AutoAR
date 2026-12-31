@@ -204,7 +204,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
     try {
       const turns = Math.max(0, Math.floor(Number(ttTurns) || 0));
       await api.saveAgentTaskTimeoutWrapup(agentKey, ttWrapup, turns);
-      toast.success(t("Hunt timeout wrap-up config saved (takes effect on the next run)"));
+      toast.success(t("AutoAi run timeout wrap-up config saved (takes effect on the next run)"));
       await reload({ ttWrapup, ttTurns });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
@@ -754,12 +754,12 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
               <p className="text-muted-foreground text-xs leading-relaxed">
                 {rich(
                   t(
-                    '<b>Hunt timeout wrap-up</b> (<b>separate</b> from the per-run wrap-up above): injected when the <b>entire hunt</b> hits its timeout cap and is about to end. Its semantics are often the opposite of per-run (e.g. planner: per-run says "don\'t stop, keep planning", hunt timeout says "time\'s up, stop and make the final call"). Leave empty to use the built-in default.',
+                    '<b>AutoAi run timeout wrap-up</b> (<b>separate</b> from the per-run wrap-up above): injected when the <b>entire AutoAi run</b> hits its timeout cap and is about to end. Its semantics are often the opposite of per-run (e.g. planner: per-run says "don\'t stop, keep planning", AutoAi run timeout says "time\'s up, stop and make the final call"). Leave empty to use the built-in default.',
                   ),
                 )}
               </p>
               <div className="flex items-center gap-2">
-                <Label className="text-xs">{t("Hunt timeout wrap-up prompt body")}</Label>
+                <Label className="text-xs">{t("AutoAi run timeout wrap-up prompt body")}</Label>
                 {ttWrapup.trim() ? (
                   <Badge variant="secondary" className="px-1.5 py-0">
                     {t("Custom")}
@@ -776,7 +776,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 readOnly={!admin}
                 value={ttWrapup}
                 placeholder={
-                  ttWrapupDefault || t("Leave empty to use the built-in default hunt timeout wrap-up prompt")
+                  ttWrapupDefault || t("Leave empty to use the built-in default AutoAi run timeout wrap-up prompt")
                 }
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { ttWrapup: e.target.value } })}
               />
@@ -1157,9 +1157,9 @@ function AgentTriggersTab({
     if (trg.interval_sec > 0) parts.push(t("every {n}s", { n: trg.interval_sec }));
     if (trg.on_finding) parts.push(t("finding found"));
     if (trg.on_goal_met) parts.push(t("goal met"));
-    if (trg.on_task_timeout) parts.push(t("hunt timeout"));
+    if (trg.on_task_timeout) parts.push(t("AutoAi run timeout"));
     if (trg.on_tool_call) parts.push(t("tool call ({count})", { count: trg.tool_names.length }));
-    if (trg.on_task_create) parts.push(t("hunt created"));
+    if (trg.on_task_create) parts.push(t("AutoAi run created"));
     return parts.join(" · ") || t("(no conditions)");
   }
 
@@ -1168,7 +1168,7 @@ function AgentTriggersTab({
       <p className="text-muted-foreground text-xs">
         {rich(
           t(
-            'Triggers make this custom Agent run automatically: each trigger <b>starts a new conversation</b> (visible on the Chat page). Multiple trigger conditions can be selected; the system automatically appends "why this fired + related hunt/finding/goal" to the base message you write.',
+            'Triggers make this custom Agent run automatically: each trigger <b>starts a new conversation</b> (visible on the Chat page). Multiple trigger conditions can be selected; the system automatically appends "why this fired + related AutoAi run/finding/goal" to the base message you write.',
           ),
         )}
       </p>
@@ -1215,7 +1215,7 @@ function AgentTriggersTab({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent position="popper">
-                <SelectItem value="by_task">{t("Merge by hunt")}</SelectItem>
+                <SelectItem value="by_task">{t("Merge by AutoAi run")}</SelectItem>
                 <SelectItem value="all">{t("Merge all into one")}</SelectItem>
                 <SelectItem value="none">{t("No merge")}</SelectItem>
               </SelectContent>
@@ -1251,7 +1251,7 @@ function AgentTriggersTab({
               )
             : mergeMode === "by_task"
               ? t(
-                  "Serial · merge by hunt: one run at a time per agent; queued events for the same hunt merge into one conversation.",
+                  "Serial · merge by AutoAi run: one run at a time per agent; queued events for the same AutoAi run merge into one conversation.",
                 )
               : mergeMode === "all"
                 ? t(
@@ -1300,7 +1300,7 @@ function AgentTriggersTab({
                   className="text-xs"
                   rows={2}
                   value={intervalMsg}
-                  placeholder={t("Message sent to the agent when the schedule fires, e.g. inspect all hunts")}
+                  placeholder={t("Message sent to the agent when the schedule fires, e.g. inspect all AutoAi runs")}
                   onChange={(e) => dispatch({ type: "formFieldChanged", patch: { intervalMsg: e.target.value } })}
                 />
               </div>
@@ -1323,7 +1323,7 @@ function AgentTriggersTab({
                 rows={2}
                 value={findingMsg}
                 placeholder={t(
-                  "Message sent to the agent when a finding is found (the system attaches hunt and finding details)",
+                  "Message sent to the agent when a finding is found (the system attaches AutoAi run and finding details)",
                 )}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { findingMsg: e.target.value } })}
               />
@@ -1346,7 +1346,7 @@ function AgentTriggersTab({
                 rows={2}
                 value={goalMsg}
                 placeholder={t(
-                  "Message sent to the agent when a goal is met (the system attaches the hunt and the met goal)",
+                  "Message sent to the agent when a goal is met (the system attaches the AutoAi run and the met goal)",
                 )}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { goalMsg: e.target.value } })}
               />
@@ -1357,18 +1357,20 @@ function AgentTriggersTab({
           <div className="grid gap-1.5">
             <div className="flex items-center gap-2 text-sm">
               <Checkbox
-                aria-label={t("Trigger on hunt timeout")}
+                aria-label={t("Trigger on AutoAi run timeout")}
                 checked={onTaskTimeout}
                 onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { onTaskTimeout: !!v } })}
               />
-              {t("Trigger on hunt timeout")}
+              {t("Trigger on AutoAi run timeout")}
             </div>
             {onTaskTimeout && (
               <Textarea
                 className="text-xs"
                 rows={2}
                 value={taskTimeoutMsg}
-                placeholder={t("Message sent to the agent on hunt timeout (the system attaches the hunt id and goals)")}
+                placeholder={t(
+                  "Message sent to the agent on AutoAi run timeout (the system attaches the run id and goals)",
+                )}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { taskTimeoutMsg: e.target.value } })}
               />
             )}
@@ -1389,7 +1391,7 @@ function AgentTriggersTab({
                 <div className="text-muted-foreground text-xs">
                   {rich(
                     t(
-                      "Select the tools to watch (at least one); each time these tools finish a <b>call</b> during hunt execution, a trigger fires. {count} selected.",
+                      "Select the tools to watch (at least one); each time these tools finish a <b>call</b> during AutoAi run execution, a trigger fires. {count} selected.",
                       { count: toolNames.length },
                     ),
                   )}
@@ -1426,7 +1428,7 @@ function AgentTriggersTab({
                   rows={2}
                   value={toolCallMsg}
                   placeholder={t(
-                    "Message sent to the agent when a tool is called (the system attaches hunt info, tool input and output)",
+                    "Message sent to the agent when a tool is called (the system attaches AutoAi run info, tool input and output)",
                   )}
                   onChange={(e) => dispatch({ type: "formFieldChanged", patch: { toolCallMsg: e.target.value } })}
                 />
@@ -1438,11 +1440,11 @@ function AgentTriggersTab({
           <div className="grid gap-1.5">
             <div className="flex items-center gap-2 text-sm">
               <Checkbox
-                aria-label={t("Trigger on hunt created")}
+                aria-label={t("Trigger on AutoAi run created")}
                 checked={onTaskCreate}
                 onCheckedChange={(v) => dispatch({ type: "formFieldChanged", patch: { onTaskCreate: !!v } })}
               />
-              {t("Trigger on hunt created")}
+              {t("Trigger on AutoAi run created")}
             </div>
             {onTaskCreate && (
               <Textarea
@@ -1450,7 +1452,7 @@ function AgentTriggersTab({
                 rows={2}
                 value={taskCreateMsg}
                 placeholder={t(
-                  "Message sent to the agent when a hunt is created (the system attaches the hunt id and goals)",
+                  "Message sent to the agent when an AutoAi run is created (the system attaches the run id and goals)",
                 )}
                 onChange={(e) => dispatch({ type: "formFieldChanged", patch: { taskCreateMsg: e.target.value } })}
               />
@@ -1518,7 +1520,7 @@ function AgentTriggersTab({
                 )}
                 {trg.on_task_create && trg.task_create_message && (
                   <div className="line-clamp-1">
-                    {t("Hunt created: {message}", { message: trg.task_create_message })}
+                    {t("AutoAi run created: {message}", { message: trg.task_create_message })}
                   </div>
                 )}
                 {trg.on_tool_call && (

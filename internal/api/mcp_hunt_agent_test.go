@@ -114,7 +114,7 @@ func TestHuntFromStartToEndOverMCP(t *testing.T) {
 
 		// The engine keeps what it was sent, and an agent reads all of it.
 		x.e.mu.Lock()
-		for _, k := range []string{"description", "goal", "turbo", "auto_open_hosts"} {
+		for _, k := range []string{"description", "goal", "turbo", "auto_open_hosts", "bug_hunt", "no_accounts"} {
 			task[k] = made[k]
 		}
 		task["timeout_seconds"] = 0
@@ -244,7 +244,7 @@ func TestHuntFormOverMCPNamesTheWrongField(t *testing.T) {
 // Only a person's wish for a hunt in AutoAR starts one, and the tool says how all goes on.
 func TestHuntHelpOverMCP(t *testing.T) {
 	for _, h := range huntTools {
-		if h.tool == huntRunsTool && (!strings.Contains(h.about, "When you are told to hunt a program, test it yourself with your own tools and start no hunt here") || !strings.Contains(h.about, "it costs money")) {
+		if h.tool == huntRunsTool && (!strings.Contains(h.about, "When you are told to hunt a program, or to do a local hunt, test it yourself with your own tools and start nothing here") || !strings.Contains(h.about, "it costs money") || !strings.Contains(h.about, "Bug hunt or Pentest") || !strings.Contains(h.about, "AutoAR Agent")) {
 			t.Errorf("an agent that is told to hunt can start a hunt by mistake: %s", h.about)
 		}
 	}
@@ -252,7 +252,7 @@ func TestHuntHelpOverMCP(t *testing.T) {
 	newFakeEngine(t)
 	call := huntMCPCaller(t, r)
 	for tool, says := range map[string][]string{
-		"hunt_runs": {"create hunt: starts a hunt on a program. Gives its id", "message id text [seg] [wait]: ", "ask id text [wait]: ", "browser_code [id] [platform] [handle] [name]: ", "My agent may use this", "the switch is off",
+		"hunt_runs": {"create hunt: starts an AutoAi run on a program: hunt.bug_hunt is the mode, hunt.targets what it focuses on. Gives its id", "message id text [seg] [wait]: ", "ask id text [wait]: ", "browser_code [id] [platform] [handle] [name]: ", "My agent may use this", "the switch is off",
 			"wait=60 brings the answer", "the instructions and the limits are among the rules"},
 		"hunt_approvals": {"decide item decision [allow_egress]: ", "answer id item text: ", "saved=true"},
 		"hunt_setup":     {"chat_send id message [wait]: "},
@@ -449,7 +449,7 @@ func TestBrowserLinkOverMCP(t *testing.T) {
 			}
 		}
 	}
-	if text, isErr := call(admin, "hunt_runs", map[string]any{"action": "browser_code", "id": "99"}); !isErr || !strings.Contains(text, "This hunt does not exist") {
+	if text, isErr := call(admin, "hunt_runs", map[string]any{"action": "browser_code", "id": "99"}); !isErr || !strings.Contains(text, "This AutoAi run does not exist") {
 		t.Errorf("no such hunt: %s", text)
 	}
 	if log := strings.Join(x.audited(""), "\n") + x.logs.String(); strings.Contains(log, first) || strings.Contains(log, second) {

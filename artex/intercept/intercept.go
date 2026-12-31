@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"regexp"
 	"regexp/syntax"
 	"slices"
@@ -404,6 +405,8 @@ type Interceptor struct {
 	browserGuarded func() bool
 	// guardPolicy: see SetGuardLets.
 	guardPolicy func(ref db.TargetScopeRef) func(host string, port int) bool
+	// guardAddresses: see SetGuardAddresses.
+	guardAddresses func(ref db.TargetScopeRef) func(netip.Addr) bool
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() []string
@@ -2068,7 +2071,8 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 // can ever complete it: the request is closed as denied by the system, with
 // the lookup error as the reason, instead of holding the waiting call (#1196).
 // Any other lookup failure, such as a timeout, is refused like a request
-// without addresses and the request stays open, so it can be approved again.
+// without addresses and the request stays open, so it can be approved again,
+// unless the name can never have an address (nameIsDead).
 func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses, error) {
 	detail, err := i.db.GetInterceptDetail(pendingID)
 	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
@@ -2082,10 +2086,11 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 		return nil, ErrAlreadyDecided
 	}
 	res, err := i.resolve.lookup(context.Background(), t.Host, true)
-	if err != nil && !errors.Is(err, errNoSuchHost) {
-		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
+	if err != nil && !nameIsDead(t.Host, err) {
+		return nil, &UnresolvedNameError{Host: t.Host, Cause: err}
 	}
 	if err != nil {
+		cause := err
 		reason := fmt.Sprintf("%s did not resolve on approval (%v), so nothing was pinned",
 			Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, err)
 		settled, err := i.settleTargetRequest(pendingID, "denied", reason)
@@ -2096,7 +2101,7 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 			// Another decision closed the row first: its reason stands, not ours.
 			return nil, ErrAlreadyDecided
 		}
-		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, db.ErrTargetPinEmpty, reason)
+		return nil, &UnresolvedNameError{Host: t.Host, Cause: cause, Closed: true}
 	}
 	// The addresses meet the asset block rules before anything is pinned, as
 	// the gate matches every address it resolves. One blocked address refuses
@@ -2107,6 +2112,15 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	ref, err := detailScope(detail)
 	if err != nil {
 		return nil, err
+	}
+	if why := i.closedToGuard(ref, res.ips); why != "" { // AutoAR: autoar_dead_name.go
+		switch settled, err := i.settleTargetRequest(pendingID, "denied", t.Host+" cannot be reached, because "+why); {
+		case err != nil:
+			return nil, err
+		case !settled:
+			return nil, ErrAlreadyDecided
+		}
+		return nil, &ClosedNameError{Host: t.Host, Why: why}
 	}
 	rules, err := i.targets.BlockRules(ref)
 	if err != nil {

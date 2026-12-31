@@ -6,12 +6,12 @@ import { createAgents } from './agents.js';
 import { createDrive } from './drive.js';
 import { createLink } from './link.js';
 import { createRecorder } from './recorder.js';
-import { hostOf, originOf } from './scope.js';
+import { EVERYWHERE, hostOf, originOf } from './scope.js';
 
 const link = createLink(chrome, (...args) => fetch(...args), {
   onEnd: () => {
     recorder.end();
-    void drive.end();
+    void drive.end().then(giveBack);
   },
   onChange: () => badge(),
 });
@@ -33,9 +33,16 @@ const drive = createDrive(chrome, {
   },
   done: (result) => link.call('POST', '/drive/done', result),
   over: () => link.call('DELETE', '/drive'),
+  records: (tabId) => recorder.snapshot().tabId === tabId,
+  name: () => link.snapshot().link?.hunt.name ?? 'hunt',
   onChange: () => badge(),
 });
 const agents = createAgents(chrome, link);
+
+// giveBack returns all sites to Chrome when nobody needs them any more.
+async function giveBack() {
+  if (!(await agents.on())) await chrome.permissions.remove({ origins: [EVERYWHERE] });
+}
 
 function badge() {
   const { notice, sites } = link.snapshot();
@@ -68,7 +75,7 @@ function go({ action, origins }) {
 }
 
 async function record(tabId, url) {
-  if (drive.owns(tabId)) throw new Error('This is a tab of the hunt. What it sends is in the hunt’s Traffic already.');
+  if (drive.owns(tabId)) throw new Error('This is a tab of the AutoAi run. What it sends is in the run’s Traffic already.');
   await recorder.start(tabId, url);
 }
 
@@ -76,7 +83,13 @@ const granted = {
   connect: ({ code, name }) => link.connect(code, name),
   keep: ({ host }) => link.keep(host),
   agents: () => agents.set(true),
+  lend,
 };
+
+function lend() {
+  if (!link.snapshot().link) throw new Error('This browser is not linked to an AutoAi run.');
+  return drive.start();
+}
 
 const does = {
   plan: ({ action, origins }) => {
@@ -90,11 +103,9 @@ const does = {
   remove: ({ host }) => attempt(() => link.remove(host)),
   record: ({ tabId, url }) => attempt(() => record(tabId, url)),
   stop: () => attempt(() => recorder.stop()),
-  lend: () => attempt(() => {
-    if (!link.snapshot().link) throw new Error('This browser is not linked to a hunt.');
-    return drive.start();
-  }),
+  lend: () => attempt(lend),
   'take back': () => attempt(() => drive.stop()),
+  reveal: () => attempt(() => drive.reveal()),
   disconnect: () => attempt(() => link.disconnect()),
   refresh: () => link.refresh().catch(() => {}),
   'agents off': () => attempt(() => agents.set(false)),
@@ -110,7 +121,7 @@ const doesForAgents = {
   keep: ({ host }) => attempt(() => link.keep(String(host))),
   record: ({ tabId }, own) => attempt(async () => {
     const tab = (await agents.tabs()).find((t) => t.id === tabId);
-    if (!tab && tabId !== own) throw new Error('This tab is closed, or it left the hunt’s scope.');
+    if (!tab && tabId !== own) throw new Error('This tab is closed, or it left the AutoAi run’s scope.');
     await record(tabId, tab ? `https://${tab.host}/` : '');
   }),
   remove: does.remove,
@@ -133,7 +144,7 @@ async function state(url) {
     link: linked && { name: linked.name, hunt: linked.hunt },
     error,
     recording: recorder.snapshot(),
-    driven: drive.snapshot(),
+    driven: { ...drive.snapshot(), all: await chrome.permissions.contains({ origins: [EVERYWHERE] }) },
     agents: await agents.on(),
     tab: { host, own, origin: pattern && originOf(pattern) },
   };
@@ -174,6 +185,9 @@ function watchRequests() {
 watchRequests();
 
 chrome.cookies.onChanged.addListener(link.onCookie);
+chrome.tabs.onCreated.addListener(drive.onOpened);
+chrome.tabs.onRemoved.addListener(drive.onClosed);
+chrome.notifications.onClicked.addListener(drive.onNotice);
 chrome.alarms.onAlarm.addListener(link.onAlarm);
 for (const part of [recorder, drive]) {
   chrome.debugger.onEvent.addListener(part.onEvent);

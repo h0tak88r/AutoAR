@@ -637,6 +637,9 @@ func (s *Server) signInTools(ctx context.Context) []actool.CoreTool {
 			}
 			_ = json.Unmarshal(in, &req)
 			req.Account, req.Shows = strings.TrimSpace(req.Account), strings.TrimSpace(req.Shows)
+			if s.noAccountsHunt(run.TaskID) {
+				return actool.Text(noAccountsReply), nil
+			}
 			var text string
 			var err error
 			switch req.Action {

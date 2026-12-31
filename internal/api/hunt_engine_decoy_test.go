@@ -179,7 +179,7 @@ func TestHuntFindingWithADoubt(t *testing.T) {
 		!strings.Contains(got.Notes, "Check: proven. "+huntDecoyNote) {
 		t.Fatalf("%+v, label %+v", got, got.AI)
 	}
-	if len(*sent) != 1 || !strings.Contains((*sent)[0], db.HuntDecoyConfirmed) || strings.Contains((*sent)[0], "Confirmed by a hunt.") {
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], db.HuntDecoyConfirmed) || strings.Contains((*sent)[0], "Confirmed by an AutoAi run.") {
 		t.Fatalf("the channel reads %q", *sent)
 	}
 	if n, _, _ := db.ListNotifications(50); len(n) != 1 || n[0].Title != db.HuntDecoyConfirmed || !strings.HasPrefix(n[0].Body, got.Title) {
@@ -198,8 +198,8 @@ func TestHuntFindingWithADoubt(t *testing.T) {
 		if len(lines) != 1 || !strings.HasSuffix(lines[0], known) {
 			t.Errorf("the next hunt reads %q, want %q", lines, known)
 		}
-		for _, tool := range []string{"get_finding", "list_findings"} {
-			if text := mcpOK(t, mcpCallTool(tool, map[string]any{"id": float64(got.ID)})); strings.Contains(text, db.HuntDecoyConfirmed) != doubt {
+		for tool, args := range map[string]map[string]any{"get_finding": {"id": float64(got.ID)}, "list_findings": {}} {
+			if text := mcpOK(t, mcpCallTool(tool, args)); strings.Contains(text, db.HuntDecoyConfirmed) != doubt {
 				t.Errorf("%s answers %s", tool, text)
 			}
 		}

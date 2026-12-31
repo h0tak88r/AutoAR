@@ -350,7 +350,7 @@ func TestHuntNamesTheGovernmentHostsOfAPattern(t *testing.T) {
 			}
 		}
 		for _, g := range huntSent(task, "scope") {
-			if strings.HasPrefix(g["value"].(string), "api-") {
+			if strings.HasPrefix(g["value"].(string), "api-") && g["use"] != huntCount {
 				t.Errorf("%v is open without an approval", g["value"])
 			}
 		}
@@ -431,5 +431,53 @@ func TestHuntPageDoesNotOpenASharedSite(t *testing.T) {
 	reach, _, rest := p.reachable(p.allowed())
 	if slices.Contains(reach, repo) || slices.Contains(reach, app) || !slices.Contains(rest, repo) || !slices.Contains(rest, app) || slices.Contains(append(reach, rest...), "github.com") {
 		t.Errorf("to test: %v; named only: %v", reach, rest)
+	}
+}
+
+// A hunt that has only its targets to cover reaches what it reached before, and no more.
+func TestHuntFocusGrants(t *testing.T) {
+	var p huntProgram
+	for _, a := range []string{"*.acme.example", "shop.example", "https://docs.example/api", "api-*.many.example", "198.51.100.0/24", "*.new.example"} {
+		p.In = append(p.In, db.ProgramScopeAsset{Asset: a, InScope: true})
+	}
+	_, grants, _ := p.engineScope()
+	opened := func(list []huntGrant) (out []string) {
+		for _, g := range list {
+			if g.Use != huntCount {
+				out = append(out, g.Kind+" "+g.Value)
+			}
+		}
+		return out
+	}
+	for target, want := range map[string]huntGrant{
+		"*.new.example":             {Kind: "subdomain", Value: "new.example"},
+		"*.eu.acme.example":         {Kind: "subdomain", Value: "eu.acme.example"},
+		"https://pay.acme.example/": {Kind: "exact_host", Value: "pay.acme.example"},
+		"shop.example":              {Kind: "exact_host", Value: "shop.example"},
+		"https://docs.example/api":  {Kind: "exact_host", Value: "docs.example"},
+		"198.51.100.7":              {Kind: "ip", Value: "198.51.100.7"},
+		"198.51.100.0/24":           {Kind: "cidr", Value: "198.51.100.0/24"},
+		"api-1.many.example":        {Kind: "exact_host", Value: "api-1.many.example", Use: huntCount}, // the operator approves it
+	} {
+		got := p.focusGrants(grants, []string{target})
+		if got[0].Kind != want.Kind || got[0].Value != want.Value || got[0].Use != want.Use {
+			t.Errorf("%s: covers %+v, want %+v", target, got[0], want)
+		}
+		for _, g := range got[1:] {
+			if g.Use != huntReach {
+				t.Errorf("%s: %+v has to be covered too", target, g)
+			}
+		}
+		for _, g := range opened(grants) {
+			if !slices.Contains(opened(got), g) {
+				t.Errorf("%s: %s is closed now", target, g)
+			}
+		}
+		if more := len(opened(got)) - len(opened(grants)); more > 1 {
+			t.Errorf("%s: opens %d more", target, more)
+		}
+	}
+	if got := p.focusGrants(grants, []string{"api-*.many.example"}); !slices.Equal(got, grants) {
+		t.Errorf("a pattern: %+v", got)
 	}
 }

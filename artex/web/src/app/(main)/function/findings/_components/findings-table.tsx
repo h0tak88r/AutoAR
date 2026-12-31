@@ -249,7 +249,7 @@ export function FindingsTable({
           <TableHead className="w-44">{t("Asset")}</TableHead>
           <TableHead className="w-28">{t("Status")}</TableHead>
           <TableHead className="w-36">{t("Report")}</TableHead>
-          <TableHead className="w-32">{t("Hunt")}</TableHead>
+          <TableHead className="w-32">{t("AutoAi run")}</TableHead>
           <TableHead className="w-28">{t("Time")}</TableHead>
           <TableHead className="end-0 z-10 w-58 bg-card shadow-[-1px_0_0_0_var(--border)] @5xl:sticky">
             {t("Actions")}
@@ -461,7 +461,7 @@ export function FindingsTable({
                             <AlertDialogTitle>{t("Delete this vulnerability?")}</AlertDialogTitle>
                             <AlertDialogDescription className="[overflow-wrap:anywhere]">
                               {t(
-                                '"{name}" will be permanently deleted and removed from the findings list, the hunt findings tab, and the exploration graph. This action cannot be undone.',
+                                '"{name}" will be permanently deleted and removed from the findings list, the AutoAi run findings tab, and the exploration graph. This action cannot be undone.',
                                 { name: f.name || f.vulnclass || f.summary || `#${f.finding_id}` },
                               )}
                             </AlertDialogDescription>

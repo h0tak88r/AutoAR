@@ -128,10 +128,10 @@ const sent = (p) => p.calls.filter((c) => typeof c !== 'string');
 test('what waits for a decision is a card with its reason and facts, and the rest a table', async () => {
   const p = await page({ rows: [hunt(), hunt({ id: 8, target: 'app.example.com', kind: 'scope', state: 'done', platform: 'h1', task_id: 12, reason: 'Added today.', findings: { critical: 0, high: 1, low: 1200 } })] });
   same(p.calls, [`GET ${API}?state=waiting&limit=50&offset=0`, `GET ${API}?state=&q=&limit=50&offset=0`]);
-  assert.equal(p.text('qh-asks'), 'Waiting for your decision 1 new.example.com Acme on Bugcrowd · New subdomain · 2h ago The certificate is older than the name. First seen by AutoAR 30 Dec 2026 Hunt it Skip');
+  assert.equal(p.text('qh-asks'), 'Waiting for your decision 1 new.example.com Acme on Bugcrowd · New subdomain · 2h ago The certificate is older than the name. First seen by AutoAR 30 Dec 2026 Run it Skip');
   assert.match(p.html('qh-asks'), /<a href="https:\/\/new\.example\.com\/" target="_blank" rel="noopener noreferrer">new\.example\.com/);
   assert.match(p.html('qh-asks'), /<a href="https:\/\/bugcrowd\.com\/acme" target="_blank" rel="noopener noreferrer" dir="auto">Acme<\/a>/);
-  assert.equal(p.text('qh-list'), 'Address Program State Why Findings When app.example.com New in scope Acme on HackerOne Done Added today. 1 High 1,200 Low 2h ago Hunt again', 'the waiting one is not in the table again');
+  assert.equal(p.text('qh-list'), 'Address Program State Why Findings When app.example.com New in scope Acme on HackerOne Done Added today. 1 High 1,200 Low 2h ago Run again', 'the waiting one is not in the table again');
   assert.equal(p.html('qh-list').match(/<a href="\/hunts\/function\/tasks\/detail\/\?id=12" data-hunt-link/g).length, 2);
   assert.equal(p.text('qh-tabs'), 'All 1 Running Queued Checking Done 1 Skipped Failed');
   assert.equal(p.badge, 1);
@@ -144,11 +144,11 @@ test('each state says itself in a word and offers what can be done', async () =>
   const p = await page({ rows: states.map((state, i) => hunt({ id: i + 1, target: `${state}.example.com`, state, reason: '', kind: 'manual', task_id: ['running', 'done', 'failed'].includes(state) ? 20 + i : 0, decided_by: state === 'skipped' ? 'tester' : '' })) });
   const rows = Array.from(p.html('qh-list').matchAll(/<tr class="eg-tr">([\s\S]*?)<\/tr>/g), (m) => plain(m[1]).replace(' Added by hand Acme on Bugcrowd', ''));
   assert.deepEqual(rows, [
-    'running.example.com Running Open hunt 2h ago', 'queued.example.com Queued 2h ago Skip', 'checking.example.com Checking 2h ago Skip',
-    'done.example.com Done No findings 2h ago Hunt again', 'skipped.example.com Skipped 2h ago Hunt it', 'failed.example.com Failed Open hunt 2h ago Hunt again',
+    'running.example.com Running Open AutoAi run 2h ago', 'queued.example.com Queued 2h ago Skip', 'checking.example.com Checking 2h ago Skip',
+    'done.example.com Done No findings 2h ago Run again', 'skipped.example.com Skipped 2h ago Run it', 'failed.example.com Failed Open AutoAi run 2h ago Run again',
   ]);
   assert.match(p.html('qh-list'), /title="Decided by tester"/);
-  assert.equal(p.html('qh-list').match(/data-hunt-link/g).length, 6, 'the three with a hunt link to it, by name and by findings');
+  assert.equal(p.html('qh-list').match(/data-hunt-link/g).length, 6, 'the three with a run link to it, by name and by findings');
   assert.equal(p.text('qh-asks'), '(hidden)');
 });
 
@@ -161,7 +161,7 @@ test('what targets and platforms wrote stays text', async () => {
   assert.match(p.text('qh-list'), /javascript:alert\(1\)/);
   assert.doesNotMatch(p.html('qh-list'), /href="https/);
   const failed = await page({ answers: { [`GET ${API}`]: new Error(`no ${EVIL}`) } });
-  assert.match(failed.text('qh-list'), /^The quick hunts could not be loaded no &quot;&gt;&lt;img/);
+  assert.match(failed.text('qh-list'), /^The quick runs could not be loaded no &quot;&gt;&lt;img/);
 });
 
 test('a yes and a no are sent once, and the card leaves', async () => {
@@ -195,7 +195,7 @@ test('a decision that fails says why and can be taken again', async () => {
   const p = await page({ rows: [hunt()], answers: { [`POST ${API}/7/decide`]: new Error('This program is on the list Never on.') } });
   await p.press('hunt', 7);
   await p.press('skip', 7);
-  assert.deepEqual(p.toasts, ['error | The quick hunt was not started | This program is on the list Never on.', 'error | The address was not skipped | This program is on the list Never on.']);
+  assert.deepEqual(p.toasts, ['error | The quick run was not started | This program is on the list Never on.', 'error | The address was not skipped | This program is on the list Never on.']);
   assert.doesNotMatch(p.html('qh-asks'), / disabled/);
   // The list cannot be read again either: the buttons work all the same.
   p.answers[`GET ${API}`] = new Error('offline');
@@ -301,24 +301,24 @@ test('tabs, search and pages', async () => {
   await p.press('tab', 'failed');
   assert.equal(last(), 'state=failed&q=&limit=50&offset=0');
   assert.match(p.html('qh-tabs'), /data-id="failed" aria-current="true"/);
-  assert.equal(p.text('qh-list'), 'No quick hunt has failed.');
+  assert.equal(p.text('qh-list'), 'No quick run has failed.');
   await p.press('tab', 'all');
   await p.type(p.part('qh-search'), ' n7 & ');
   assert.equal(last(), 'state=&q=n7+%26&limit=50&offset=0');
-  assert.equal(p.text('qh-list'), 'No quick hunt matches.');
+  assert.equal(p.text('qh-list'), 'No quick run matches.');
 });
 
 test('an empty page says what will be here and how to switch it on', async () => {
   const none = await page({ settings: { subdomains: false } });
-  assert.equal(none.text('qh-list'), 'No quick hunts yet Switch on New subdomains or New scope, and the new addresses that AutoAR finds and hunts appear here. Or start one yourself with Quick hunt.');
-  assert.equal((await page()).text('qh-list'), 'No quick hunts yet AutoAR looks for new live subdomains. What it finds appears here.');
-  assert.equal((await page({ settings: { scope: true } })).text('qh-list'), 'No quick hunts yet AutoAR looks for new live subdomains and addresses newly added to a scope. What it finds appears here.');
-  assert.equal((await page({ rows: [hunt()] })).text('qh-list'), 'No other quick hunts yet.');
+  assert.equal(none.text('qh-list'), 'No quick runs yet Switch on New subdomains or New scope, and the new addresses that AutoAR finds and tests appear here. Or start one yourself with Quick run.');
+  assert.equal((await page()).text('qh-list'), 'No quick runs yet AutoAR looks for new live subdomains. What it finds appears here.');
+  assert.equal((await page({ settings: { scope: true } })).text('qh-list'), 'No quick runs yet AutoAR looks for new live subdomains and addresses newly added to a scope. What it finds appears here.');
+  assert.equal((await page({ rows: [hunt()] })).text('qh-list'), 'No other quick runs yet.');
 });
 
 test('why no quick hunt can start is on top, with the way to Settings', async () => {
-  const p = await page({ ready: 'Quick hunts run on OpenScale. Save its API key in Settings, AI Providers.' });
-  assert.equal(p.text('qh-ready'), 'Quick hunts run on OpenScale. Save its API key in Settings, AI Providers. Open Settings');
+  const p = await page({ ready: 'Quick runs use OpenScale. Save its API key in Settings, AI Providers.' });
+  assert.equal(p.text('qh-ready'), 'Quick runs use OpenScale. Save its API key in Settings, AI Providers. Open Settings');
   assert.equal((await p.press('settings', undefined, { metaKey: true })).stopped, undefined, 'the browser opens a tab of its own');
   assert.equal((await p.press('settings')).stopped, true);
   assert.deepEqual(p.went, ['settings ai']);
@@ -329,7 +329,7 @@ test('why no quick hunt can start is on top, with the way to Settings', async ()
 
 test('a list that cannot be read says so, and the polling keeps what is there', async () => {
   const p = await page({ rows: [hunt({ state: 'done' })], answers: { [`GET ${API}`]: new Error('offline') } });
-  assert.equal(p.text('qh-list'), 'The quick hunts could not be loaded offline Try again');
+  assert.equal(p.text('qh-list'), 'The quick runs could not be loaded offline Try again');
   const answer = p.answers[`GET ${API}`];
   delete p.answers[`GET ${API}`];
   await p.press('retry');
@@ -365,5 +365,5 @@ test('the dashboard opens the page, reads it again while it is open, and finds i
   assert.match(polling, /if \(state\.view === 'quick-hunts'\) await window\.QuickHuntsPage\.refresh\(\);/);
   assert.match(polling, /case 'quick-hunts': window\.QuickHuntsPage\.load\(\); break;/);
   assert.match(read('index.html'), /<script defer src="\/ui\/pages\/quick-hunts\.js"><\/script>/);
-  assert.match(read('pages/global-search.js'), /url: '\/ui\/quick-hunts', title: 'Quick hunts'/);
+  assert.match(read('pages/global-search.js'), /url: '\/ui\/quick-hunts', title: 'Quick runs'/);
 });

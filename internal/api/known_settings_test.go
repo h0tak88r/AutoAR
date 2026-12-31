@@ -158,6 +158,8 @@ func TestSettingsRefuseBadValues(t *testing.T) {
 		"NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY": {"none"},
 		"PROGRAM_WATCH_INTERVAL":               {"5", "10s", "48h"},
 		"PROGRAM_MONITOR_PLATFORMS":            {"h1,nowhere"},
+		"DISCLOSURE_WATCH_PROGRAMS":            {"mine", "private,all"},
+		"DISCLOSURE_WATCH_INTERVAL":            {"1", "10s", "48h"},
 		"ARTEX_TASK_BUDGET_TOKENS":             {"-1", "1.5"},
 		"ARTEX_INTENT_BUDGET_COST":             {"-1", "$5", "1e3"},
 	} {

@@ -167,7 +167,7 @@ func (e *quickEvidence) scope(h *db.QuickHunt, noticed, now time.Time) {
 	p, _, herr := huntProgramNow(h.Platform, h.Handle)
 	if herr != nil {
 		if herr.Status == http.StatusNotFound {
-			e.no = "AutoAR has no scope for this program, so it cannot hunt it. Import the program first, then choose \"Hunt it\"."
+			e.no = "AutoAR has no scope for this program, so it cannot start a run on it. Import the program first, then choose \"Run it\"."
 			return
 		}
 		e.wait(h, noticed, now, herr.Message)
@@ -241,7 +241,7 @@ func quickTakeProgram(h *db.QuickHunt) {
 	for _, a := range scope.Assets {
 		in.Scope = append(in.Scope, importScopeInput{Asset: a})
 	}
-	if res, err := importPrograms([]importProgramInput{in}, firstNonEmptyStr(h.DecidedBy, "quick hunts")); err != nil || res[0].Error != "" {
+	if res, err := importPrograms([]importProgramInput{in}, firstNonEmptyStr(h.DecidedBy, "quick runs")); err != nil || res[0].Error != "" {
 		log.Printf("[quick-hunts] store the program of %d: %v %+v", h.ID, err, res)
 	}
 }

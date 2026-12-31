@@ -59,8 +59,8 @@ func TestSkillsThatCannotWorkAreNotOffered(t *testing.T) {
 		"gsc-sast":         "needs the MCP server gsc",
 		"ghidra":           "needs the Ghidra container",
 		"cloud-k8s-audit":  "needs kubectl",
-		"ad-network-audit": "needs a private network in the scope of the hunt",
-		"edr-bypass-re":    "needs a private network in the scope of the hunt",
+		"ad-network-audit": "needs a private network in the scope of the AutoAi run",
+		"edr-bypass-re":    "needs a private network in the scope of the AutoAi run",
 		"nuclei-scan":      "",
 	}
 	shown := []string{}

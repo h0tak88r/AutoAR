@@ -1,7 +1,7 @@
 (() => {
  function viewTitle(v) {
  return {
- overview: 'Overview', scans: 'Scans', 'ai-agent': 'AI Agent', assets: 'Assets',
+ overview: 'Overview', scans: 'Scans', 'ai-agent': 'AutoAR Agent', assets: 'Assets',
  'cve-radar': 'CVE Radar',
  'findings': 'Findings',
  'blind-xss': 'Blind XSS',
@@ -12,7 +12,7 @@
  mobile: 'Mobile',
  securitylab: 'Security Lab',
  'hunt-engine': 'AutoAi',
- 'quick-hunts': 'Quick hunts',
+ 'quick-hunts': 'Quick runs',
  }[v] || v;
  }
 

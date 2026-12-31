@@ -128,7 +128,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 		t.Helper()
 		select {
 		case m := <-sent:
-			if !want || m != "The hunts wait: no AI model answers|An admin sees more in Settings, AI Providers." {
+			if !want || m != "The AutoAi runs wait: no AI model answers|An admin sees more in Settings, AI Providers." {
 				t.Fatalf("told = %q, want one %v", m, want)
 			}
 		case <-time.After(map[bool]time.Duration{true: 5 * time.Second, false: 100 * time.Millisecond}[want]):
@@ -155,7 +155,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 	call()
 	registerHuntGatewayRoutes(gin.New()) // AutoAR starts again
 	gw := huntLLM.Load()
-	if admin, member := trouble(roleAdmin), trouble(roleMember); admin != "No AI model answers, so the hunts wait. Settings, AI Providers says why." || member != admin {
+	if admin, member := trouble(roleAdmin), trouble(roleMember); admin != "No AI model answers, so the AutoAi runs wait. Settings, AI Providers says why." || member != admin {
 		t.Fatalf("status = %q, for a member %q", admin, member)
 	}
 	call()
@@ -242,7 +242,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 	}
 
 	// The next one is news, but not a few minutes later.
-	if gw.Tell("workers/stuck", "The hunts wait: no AI model answers", "Settings, AI Providers") {
+	if gw.Tell("workers/stuck", "The AutoAi runs wait: no AI model answers", "Settings, AI Providers") {
 		t.Fatal("told again at once")
 	}
 	told(false)
@@ -258,7 +258,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	huntModelBack("deepseek")
-	if !gw.Tell("opencode/credit", "x", "x") || !gw.Tell("workers/stuck", "The hunts wait: no AI model answers", "Settings, AI Providers") {
+	if !gw.Tell("opencode/credit", "x", "x") || !gw.Tell("workers/stuck", "The AutoAi runs wait: no AI model answers", "Settings, AI Providers") {
 		t.Fatal("not told")
 	}
 	told(true)

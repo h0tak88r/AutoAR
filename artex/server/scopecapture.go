@@ -11,13 +11,13 @@ import (
 
 // captureOffProblem is why nothing runs while traffic capture is off: requests
 // inside TLS would be neither checked nor paced nor recorded.
-const captureOffProblem = "traffic capture is off, so the scope guard cannot read what is sent inside TLS. An admin switches it on in the hunt engine under System Settings → Traffic capture."
+const captureOffProblem = "traffic capture is off, so the scope guard cannot read what is sent inside TLS. An admin switches it on in AutoAi under System Settings → Traffic capture."
 
 // abortCaptureOff ends the runs that an admin's switch leaves without a recording.
 var abortCaptureOff = agent.Causef("capture_off", "Traffic capture was switched off",
-	"An admin switched traffic capture off. Without it the requests inside TLS are neither checked nor paced nor recorded, so running hunts are paused and chats are stopped until it is on again")
+	"An admin switched traffic capture off. Without it the requests inside TLS are neither checked nor paced nor recorded, so AutoAi runs are paused and chats are stopped until it is on again")
 
-const captureOffPause = "Paused: " + captureOffProblem + " The hunt goes on by itself after that."
+const captureOffPause = "Paused: " + captureOffProblem + " The run goes on by itself after that."
 
 // captureMissing reports whether the scope guard is up but cannot read inside TLS.
 // Only AutoAR insists on it.

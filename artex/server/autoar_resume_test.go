@@ -208,7 +208,7 @@ func TestAHuntThatCouldNotStartStays(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.launchTask(task, "goal", false, false)
-	want := "Paused: the hunt did not start (cannot start task: the scope guard is not ready). Resume it to try again."
+	want := "Paused: the run did not start (cannot start task: the scope guard is not ready). Resume it to try again."
 	if l := task.lifecycleSnapshot(); !l.Paused || l.PauseReason != want {
 		t.Errorf("paused %v: %q", l.Paused, l.PauseReason)
 	}

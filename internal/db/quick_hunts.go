@@ -33,7 +33,7 @@ const (
 )
 
 // ErrNoQuickHunt means there is none with that number.
-var ErrNoQuickHunt = errors.New("there is no quick hunt with this number")
+var ErrNoQuickHunt = errors.New("there is no quick run with this number")
 
 // QuickFact is one thing AutoAR knows about an address, as the page shows it.
 type QuickFact struct {

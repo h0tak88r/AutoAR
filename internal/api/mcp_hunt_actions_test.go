@@ -233,8 +233,8 @@ func TestHuntActionsSendWhatThePagesSend(t *testing.T) {
 	}{
 		{"hunt_runs", map[string]any{"action": "pause", "id": "3"}, `POST /api/tasks/3/control {"action":"pause"}`},
 		{"hunt_runs", map[string]any{"action": "stop", "id": 3}, `POST /api/tasks/3/control {"action":"pause"}`},
-		{"hunt_runs", map[string]any{"action": "create_free", "hunt": map[string]any{"description": "app.example.com is mine", "goal": "Find an IDOR", "timeout_minutes": 60}}, `POST /api/tasks {"description":"app.example.com is mine","goal":"Find an IDOR","target_gate":true,"timeout_seconds":3600,"turbo":false}`},
-		{"hunt_runs", map[string]any{"action": "create_free", "hunt": map[string]any{"description": "app.example.com is mine", "goal": "Find an IDOR", "target_gate": false}}, `POST /api/tasks {"description":"app.example.com is mine","goal":"Find an IDOR","target_gate":false,"turbo":false}`},
+		{"hunt_runs", map[string]any{"action": "create_free", "hunt": map[string]any{"description": "app.example.com is mine", "goal": "Find an IDOR", "timeout_minutes": 60}}, `POST /api/tasks {"bug_hunt":true,"description":"app.example.com is mine","goal":"Find an IDOR","target_gate":true,"timeout_seconds":3600,"turbo":false}`},
+		{"hunt_runs", map[string]any{"action": "create_free", "hunt": map[string]any{"description": "app.example.com is mine", "goal": "Find an IDOR", "target_gate": false, "bug_hunt": false}}, `POST /api/tasks {"bug_hunt":false,"description":"app.example.com is mine","goal":"Find an IDOR","target_gate":false,"turbo":false}`},
 		{"hunt_runs", map[string]any{"action": "extend", "id": "3", "minutes": "90"}, `POST /api/tasks/3/extend {"seconds":5400}`},
 		{"hunt_runs", map[string]any{"action": "retarget", "id": "3", "value": "old.example.com", "url": "https://new.example.com"}, `POST /api/tasks/3/retarget {"new_base_url":"https://new.example.com","old_host":"old.example.com"}`},
 		{"hunt_runs", map[string]any{"action": "edit", "id": "3", "turbo": false, "name": "Acme web"}, `PATCH /api/tasks/3 {"name":"Acme web","turbo":false}`},
@@ -250,9 +250,13 @@ func TestHuntActionsSendWhatThePagesSend(t *testing.T) {
 		{"hunt_approvals", map[string]any{"action": "decide_many", "ids": []any{"8", "9"}, "decision": "denied"}, `POST /api/intercept/pending/batch-decide {"decision":"denied","ids":[8,9]}`},
 		{"hunt_approvals", map[string]any{"action": "answer", "id": "3", "item": "41", "text": "The Pro plan"}, `POST /api/tasks/3/blockers/41 {"answer":"The Pro plan"}`},
 		{"hunt_approvals", map[string]any{"action": "not_needed", "id": "3", "item": "41"}, `POST /api/tasks/3/blockers/41 {"not_needed":true}`},
+		{"hunt_approvals", map[string]any{"action": "reopen", "id": "3", "item": "41"}, `POST /api/tasks/3/blockers/41 {"reopen":true}`},
+		{"hunt_approvals", map[string]any{"action": "reopen", "id": "3", "item": "41", "text": "The Free plan"}, `POST /api/tasks/3/blockers/41 {"answer":"The Free plan","reopen":true}`},
 		{"hunt_approvals", map[string]any{"action": "open_host", "id": "3", "item": "41", "host": "pay.example.org"}, `POST /api/tasks/3/blockers/41 {"open":"pay.example.org"}`},
 		{"hunt_approvals", map[string]any{"action": "open_host", "id": "3", "item": "41", "hosts": []any{"pay.example.org", "id.example.net"}, "text": "The rest is not theirs"}, `POST /api/tasks/3/blockers/41 {"answer":"The rest is not theirs","open_hosts":["pay.example.org","id.example.net"]}`},
 		{"hunt_runs", map[string]any{"action": "edit", "id": "3", "auto_open_hosts": true}, `PATCH /api/tasks/3 {"auto_open_hosts":true}`},
+		{"hunt_runs", map[string]any{"action": "edit", "id": "3", "bug_hunt": "false"}, `PATCH /api/tasks/3 {"bug_hunt":false}`},
+		{"hunt_runs", map[string]any{"action": "edit", "id": "3", "no_accounts": true}, `PATCH /api/tasks/3 {"no_accounts":true}`},
 		{"hunt_traffic", map[string]any{"action": "host_delete", "host": "api.example.com", "confirm": "api.example.com"}, `DELETE /api/traffic/hosts {"hosts":["api.example.com"]}`},
 		// What is left out of a change stays as it is, and only the request's own fields go back.
 		{"hunt_setup", map[string]any{"action": "rule_edit", "id": "7", "fields": map[string]any{"do": "ask"}}, `PUT /api/intercept/rules/7 {"action":"ask","enabled":false,"name":"old","pattern":"kept","priority":40}`},
@@ -343,12 +347,12 @@ func TestHuntActionsRefuse(t *testing.T) {
 	}{
 		{"hunt_runs", map[string]any{"action": "nope"}, "action must be one of"},
 		{"hunt_runs", map[string]any{"action": "pause"}, "pause needs id"},
-		{"hunt_runs", map[string]any{"action": "pause", "id": "../settings"}, "there is no hunt"},
+		{"hunt_runs", map[string]any{"action": "pause", "id": "../settings"}, "there is no AutoAi run"},
 		{"hunt_runs", map[string]any{"action": "goal_delete", "id": "3", "item": ".."}, "is not an id"},
 		{"hunt_runs", map[string]any{"action": "goal_delete", "id": "3", "item": "9/../../../settings"}, "is not an id"},
 		{"hunt_runs", map[string]any{"action": "extend", "id": "3", "minutes": 5, "limit": 9}, `does not take "limit". It takes: extend id minutes`},
 		{"hunt_runs", map[string]any{"action": "create", "hunt": map[string]any{"platform": "h1", "program": "acme"}}, `hunt does not have "program"`},
-		{"hunt_runs", map[string]any{"action": "create_free", "hunt": map[string]any{"description": "x", "goal": "y", "targets": []any{"a.example.com"}}}, "hunt.targets is for a hunt on a program"},
+		{"hunt_runs", map[string]any{"action": "create_free", "hunt": map[string]any{"description": "x", "goal": "y", "targets": []any{"a.example.com"}}}, "hunt.targets is for an AutoAi run on a program"},
 		{"hunt_runs", map[string]any{"action": "create_free", "hunt": map[string]any{"goal": "y"}}, "needs hunt.description"},
 		{"hunt_runs", map[string]any{"action": "delete", "id": "3"}, "delete needs confirm"},
 		{"hunt_runs", map[string]any{"action": "delete", "id": "3", "confirm": "4"}, "delete is final"},
@@ -357,7 +361,7 @@ func TestHuntActionsRefuse(t *testing.T) {
 		{"hunt_runs", map[string]any{"action": "check_stop", "id": "3", "item": "41"}, "check_stop needs reason"},
 		{"hunt_runs", map[string]any{"action": "check_delete", "id": "3", "item": "41", "reason": "x", "confirm": "3"}, "check_delete is final"},
 		{"hunt_runs", map[string]any{"action": "answer", "id": "3", "item": "41", "text": "x"}, "hunt_approvals"},
-		{"hunt_runs", map[string]any{"action": "browser_sign_ins", "id": "3"}, "only the hunt uses them"},
+		{"hunt_runs", map[string]any{"action": "browser_sign_ins", "id": "3"}, "only the AutoAi run uses them"},
 		{"hunt_traffic", map[string]any{"action": "wipe"}, "only by a person"},
 		{"hunt_traffic", map[string]any{"action": "delete_all"}, "only by a person"},
 		{"hunt_traffic", map[string]any{"action": "host_delete", "host": "api.example.com", "confirm": "api"}, "host_delete is final"},
@@ -514,14 +518,14 @@ func TestHuntCreateOverMCP(t *testing.T) {
 	huntTestPrograms(t)
 	e := newFakeEngine(t)
 	call := huntMCPCaller(t, r)
-	hunt := map[string]any{"platform": "h1", "handle": "acme", "targets": []any{"shop.example"}, "goal": "Find an IDOR", "workers": "3", "turbo": "false", "auto_open_hosts": "true",
+	hunt := map[string]any{"platform": "h1", "handle": "acme", "targets": []any{"shop.example"}, "goal": "Find an IDOR", "workers": "3", "turbo": "false", "auto_open_hosts": "true", "bug_hunt": "false", "no_accounts": "true",
 		"intercept_rules": []any{map[string]any{"action": "block", "kind": "exact_domain", "pattern": "pay.acme.example"}}}
 	text, isErr := call(member, "hunt_runs", map[string]any{"action": "create", "hunt": hunt})
 	if isErr || len(e.created) != 1 || !strings.Contains(text, "/hunts/function/tasks/detail/?id=") {
 		t.Fatalf("a member starts a hunt: %s", text)
 	}
 	made := mcpJSON(e.created[0])
-	for _, want := range []string{`"started_by": "mcp-member:team"`, `"started_by_role": "member"`, `"workers": 3`, `"turbo": false`, `"auto_open_hosts": true`, "pay.acme.example"} {
+	for _, want := range []string{`"started_by": "mcp-member:team"`, `"started_by_role": "member"`, `"workers": 3`, `"turbo": false`, `"auto_open_hosts": true`, `"bug_hunt": false`, `"no_accounts": true`, "covers these targets and nothing else", "pay.acme.example"} {
 		if !strings.Contains(made, want) {
 			t.Errorf("the hunt lacks %s: %s", want, made)
 		}
@@ -605,7 +609,7 @@ func TestTheAssistantInsideOnlyReadsHunts(t *testing.T) {
 		tool string
 		args map[string]any
 	}{{"hunt_runs", map[string]any{"action": "pause", "id": "3"}}, {"hunt_approvals", map[string]any{"action": "decide", "item": "1", "decision": "allowed"}}} {
-		if got := mcpErrText(mcpCallToolRole(mcpRoleMember, c.tool, c.args)); !strings.Contains(got, "only reads hunts") {
+		if got := mcpErrText(mcpCallToolRole(mcpRoleMember, c.tool, c.args)); !strings.Contains(got, "only reads AutoAi runs") {
 			t.Errorf("%v: %q", c.args, got)
 		}
 	}

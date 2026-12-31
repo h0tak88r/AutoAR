@@ -38,7 +38,7 @@ import { relTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { type Tone, toneClasses, toneDot } from "@/lib/status";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
-import type { Blocker, BroadcastKind, Edge, FindingAsset, NewAssetType, TaskNode } from "@/lib/types";
+import type { AnsweredBlocker, Blocker, BroadcastKind, Edge, FindingAsset, NewAssetType, TaskNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { Blockers } from "../_components/blockers";
@@ -63,7 +63,7 @@ const KIND_META: Record<string, KindMeta> = {
     chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
   },
   task: {
-    label: t("Root hunt"),
+    label: t("Root AutoAi run"),
     icon: FlagIcon,
     dot: "bg-slate-500",
     chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
@@ -482,12 +482,14 @@ function BroadcastRow({
 export function BroadcastTab({
   taskId,
   blockers,
+  answered,
   standsStill,
   offerSaved,
   onBlockersChanged,
 }: {
   taskId: string;
   blockers: Blocker[];
+  answered: AnsweredBlocker[];
   standsStill: boolean;
   offerSaved: boolean;
   onBlockersChanged: () => Promise<void>;
@@ -608,6 +610,7 @@ export function BroadcastTab({
       <Blockers
         taskId={taskId}
         blockers={blockers}
+        answered={answered}
         standsStill={standsStill}
         offerSaved={offerSaved}
         now={now}
@@ -715,7 +718,7 @@ export function BroadcastTab({
           <p className="py-10 text-center text-sm text-muted-foreground">
             {query || kinds.length > 0
               ? t("No broadcasts match the filters.")
-              : t("This hunt has not produced any exploration nodes yet.")}
+              : t("This AutoAi run has not produced any exploration nodes yet.")}
           </p>
         ) : (
           groups.map((group) => (

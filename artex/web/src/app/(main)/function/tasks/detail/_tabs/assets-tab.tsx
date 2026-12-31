@@ -126,7 +126,7 @@ function SourceCell({ asset }: { asset: Asset }) {
   const source = firstText([asset.task_source], "legacy");
   const summary = firstText(
     [asset.task_source_summary],
-    t("Migrated from a historical hunt's asset association; no more detailed source information"),
+    t("Migrated from a historical AutoAi run's asset association; no more detailed source information"),
   );
   return (
     <Tooltip>
@@ -326,7 +326,7 @@ function AddTaskAssetsSheet({
           />
           <p className="pt-3 text-muted-foreground text-sm">
             {t(
-              "A host outside the hunt's scope is tested once you also allow it on Overview, under Operation constraints. A host the program excludes stays refused.",
+              "A host outside the AutoAi run's scope is tested once you also allow it on Overview, under Operation constraints. A host the program excludes stays refused.",
             )}
           </p>
         </div>
@@ -389,7 +389,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
         if (dsl) {
           dispatch({ type: "searchFailed", error: message });
         } else {
-          toast.error(t("Failed to load hunt assets: {error}", { error: message }));
+          toast.error(t("Failed to load AutoAi run assets: {error}", { error: message }));
         }
       } finally {
         if (active && assetsRequestRef.current === request) {
@@ -421,7 +421,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
     dispatch({ type: "request/started", key: "remove" });
     try {
       await api.detachTaskAsset(taskId, removeTarget.id);
-      toast.success(t("Removed {label} from the current hunt", { label: assetLabel(removeTarget) }));
+      toast.success(t("Removed {label} from the current AutoAi run", { label: assetLabel(removeTarget) }));
       dispatch({ type: "dialogsChanged", patch: { removeTarget: null } });
       refresh();
     } catch (reason) {
@@ -436,8 +436,8 @@ export function AssetsTab({ taskId }: { taskId: string }) {
       variant="ghost"
       size="icon-sm"
       onClick={() => dispatch({ type: "dialogsChanged", patch: { removeTarget: asset } })}
-      aria-label={t("Remove asset {label} from the hunt", { label: assetLabel(asset) })}
-      title={t("Remove from hunt")}
+      aria-label={t("Remove asset {label} from the AutoAi run", { label: assetLabel(asset) })}
+      title={t("Remove from AutoAi run")}
     >
       <Trash2Icon />
     </Button>
@@ -469,7 +469,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
         <div className="min-w-0">
           <h2 className="font-semibold text-base">{t("Test assets")}</h2>
           <p className="text-muted-foreground text-xs">
-            {t("This hunt is linked to {count} assets in total", { count: totalAll })}
+            {t("This AutoAi run is linked to {count} assets in total", { count: totalAll })}
           </p>
         </div>
         <Button size="sm" onClick={() => dispatch({ type: "dialogsChanged", patch: { addOpen: true } })}>
@@ -702,10 +702,10 @@ export function AssetsTab({ taskId }: { taskId: string }) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("Remove from this hunt?")}</AlertDialogTitle>
+            <AlertDialogTitle>{t("Remove from this AutoAi run?")}</AlertDialogTitle>
             <AlertDialogDescription className="[overflow-wrap:anywhere]">
               {removeTarget
-                ? `${t('Remove "{label}" from this hunt\'s test assets.', { label: assetLabel(removeTarget) })} `
+                ? `${t('Remove "{label}" from this AutoAi run\'s test assets.', { label: assetLabel(removeTarget) })} `
                 : ""}
               {t("Global assets, linked traffic, and historical blackboard anchors are kept.")}
             </AlertDialogDescription>

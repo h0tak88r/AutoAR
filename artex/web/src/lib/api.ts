@@ -27,6 +27,7 @@ import type {
   AgentModel,
   AgentModels,
   AgentTrigger,
+  AnsweredBlocker,
   ArchiveBatchItem,
   Asset,
   AssetInterceptRule,
@@ -606,6 +607,8 @@ export const api = {
       targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
       turbo?: boolean; // omitted = off
       autoOpenHosts?: boolean; // omitted = off
+      noAccounts?: boolean; // omitted = off
+      bugHunt?: boolean; // false = Pentest
     },
     program?: HuntTaskInput,
     when?: HuntWhen | null,
@@ -630,6 +633,8 @@ export const api = {
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
       auto_open_hosts: input.autoOpenHosts,
+      no_accounts: input.noAccounts,
+      bug_hunt: input.bugHunt,
       ...program,
     };
     type Created = { id: string; path?: string };
@@ -649,6 +654,8 @@ export const api = {
   setTaskTargetGate: (id: string, targetGate: boolean) => patch<Task>(`/tasks/${id}`, { target_gate: targetGate }),
   setTaskTurbo: (id: string, turbo: boolean) => patch<Task>(`/tasks/${id}`, { turbo }),
   setTaskAutoOpenHosts: (id: string, on: boolean) => patch<Task>(`/tasks/${id}`, { auto_open_hosts: on }),
+  setTaskNoAccounts: (id: string, on: boolean) => patch<Task>(`/tasks/${id}`, { no_accounts: on }),
+  setTaskBugHunt: (id: string, on: boolean) => patch<Task>(`/tasks/${id}`, { bug_hunt: on }),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
@@ -770,7 +777,9 @@ export const api = {
   // Batch-rerun every blocked intent of this task (one-click retry all when a single network/LLM outage blocked several).
   rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
   taskBlockers: (taskId: string) =>
-    get<{ items: Blocker[] | null }>(`/tasks/${encodeURIComponent(taskId)}/blockers`).then((r) => arr(r.items)),
+    get<{ items: Blocker[] | null; answered?: AnsweredBlocker[] | null }>(
+      `/tasks/${encodeURIComponent(taskId)}/blockers`,
+    ).then((r) => ({ blockers: arr(r.items), answered: arr(r.answered) })),
   // What a person did about a blocker. saved = the hunt stands still and gets it with its next run.
   // open is one host of the blocker, and the others keep waiting for a click; open_hosts are all that
   // the person opens of them. closed says why one of them did not open.
@@ -779,15 +788,21 @@ export const api = {
     node: string,
     answer: string,
     notNeeded: boolean,
-    more: { open?: string; open_hosts?: string[]; attachments?: ChatAttachment[] } = {},
+    more: { open?: string; open_hosts?: string[]; attachments?: ChatAttachment[]; reopen?: boolean } = {},
   ) =>
-    post<{ id: string; saved: boolean; closed?: Record<string, string> }>(
+    post<{ id: string; saved: boolean; closed?: Record<string, string>; reopened?: boolean }>(
       `/tasks/${encodeURIComponent(taskId)}/blockers/${encodeURIComponent(node)}`,
       {
         answer,
         not_needed: notNeeded,
         ...more,
       },
+    ),
+  // Open a blocker again without a new answer, so a person may answer it anew.
+  reopenBlocker: (taskId: string, node: string) =>
+    post<{ id: string; saved: boolean; reopened: boolean }>(
+      `/tasks/${encodeURIComponent(taskId)}/blockers/${encodeURIComponent(node)}`,
+      { reopen: true },
     ),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----

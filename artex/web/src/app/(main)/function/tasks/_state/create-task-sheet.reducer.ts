@@ -64,6 +64,10 @@ export type CreateTaskForm = {
   /** Turbo mode: approvals of this task are accepted automatically; on by default. */
   turbo: boolean;
   autoOpenHosts: boolean;
+  /** The program allows no accounts: the run signs in nowhere and never asks for one. */
+  noAccounts: boolean;
+  /** The mode: Bug hunt leaves out what can only end in a low, Pentest records everything. */
+  bugHunt: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
   credentials: TaskCredentialInput[];
 };
@@ -123,6 +127,8 @@ export const initialCreateTaskForm: CreateTaskForm = {
   targetGateMode: "auto",
   turbo: true,
   autoOpenHosts: false,
+  noAccounts: false,
+  bugHunt: true,
   credentials: [],
 };
 

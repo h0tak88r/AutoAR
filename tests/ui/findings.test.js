@@ -326,7 +326,7 @@ test('a row shows its number, what was found, whether it is proven, who found it
   assert.deepEqual(p.$$('.fx-proof').map((e) => e.textContent), ['Verified', 'Not verified']);
   assert.equal(p.$('.fx-c-title a').attrs.title, 'IDOR in orders');
   assert.deepEqual(p.$$('td.fx-c-program').slice(0, 2).map((e) => e.textContent), ['h1 acme', 'acme']);
-  assert.deepEqual(p.$$('td.fx-c-finder').map((e) => e.textContent), ['acme web', 'Hunt 8', 'Dns takeover', 'Report', 'Added by hand', 'Scan', 'Nuclei']);
+  assert.deepEqual(p.$$('td.fx-c-finder').map((e) => e.textContent), ['acme web', 'AutoAi run 8', 'Dns takeover', 'Report', 'Added by hand', 'Scan', 'Nuclei']);
   assert.deepEqual(p.$$('td.fx-c-finder a').map((e) => e.attrs.href), ['/hunts/function/tasks/detail/?id=7', '/hunts/function/tasks/detail/?id=8', '/scans/scan%201', '/scans/s2']);
   assert.equal(p.$('td.fx-c-added').textContent, '2h ago');
   assert.match(p.$$('td.fx-c-added')[1].textContent, /2023/);
@@ -391,7 +391,7 @@ test('grouped, each group is one line and opens as the same table with its own p
   await p.pick('#fx-group', 'hunt');
   assert.ok(p.sent('GET /api/findings/groups?limit=50&offset=0&sort=-added&by=hunt').length);
   assert.match(p.text('[data-fx-group="0"]'), /acme web ?120 100 High ?20 Low ?2h ago/);
-  assert.match(p.text('[data-fx-group="1"]'), /Not from a hunt ?1/);
+  assert.match(p.text('[data-fx-group="1"]'), /Not from an AutoAi run ?1/);
   assert.equal(p.$$('.fx-list').length, 0);
   assert.match(p.text('#fx-pager'), /^1–2 of 2 groups/);
   await p.click('[data-fx-group="0"]');
@@ -516,7 +516,7 @@ test('search, severity, program, sorting, pages and page size reach the server a
   assert.equal(p.lists().at(-1).q, 'two words');
   await p.click('[data-fx-severity="high"]');
   await p.pick('#fx-program', 'ywh|acme shop');
-  assert.deepEqual(p.$$('#fx-finder option').map((e) => `${e.attrs.value}=${e.textContent}`), ['=Found by anyone', 'hunts=AutoAi', 'hunt:7=acme web', 'hunt:8=Hunt 8', 'scans=Scans', 'reports=Reports', 'manual=Added by hand']);
+  assert.deepEqual(p.$$('#fx-finder option').map((e) => `${e.attrs.value}=${e.textContent}`), ['=Found by anyone', 'hunts=AutoAi', 'hunt:7=acme web', 'hunt:8=AutoAi run 8', 'scans=Scans', 'reports=Reports', 'manual=Added by hand']);
   await p.pick('#fx-finder', 'hunt:7');
   assert.equal(p.lists().at(-1).finder, 'hunt:7');
   const { q, severity, platform, program } = p.lists().at(-1);
@@ -852,12 +852,12 @@ test('a finding whose proof may be a decoy says so over its report, until a pers
   const held = (over) => finding({ module: 'hunt', hunt_check: 'not_verified', report_md: '# Leak', ai: { provider: 'autoar-hunt', reason }, ...over });
   const set = 'PATCH /api/findings/5';
   const p = await page({ at: '/findings/5', items: [held()], answers: { [set]: () => ({ finding: held({ bug_status: 'confirmed', bug_status_set: true }) }) } });
-  assert.equal(p.text('#fx-decoy'), reason);
+  assert.equal(p.text('#fx-decoy'), reason.replace('hunt', 'AutoAi run'));
   await p.pick('#fx-p-status [data-fx-set="status"]', 'confirmed');
   assert.deepEqual(p.sent('PATCH')[0][1], { bug_status: 'confirmed' });
   assert.equal(p.text('#fx-decoy'), '');
   const doubted = 'Confirmed in the hunt, but the proof may be a decoy. Check it by hand.';
-  assert.equal((await page({ at: '/findings/5', items: [held({ bug_status: 'confirmed', hunt_check: 'verified', ai: { provider: 'autoar-hunt', reason: doubted } })] })).text('#fx-decoy'), doubted);
+  assert.equal((await page({ at: '/findings/5', items: [held({ bug_status: 'confirmed', hunt_check: 'verified', ai: { provider: 'autoar-hunt', reason: doubted } })] })).text('#fx-decoy'), doubted.replace('hunt', 'AutoAi run'));
 
   for (const over of [{ report_md: '' }, { ai: { provider: 'autoar-hunt', reason: 'Confirmed in the hunt.' } }, { ai: undefined }, { ai: { provider: 'openai', reason: 'a decoy' } }]) {
     assert.equal((await page({ at: '/findings/5', items: [held(over)] })).text('#fx-decoy'), '');
@@ -1179,7 +1179,7 @@ test('the menu of a finding: Discord, its scan or hunt, sharing and deleting', a
 
   const notes = 'Found by AutoAR Hunt (hunt 3)\nOpen in AutoAR Hunt: /hunts/function/findings/detail/?id=12\n\nText';
   const hunt = await page({ at: '/findings/5', items: [finding({ scan_id: 's1', notes })] });
-  assert.equal(hunt.$$('#fx-panel .eg-menu-item')[2].textContent, 'Open in hunt');
+  assert.equal(hunt.$$('#fx-panel .eg-menu-item')[2].textContent, 'Open the AutoAi run');
   assert.match(hunt.text('#fx-report'), /Found by AutoAi \(hunt 3\)/);
   assert.doesNotMatch(hunt.text('#fx-report'), /AutoAR Hunt/);
   await hunt.click('[data-fx="hunt"]');

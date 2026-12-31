@@ -120,6 +120,7 @@ type Worker struct {
 	// it with a per-run data envelope (field=lessons) and appends it after the
 	// rendered system prompt. The server renders the text from outcome records.
 	lessonsBlock string
+	unreachable  func(ctx context.Context, host string) string
 }
 
 // WorkerSessionID returns the stable transcript key used by a worker intent.
@@ -819,6 +820,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
 	tsx.SetProxy(w.proxyAddr, w.proxyCACert)
+	tsx.SetUnreachable(w.unreachable) // AutoAR
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	coverageEnabled := coverageOn(as, taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
@@ -904,6 +906,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	staticPart += workerSearchNotice(staticPart, tools)
 	dynamicTail += toolAvailabilityBlock(ctx)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
+	dynamicTail += bugHuntBlock(ts)    // AutoAR
+	dynamicTail += noAccountsBlock(ts) // AutoAR
 	if w.wantConstraints() {
 		dynamicTail += constraintBlock(ts) // inject the operation constraints (if any) into the system prompt; the worker strictly obeys them during execution
 	}

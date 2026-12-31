@@ -123,7 +123,7 @@ export default function SystemSettingsPage() {
     mutationFn: (n: number) => api.setSettings({ workers: n }),
     onSuccess: (s) => {
       apply(s, "workers");
-      toast.success(t("Saved the concurrent worker agent count (applies to hunts started afterwards)"));
+      toast.success(t("Saved the concurrent worker agent count (applies to AutoAi runs started afterwards)"));
     },
     onError: saveFailed,
   });
@@ -432,7 +432,7 @@ export default function SystemSettingsPage() {
               )}
               <br />
               {t(
-                "Leave it on. While it is off, requests inside TLS cannot be checked against the scope: hunts pause until it is on again, and chats stop.",
+                "Leave it on. While it is off, requests inside TLS cannot be checked against the scope: AutoAi runs pause until it is on again, and chats stop.",
               )}
             </CardDescription>
           </CardHeader>
@@ -452,7 +452,7 @@ export default function SystemSettingsPage() {
             </div>
             {loaded && !trafficCapture && (
               <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
-                {t("Traffic capture is off: no hunt, chat or retest runs until it is on again.")}
+                {t("Traffic capture is off: no AutoAi run, chat or retest goes on until it is on again.")}
               </p>
             )}
           </CardContent>
@@ -676,7 +676,7 @@ export default function SystemSettingsPage() {
             <CardDescription>
               {rich(
                 t(
-                  'When enabled, each hunt\'s <b>operation constraints</b> (the allow/deny entries maintained under "Operation constraints" in the hunt overview) are spliced into the corresponding agent\'s system prompt to bound the exploration scope (e.g. "only test the current port", "no brute forcing").',
+                  'When enabled, each AutoAi run\'s <b>operation constraints</b> (the allow/deny entries maintained under "Operation constraints" in the run overview) are spliced into the corresponding agent\'s system prompt to bound the exploration scope (e.g. "only test the current port", "no brute forcing").',
                 ),
               )}
               <br />
@@ -726,7 +726,7 @@ export default function SystemSettingsPage() {
               <br />
               {rich(
                 t(
-                  "<b>noa context compaction</b>: the model actively compacts long conversation history (norma v0.4.0). When enabled, the four agent types integrated into the platform (<b>planner / worker / main agent / chat</b>) switch to noa-managed context in place of the built-in compaction, and the pre-compaction originals are archived under the hunt working directory for later review. Switching takes effect immediately (for runs started afterwards) without rebuilding agents; when disabled, the built-in compaction is restored immediately.",
+                  "<b>noa context compaction</b>: the model actively compacts long conversation history (norma v0.4.0). When enabled, the four agent types integrated into the platform (<b>planner / worker / main agent / chat</b>) switch to noa-managed context in place of the built-in compaction, and the pre-compaction originals are archived under the AutoAi run working directory for later review. Switching takes effect immediately (for runs started afterwards) without rebuilding agents; when disabled, the built-in compaction is restored immediately.",
                 ),
               )}
             </CardDescription>
@@ -1039,7 +1039,7 @@ export default function SystemSettingsPage() {
             <CardDescription>
               {rich(
                 t(
-                  "The number of worker agents running concurrently per hunt (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>apply to hunts started afterwards</b>; running hunts are unaffected.",
+                  "The number of worker agents running concurrently per AutoAi run (default 3). Higher values mean more parallel probing and higher consumption. Changes <b>apply to AutoAi runs started afterwards</b>; running AutoAi runs are unaffected.",
                 ),
               )}
             </CardDescription>
@@ -1070,7 +1070,7 @@ export default function SystemSettingsPage() {
             </CardTitle>
             <CardDescription>
               {t(
-                "Shared by the main-agent chat inputs on the chat page and hunt details; takes effect immediately on selection, no saving needed.",
+                "Shared by the main-agent chat inputs on the chat page and AutoAi run details; takes effect immediately on selection, no saving needed.",
               )}
               <br />
               {rich(

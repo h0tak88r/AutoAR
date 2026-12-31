@@ -23,8 +23,12 @@ type taskStartReq struct {
 	// SignupGrant lets the task sign up with the Gmail connected to AutoAR (autoar_signup.go).
 	SignupGrant string `json:"signup_grant,omitempty"`
 	// AutoOpenHosts lets the new hosts of the task open by themselves (autoar_open_hosts.go).
-	AutoOpenHosts bool   `json:"auto_open_hosts,omitempty"`
-	by, from      string // who starts it, for the record of that
+	AutoOpenHosts bool `json:"auto_open_hosts,omitempty"`
+	// BugHunt leaves out what can only end in a low (autoar_bug_hunt.go).
+	BugHunt bool `json:"bug_hunt,omitempty"`
+	// NoAccounts says the program allows no accounts (autoar_no_accounts.go).
+	NoAccounts bool   `json:"no_accounts,omitempty"`
+	by, from   string // who starts it, for the record of that
 	// FirstCheck is what the task does before anything else is planned (seedFirstCheck).
 	FirstCheck string `json:"first_check,omitempty"`
 }
@@ -38,6 +42,24 @@ type taskScopeReq struct {
 	Kind   string `json:"kind"`
 	Value  string `json:"value"`
 	Reason string `json:"reason"`
+	// Use is "reach" for a host that the task may reach and does not have to cover, "count"
+	// for one that it has to cover and that stays closed, and empty for both. Only at a start.
+	Use string `json:"use,omitempty"`
+}
+
+// addStartScope stores one scope entry of a new task.
+func (s *Server) addStartScope(id int64, g taskScopeReq) (err error) {
+	switch g.Use {
+	case "":
+		_, err = s.m.Assets().AddOperatorScope(id, g.Kind, g.Value, g.Reason)
+	case "reach":
+		err = s.m.Assets().AddReachScope(id, g.Kind, g.Value, g.Reason)
+	case "count":
+		_, err = s.m.Assets().AddAgentScope(id, g.Kind, g.Value, g.Reason, "agent")
+	default:
+		err = fmt.Errorf("unknown use %q", g.Use)
+	}
+	return err
 }
 
 // planQuietMode is ARTEX's switch for a planner that waits, up to 10 minutes, while one
@@ -70,7 +92,7 @@ func (s *Server) pauseNotStarted(t *Task, err error) {
 	if s.autoar == nil || s.engine.IsDeleting(t.ID) {
 		return
 	}
-	reason := "Paused: the hunt did not start (" + strings.TrimRight(preview(err.Error(), 240), ". ") + "). Resume it to try again."
+	reason := "Paused: the run did not start (" + strings.TrimRight(preview(err.Error(), 240), ". ") + "). Resume it to try again."
 	if s.captureMissing() {
 		reason = captureOffPause
 	}
@@ -111,7 +133,7 @@ func (s *Server) addTaskStart(t *Task, in taskStartReq) error {
 		return errors.New("asset store not enabled")
 	}
 	for _, g := range in.Scope {
-		if _, err := s.m.Assets().AddOperatorScope(id, g.Kind, g.Value, g.Reason); err != nil {
+		if err := s.addStartScope(id, g); err != nil {
 			return fmt.Errorf("invalid scope entry %s: %w", g.Value, err)
 		}
 	}
@@ -128,6 +150,16 @@ func (s *Server) addTaskStart(t *Task, in taskStartReq) error {
 	if in.AutoOpenHosts {
 		if err := s.m.PG().SetOpensHosts(context.Background(), id, true, in.by, in.from); err != nil {
 			return fmt.Errorf("the automatic approval of new hosts was not saved: %w", err)
+		}
+	}
+	if in.BugHunt {
+		if err := s.m.PG().SetBugHunt(context.Background(), id, true, in.by, in.from); err != nil {
+			return fmt.Errorf("the mode Bug hunt was not saved: %w", err)
+		}
+	}
+	if in.NoAccounts {
+		if err := s.m.PG().SetNoAccounts(context.Background(), id, true, in.by, in.from); err != nil {
+			return fmt.Errorf("the switch No accounts was not saved: %w", err)
 		}
 	}
 	return nil

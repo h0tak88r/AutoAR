@@ -2388,6 +2388,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	guard := e.statefulGuardForTask(t)
 	release := sync.OnceFunc(func() { guard.ReleaseRun(t.ID, intent.ID, token) })
 	defer release()
+	defer e.closeEndedRequests(t) // AutoAR
 	guard.RunStarts(t.ID, intent.ID, worker.GoesOn(t.Store, intent.ID))
 	if message == "" {
 		requestID, message = e.leaseMessage(t, intent)

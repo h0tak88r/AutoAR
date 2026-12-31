@@ -72,7 +72,7 @@ func apiListHuntAccounts(c *gin.Context) {
 func testAccountMaker(a *db.TargetTestAccount) (name string, hunt int64) {
 	if n, ok := strings.CutPrefix(a.Session, "hunt "); ok && a.Source == huntCoverageSource {
 		if hunt, err := strconv.ParseInt(n, 10, 64); err == nil && hunt > 0 {
-			return "Hunt " + n, hunt
+			return "AutoAi run " + n, hunt
 		}
 	}
 	if a.Agent == "" && a.Source == "mcp" {

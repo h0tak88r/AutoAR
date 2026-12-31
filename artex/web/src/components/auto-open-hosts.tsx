@@ -32,7 +32,7 @@ export function AutoOpenHostsSwitch({
       </div>
       <p id={`${id}-note`} className="text-muted-foreground text-xs">
         {t(
-          "A host the hunt asks for opens at once, without you. What the program or a rule excludes, private addresses, and hosts you refused or closed again stay closed. The approval records show each one.",
+          "A host the AutoAi run asks for opens at once, without you. What the program or a rule excludes, private addresses, and hosts you refused or closed again stay closed. The approval records show each one.",
         )}
       </p>
     </div>

@@ -102,10 +102,10 @@ func (g *Gateway) Trouble(admin bool) string {
 	}
 	switch {
 	case out:
-		return "No AI model answers, so the hunts wait. Settings, AI Providers says why."
+		return "No AI model answers, so the AutoAi runs wait. Settings, AI Providers says why."
 	case admin && planner != "":
 		if id, off := g.claudePaused(planner); id != "" {
-			return "The worker model plans the hunts: " + off.reason + "."
+			return "The worker model plans the AutoAi runs: " + off.reason + "."
 		}
 	}
 	return ""
@@ -233,14 +233,14 @@ func (g *Gateway) tellLost(lost []stopped, next string) {
 		}
 		body := s.String() + ". "
 		if next != "" {
-			body += "Hunts go on with " + next + ". "
+			body += "AutoAi runs go on with " + next + ". "
 		}
 		if s.kind == NoCredit {
 			body += "Add credit, then press Test in Settings, AI Providers."
 		} else {
 			body += "Save a working key in Settings, AI Providers."
 		}
-		g.tell(s.id, s.kind, "An AI provider stopped working for the hunts", body)
+		g.tell(s.id, s.kind, "An AI provider stopped working for the AutoAi runs", body)
 	}
 }
 
@@ -265,7 +265,7 @@ func (g *Gateway) tellAllOut(lost []stopped) {
 		}
 		what = "out"
 	}
-	body := "No API key is saved for the hunts' models. Save one in Settings, AI Providers."
+	body := "No API key is saved for the AutoAi runs' models. Save one in Settings, AI Providers."
 	if len(lost) > 0 {
 		var all []string
 		for _, s := range lost {
@@ -276,7 +276,7 @@ func (g *Gateway) tellAllOut(lost []stopped) {
 			body += " Add credit or save a working key, then press Test in Settings, AI Providers."
 		}
 	}
-	body += " The hunts go on by themselves once a model answers."
+	body += " The AutoAi runs go on by themselves once a model answers."
 	g.StillOut()
-	g.tell(Workers, what, "The hunts wait: no AI model answers", body)
+	g.tell(Workers, what, "The AutoAi runs wait: no AI model answers", body)
 }

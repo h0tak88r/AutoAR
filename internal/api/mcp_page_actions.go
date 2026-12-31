@@ -74,6 +74,8 @@ func callPageAction(role, name string, args map[string]any) (answer map[string]a
 		return read(apiCatalogStatus, nil)
 	case "scope_watch_status":
 		return read(apiProgramWatchStatus, nil)
+	case "disclosed_reports":
+		return read(apiDisclosures, query("platform", "handle"))
 	case "scope_watch_test":
 		return send(apiProgramWatchTest, map[string]any{})
 	case "program_test_accounts":
@@ -86,8 +88,17 @@ func callPageAction(role, name string, args map[string]any) (answer map[string]a
 	case "suggest_monitor_pages":
 		return send(apiPostMonitorSuggestFromDomain, map[string]any{"domain": str("domain")})
 	case "monitored_ports":
-		id := strconv.Itoa(argInt(args, "id", 0))
-		return mcpPageList(role, apiPortMonitorTargetPorts, mcpPageCall{ID: id}, "hosts", argInt(args, "offset", 0), argInt(args, "limit", 50)), true
+		id := argInt(args, "id", 0)
+		if id <= 0 {
+			if domain := str("domain"); domain != "" {
+				n, err := monitorIDForDomain("port", domain)
+				if err != nil {
+					return mcpErr(err), true
+				}
+				id = n
+			}
+		}
+		return mcpPageList(role, apiPortMonitorTargetPorts, mcpPageCall{ID: strconv.Itoa(id)}, "hosts", argInt(args, "offset", 0), argInt(args, "limit", 50)), true
 	case "clear_monitor_changes":
 		if err := mcpSaidTwice(args, "changes", "clearing the change feed of all monitors"); err != nil {
 			return mcpErr(fmt.Errorf("%w (confirm=changes)", err)), true

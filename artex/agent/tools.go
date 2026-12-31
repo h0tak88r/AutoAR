@@ -178,6 +178,7 @@ type ToolSet struct {
 	proxyAddr          string
 	proxyCACert        string
 	taskID             int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	unreachable        func(ctx context.Context, host string) string
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the
@@ -1133,7 +1134,7 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 			chainFacts = t.withClosingFacts(slices.Concat(withOlderCaps, olderRecorded, t.olderSurfaceFacts(factNodes)), history)
 		}
 		chains, allChains := selectUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history, func(room int) []UnlockedChain {
-			return variantSweeps(chainFacts, vulnNodes, activeIntents, history, room,
+			return variantSweeps(chainFacts, t.worthSweeping(vulnNodes), activeIntents, history, room,
 				func() []sweepRoute { return collectSweepRoutes(t.as, t.taskID) })
 		})
 		if len(chains) > 0 {
@@ -3049,6 +3050,9 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			return actool.Errorf("report_finding requires a task context; from a platform conversation, hand the finding to the corresponding task via add_task_hint with the existing traffic_refs in the hint, and let the task agent register it. Already-registered findings can be bound later via bind_finding_traffic."), nil
 		}
 		if answer, empty := emptyFinding(a.Name, a.Severity); empty {
+			return answer, nil
+		}
+		if answer, low := t.lowNotReported(a.Severity, a.CVSSVector); low { // AutoAR: autoar_bug_hunt.go
 			return answer, nil
 		}
 		// Auto-binding off: ignore the evidence params instead of rejecting the call.

@@ -63,7 +63,7 @@ func skillNeeds(s skill.Skill, connected func(server string) bool, private func(
 		}
 	case "ad-network-audit", "edr-bypass-re":
 		if !private() {
-			return "needs a private network in the scope of the hunt"
+			return "needs a private network in the scope of the AutoAi run"
 		}
 	}
 	return ""

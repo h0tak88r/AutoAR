@@ -47,7 +47,7 @@ func registerHuntScheduleRoutes(g *gin.RouterGroup) {
 func readHuntSchedule(raw []byte) (huntTaskInput, error) {
 	var in huntTaskInput
 	if err := json.Unmarshal(raw, &in); err != nil {
-		return in, errors.New("the hunt's settings are not valid")
+		return in, errors.New("the AutoAi run's settings are not valid")
 	}
 	return in, nil
 }
@@ -59,7 +59,7 @@ func checkHuntSchedule(s *db.ScanSchedule) error {
 		return err
 	}
 	if slices.ContainsFunc(in.Credentials, func(a huntCredential) bool { return a.Password != "" }) {
-		return huntRefuse(http.StatusBadRequest, "A schedule keeps no passwords. Save the test account under Test accounts and tick it in the hunt.")
+		return huntRefuse(http.StatusBadRequest, "A schedule keeps no passwords. Save the test account under Test accounts and tick it in the AutoAi run.")
 	}
 	if _, herr := huntNewClient(); herr != nil {
 		return herr
@@ -161,7 +161,7 @@ func scheduleWord(s *db.ScanSchedule) string {
 func scheduleStarted(s *db.ScanSchedule, scans []string, note string) string {
 	switch {
 	case s.Kind == scheduleKindHunt:
-		return strings.TrimSpace("Started hunt " + strings.Join(scans, ", ") + ". " + note)
+		return strings.TrimSpace("Started AutoAi run " + strings.Join(scans, ", ") + ". " + note)
 	case note == "":
 		return "Started " + strings.Join(scans, ", ")
 	}

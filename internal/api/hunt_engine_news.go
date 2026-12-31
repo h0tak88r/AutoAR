@@ -182,19 +182,19 @@ func tellHuntNews(news huntNews, told huntNewsTold, hide *strings.Replacer) erro
 
 	tellHuntLines(huntNewsCard{to: "hunts_waiting", kind: "hunt_operator", one: "AutoAi waits for an approval", many: "AutoAi waits for %d approvals", tab: "&tab=intercept", all: "/system/intercept/", level: "warn"}, approvals)
 	tellHuntLines(huntNewsCard{to: "hunts_waiting", kind: "hunt_operator", one: "AutoAi needs you", many: "AutoAi needs you for %d things", tab: "&tab=broadcast", level: "warn"}, needs)
-	tellHuntLines(huntNewsCard{to: "hunts_runs", kind: "hunt_operator", one: "A hunt paused itself", many: "%d hunts paused themselves", level: "warn"}, paused)
+	tellHuntLines(huntNewsCard{to: "hunts_runs", kind: "hunt_operator", one: "An AutoAi run paused itself", many: "%d AutoAi runs paused themselves", level: "warn"}, paused)
 	var began, over []huntNewsLine
 	for _, h := range started {
 		began = append(began, m.line(h.ID, h.Name, "", ""))
 	}
-	card := huntNewsCard{to: "hunts_runs", kind: "hunt_news", one: "A hunt ended", many: "%d hunts ended", level: "ok"}
+	card := huntNewsCard{to: "hunts_runs", kind: "hunt_news", one: "An AutoAi run ended", many: "%d AutoAi runs ended", level: "ok"}
 	for _, h := range ended {
 		if h.stopped() {
-			card.one, card.level = "A hunt stopped by itself", "warn"
+			card.one, card.level = "An AutoAi run stopped by itself", "warn"
 		}
 		over = append(over, m.line(h.ID, h.Name, h.result(), ""))
 	}
-	tellHuntLines(huntNewsCard{to: "hunts_runs", kind: "hunt_news", one: "A hunt started", many: "%d hunts started"}, began)
+	tellHuntLines(huntNewsCard{to: "hunts_runs", kind: "hunt_news", one: "An AutoAi run started", many: "%d AutoAi runs started"}, began)
 	tellHuntLines(card, over)
 	return nil
 }
@@ -327,7 +327,7 @@ func (m huntNewsMask) line(hunt int64, name, text, tab string) huntNewsLine {
 	if hunt == 0 {
 		name = "A chat"
 	}
-	return huntNewsLine{hunt: hunt, name: clipRunes(firstNonEmptyStr(name, "Hunt "+strconv.FormatInt(hunt, 10)), 100),
+	return huntNewsLine{hunt: hunt, name: clipRunes(firstNonEmptyStr(name, "AutoAi run "+strconv.FormatInt(hunt, 10)), 100),
 		text: strings.TrimSpace(redactHuntText(m.hide.Replace(text))), tab: tab}
 }
 

@@ -10,7 +10,7 @@ import (
 )
 
 var mcpScanNodesTool = mcpTool{Name: "scan_nodes",
-	Description: "Other servers that run the scans, so that no scan traffic leaves the AutoAR server. While at least one node is on, every scan type runs on the nodes and never on the AutoAR server; hunts are not affected. A node needs SSH with a key and Docker; AutoAR downloads its own image there. Admin only. action=list (state, what it is doing, last error) | add (label + host; ssh_key for the first node, later ones use the key and user of the node added last unless you give others; port default 22, user default root) | enable | disable (id) | check (id; runs in the background, see list) | full_scans (id + count: how many scans over all hosts it runs at once, 1 to 4, new nodes 1; each needs about 1 GB of memory and half a processor core) | remove (id).",
+	Description: "Other servers that run the scans, so that no scan traffic leaves the AutoAR server. While at least one node is on, every scan type runs on the nodes and never on the AutoAR server; AutoAi runs are not affected. A node needs SSH with a key and Docker; AutoAR downloads its own image there. Admin only. action=list (state, what it is doing, last error) | add (label + host; ssh_key for the first node, later ones use the key and user of the node added last unless you give others; port default 22, user default root) | enable | disable (id) | check (id; runs in the background, see list) | full_scans (id + count: how many scans over all hosts it runs at once, 1 to 4, new nodes 1; each needs about 1 GB of memory and half a processor core) | remove (id).",
 	InputSchema: obj(map[string]any{
 		"action":  strProp("list | add | enable | disable | check | full_scans | remove"),
 		"label":   strProp("name of the node (action=add)"),

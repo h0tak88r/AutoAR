@@ -36,7 +36,7 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
     return (
       <p className="text-muted-foreground p-6 text-sm">
         {t(
-          "No lineage to display (this vulnerability is not linked to an exploration node, or its hunt has been deleted).",
+          "No lineage to display (this vulnerability is not linked to an exploration node, or its AutoAi run has been deleted).",
         )}
       </p>
     );

@@ -774,9 +774,12 @@ func (b *huntRecordBook) reports(ctx context.Context, in huntRecordAsk) (gin.H, 
 		if err != nil {
 			log.Printf("[hunt-records] disclosed reports of %s: %v", b.id.Handle, err)
 			missing = "HackerOne did not give the disclosed reports just now, so only the own ones are here."
+			if isH1Partly(err) {
+				missing = "HackerOne did not give all disclosed reports just now, so some can be missing here."
+			}
 		}
 		for _, d := range disclosed {
-			add(huntRecordReported{From: "disclosed", Title: b.name(d.Title, 200), State: b.name(d.State, 40), Class: b.name(d.Text, 100)})
+			add(huntRecordReported{From: "disclosed", Title: b.name(d.Title, 200), State: b.name(firstNonEmptyStr(d.State, "disclosed"), 40), Class: b.name(d.Weakness, 100)})
 		}
 	}
 	out := huntRecordPart("reports", rows, in.Offset)

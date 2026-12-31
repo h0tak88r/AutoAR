@@ -186,7 +186,7 @@ func TestHuntScheduleRoutes(t *testing.T) {
 	if code, _, raw := huntReq(t, "admin", "PATCH", mine, map[string]any{"payload": map[string]any{"platform": "h1", "handle": "nobody"}}); code < 400 || !strings.Contains(raw, "nobody") {
 		t.Errorf("an unknown program: %d %s", code, raw)
 	}
-	if code, _, raw := huntReq(t, "member", "POST", mine+"/run", nil); code != http.StatusOK || !strings.Contains(raw, "Started hunt ") || len(e.created) != 1 || e.created[0]["started_by_role"] != huntengine.RoleMember || e.created[0]["started_by"] != "u-member" {
+	if code, _, raw := huntReq(t, "member", "POST", mine+"/run", nil); code != http.StatusOK || !strings.Contains(raw, "Started AutoAi run ") || len(e.created) != 1 || e.created[0]["started_by_role"] != huntengine.RoleMember || e.created[0]["started_by"] != "u-member" {
 		t.Errorf("a member runs the admin's: %d %s %v", code, raw, e.created)
 	}
 	if v := scheduleNowOf(t, int64(out["id"].(float64))); v.RunRole != huntengine.RoleAdmin || v.State != "on" || v.Runs != 1 {
@@ -255,7 +255,7 @@ func TestHuntSchedulesOverMCP(t *testing.T) {
 		refused(admin, "schedules", args, "hunt_runs")
 	}
 	do(admin, "hunt_runs", map[string]any{"action": "schedule_edit", "item": id, "enabled": true}, "done")
-	do(admin, "hunt_runs", map[string]any{"action": "schedule_run", "item": id}, "Started hunt")
+	do(admin, "hunt_runs", map[string]any{"action": "schedule_run", "item": id}, "Started AutoAi run")
 	if len(e.created) != 1 || e.created[0]["started_by"] != "mcp-admin" || e.created[0]["started_by_role"] != huntengine.RoleAdmin {
 		t.Errorf("run now: %v", e.created)
 	}
@@ -266,7 +266,7 @@ func TestHuntSchedulesOverMCP(t *testing.T) {
 		t.Errorf("at its time: %v", e.created)
 	}
 	// The assistant inside AutoAR only reads hunts.
-	if text, isErr := mcpToolText(t, mcpCallTool("hunt_runs", map[string]any{"action": "schedule_run", "item": float64(id)})); !isErr || !strings.Contains(text, "only reads hunts") {
+	if text, isErr := mcpToolText(t, mcpCallTool("hunt_runs", map[string]any{"action": "schedule_run", "item": float64(id)})); !isErr || !strings.Contains(text, "only reads AutoAi runs") {
 		t.Errorf("the assistant: %s", text)
 	}
 	if text, isErr := mcpToolText(t, mcpCallTool("schedules", map[string]any{"action": "run", "id": float64(id)})); !isErr || !strings.Contains(text, "hunt_runs") {

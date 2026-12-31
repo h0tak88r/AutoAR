@@ -433,7 +433,7 @@ export default function TrafficPage() {
           <h1 className="text-xl font-semibold tracking-tight">{t("Traffic")}</h1>
           <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
           <p className="text-muted-foreground text-xs">
-            {t("To record a tab of your own browser, link it to a hunt: Credentials, then Connect browser.")}
+            {t("To record a tab of your own browser, link it to an AutoAi run: Credentials, then Connect browser.")}
           </p>
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
@@ -776,8 +776,8 @@ export default function TrafficPage() {
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 inputMode="numeric"
-                placeholder={t("Hunt ID")}
-                aria-label={t("Hunt ID")}
+                placeholder={t("AutoAi run ID")}
+                aria-label={t("AutoAi run ID")}
                 aria-invalid={taskIdInvalid}
                 aria-describedby={taskIdInvalid ? "traffic-task-filter-error" : undefined}
                 value={filters.input.taskId}
@@ -786,7 +786,7 @@ export default function TrafficPage() {
               />
               {taskIdInvalid && (
                 <span id="traffic-task-filter-error" role="alert" className="text-xs text-destructive">
-                  {t("Invalid hunt ID")}
+                  {t("Invalid AutoAi run ID")}
                 </span>
               )}
             </div>
@@ -954,7 +954,7 @@ export default function TrafficPage() {
                         className="w-36"
                       />
                       <TableHead className="w-44">host</TableHead>
-                      <TableHead className="w-24">{t("Hunt ID")}</TableHead>
+                      <TableHead className="w-24">{t("AutoAi run ID")}</TableHead>
                       <TableHead className="w-20">{t("Method")}</TableHead>
                       <TableHead>URL</TableHead>
                       <SortableHead
@@ -1207,7 +1207,7 @@ export default function TrafficPage() {
                       <>
                         <br />
                         {t(
-                          "Deletion includes matching traffic from every hunt and unassigned traffic, regardless of the hunt filter.",
+                          "Deletion includes matching traffic from every AutoAi run and unassigned traffic, regardless of the AutoAi run filter.",
                         )}
                       </>
                     )}

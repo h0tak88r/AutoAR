@@ -71,12 +71,17 @@ test("a schedule opens with what it was saved with", () => {
     ["Weekly", "Find an IDOR", "90", "10", "off", "coverage", true, []],
   );
   assert.equal(credentials[0].note, "");
+  assert.equal(state.form.bugHunt, true); // saved before there was a choice
+  assert.equal(scheduleInForm({ ...schedule, body: { ...body, bug_hunt: false } }).form.bugHunt, false);
+  assert.equal(state.form.noAccounts, false);
+  assert.equal(scheduleInForm({ ...schedule, body: { ...body, no_accounts: true } }).form.noAccounts, true);
 
   const { input } = programTaskInput(open(schedule));
   assert.deepEqual(input, {
     platform: "h1",
     handle: "acme",
     targets: ["b.example.com"], // what left the scope is no longer sent
+    targets_only: true,
     instructions: "Be kind.",
     limits: ["One.", "Two."],
     test_account_ids: [2],

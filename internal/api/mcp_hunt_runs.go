@@ -32,8 +32,13 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 		return mcpErr(err)
 	}
 	if n, err := strconv.ParseInt(id, 10, 64); action != "list" && (err != nil || n <= 0) {
-		return mcpErr(fmt.Errorf("there is no hunt %q; action=list shows the number of each hunt", id))
+		return mcpErr(fmt.Errorf("there is no AutoAi run %q; action=list shows the number of each run", id))
 	}
+	h := &huntActionCall{tool: huntRunsTool, action: huntRunsTool.actions[slices.IndexFunc(huntRunsTool.actions, func(a huntAction) bool { return a.Name == action })]}
+	if err := h.take(args); err != nil {
+		return mcpErr(err)
+	}
+	args = h.given
 	limit := argInt(args, "limit", 20) // one note can have 2 KB
 	if limit <= 0 || limit > 200 {
 		limit = 20
@@ -46,9 +51,9 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 	}
 	text, err := huntRead(read, action, id, limit, args)
 	if err != nil {
-		what := "The hunts"
+		what := "The AutoAi runs"
 		if action != "list" {
-			what = "Hunt " + id
+			what = "AutoAi run " + id
 		}
 		return mcpErr(huntEngineFailure(what+" could not be read", err, true))
 	}
@@ -69,7 +74,7 @@ func huntRead(read func(string, any) error, action, id string, limit int, args m
 		for _, t := range out.Tasks[:min(limit, len(out.Tasks))] {
 			rows = append(rows, mcpHuntRow(t))
 		}
-		return fmt.Sprintf("%d hunt(s):\n%s", len(rows), mcpJSON(rows)), nil
+		return fmt.Sprintf("%d AutoAi run(s):\n%s", len(rows), mcpJSON(rows)), nil
 
 	case "status":
 		var goals, rules map[string]any
@@ -171,7 +176,7 @@ func huntRead(read func(string, any) error, action, id string, limit int, args m
 // huntAsCreated adds what the hunt was given at its start, under the names of the New hunt form
 // where it has one. Its instructions and limits are among its rules.
 func huntAsCreated(row, set map[string]any) {
-	for _, k := range []string{"description", "goal", "task_mode", "coverage_profile", "turbo", "target_gate", "auto_open_hosts", "llm_profile_ids", "llm_rotate",
+	for _, k := range []string{"description", "goal", "task_mode", "coverage_profile", "turbo", "target_gate", "auto_open_hosts", "bug_hunt", "no_accounts", "llm_profile_ids", "llm_rotate",
 		"source_task_ids", "company_ids", "category_name", "started_by", "started_by_role", "pause_reason", "end_reason"} {
 		switch v := set[k].(type) {
 		case nil:

@@ -41,7 +41,7 @@ func (s *Server) mcpFailure(err error, m *db.MCPServer, start time.Time) string 
 	}
 	problem := connectorProblem(err, m)
 	if hosts := s.refusedToTester(start); m.Transport == "stdio" && hosts != "" {
-		problem += " The scope guard did not let it reach " + hosts + ". To allow that for every hunt, an admin adds the host in AutoAR under Settings, AutoAi."
+		problem += " The scope guard did not let it reach " + hosts + ". To allow that for every AutoAi run, an admin adds the host in AutoAR under Settings, AutoAi."
 	}
 	return problem
 }
@@ -64,11 +64,11 @@ func connectorProblem(err error, m *db.MCPServer) string {
 	if m.Transport == "stdio" {
 		switch {
 		case errors.Is(err, exec.ErrNotFound), errors.Is(err, syscall.ENOENT):
-			return "This command does not exist in the hunt engine's container."
+			return "This command does not exist in the AutoAi engine's container."
 		case errors.Is(err, context.DeadlineExceeded):
 			return "The command started, but did not answer as an MCP server within 45 seconds."
 		}
-		return "The command does not exist in the hunt engine's container, or ended without answering as an MCP server."
+		return "The command does not exist in the AutoAi engine's container, or ended without answering as an MCP server."
 	}
 	text := err.Error()
 	if status := mcpHTTPStatus.FindStringSubmatch(text); status != nil {
@@ -89,7 +89,7 @@ func connectorProblem(err error, m *db.MCPServer) string {
 	var timeout net.Error
 	switch {
 	case strings.Contains(text, "refusing to dial"):
-		return "Hunts may not connect to this address: it is a loopback, link-local or cloud metadata address."
+		return "AutoAi runs may not connect to this address: it is a loopback, link-local or cloud metadata address."
 	case strings.Contains(text, "refusing a redirect"):
 		return "The server redirects to another address. Enter that one."
 	case errors.As(err, &dns):

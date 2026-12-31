@@ -273,6 +273,95 @@ func TestBrowserSession(t *testing.T) {
 	}
 }
 
+// noteToolOf is a tool that keeps what it was called with.
+func noteToolOf(name string, got *[]string) actool.CoreTool {
+	return wrTool(name, "", objSchema(map[string]any{}), func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		*got = append(*got, string(in))
+		return actool.Text("recorded"), nil
+	})
+}
+
+// A check that a bot challenge stopped is recorded as blocked only when the lent browser was
+// tried on that host, by the same work. Without a lent browser, and for every other result,
+// nothing changes.
+func TestChallengeGoesToTheLentBrowserFirst(t *testing.T) {
+	g := newGateServer(t)
+	hunt, _ := g.linkedHunt(t, shopScope, `{"enabled":true,"action":"block","kind":"exact_domain","pattern":"careers.acme.test"}`)
+	lent := true
+	autoar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Step struct{ Do, URL string } }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		switch {
+		case r.URL.Path == browserDrivePath && in.Step.Do == "lent":
+			_ = json.NewEncoder(w).Encode(map[string]any{"lent": lent})
+		case r.URL.Path == browserDrivePath:
+			_, _ = w.Write([]byte(`{"host":"login.acme.test","page":{"url":"https://login.acme.test/","checks":[]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"open":false}`))
+		}
+	}))
+	defer autoar.Close()
+	g.s.autoar = testAutoARMode(autoar.URL)
+	g.s.lentBrowserFirst()
+	var got []string
+	call := func(intent int64, name, args string) string {
+		t.Helper()
+		run := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: hunt, IntentID: intent})
+		tools, _, done := agent.AugmentTools(run, "worker", []actool.CoreTool{noteToolOf("record_fact", &got), noteToolOf("record_coverage", &got)})
+		defer done()
+		i := slices.IndexFunc(tools, func(tool actool.CoreTool) bool { return tool.Name() == name })
+		if i < 0 {
+			t.Fatalf("no %s", name)
+		}
+		res, err := tools[i].Call(run, json.RawMessage(args), &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Flatten()
+	}
+	blocked := func(host, why string) string {
+		return `{"facts":[{"summary":"ok","outcome":"verified"},{"summary":"GET https://` + host + `/login: ` + why + `","outcome":"blocked"}]}`
+	}
+	const cf = "403 with cf-mitigated: challenge"
+	refused := map[string][2]string{
+		"a fact":                 {"record_fact", blocked("www.acme.test", cf)},
+		"an interactive one":     {"record_fact", blocked("www.acme.test", "a Cloudflare managed challenge")},
+		"a coverage cell":        {"record_coverage", `{"surface":"https://www.acme.test/login","risk_area":"authn_authz","outcome":"not_applicable","reason":"Vercel bot-mitigation checkpoint"}`},
+		"a cell to come back to": {"record_coverage", `{"surface":"https://www.acme.test/login","risk_area":"authn_authz","outcome":"needs_follow_up","reason":"cf-mitigated"}`},
+	}
+	for what, c := range refused {
+		if out := call(7, c[0], c[1]); !strings.Contains(out, "Open https://www.acme.test/") || !strings.Contains(out, "operator_browser") || len(got) != 0 {
+			t.Errorf("%s: %s, recorded %v", what, out, got)
+		}
+	}
+	for what, args := range map[string]string{
+		"another reason":     blocked("www.acme.test", "403 from the application, needs a paid plan"),
+		"a host outside":     blocked("evil.test", cf),
+		"a closed host":      blocked("careers.acme.test", cf),
+		"a verified result":  `{"facts":[{"summary":"https://www.acme.test/ answers with cf-mitigated: challenge","outcome":"verified"}]}`,
+		"not what it wanted": `{"facts":"x"}`,
+	} {
+		if got = nil; call(7, "record_fact", args) != "recorded" || len(got) != 1 || got[0] != args {
+			t.Errorf("%s is not recorded: %v", what, got)
+		}
+	}
+	lent = false
+	if got = nil; call(7, "record_fact", refused["a fact"][1]) != "recorded" {
+		t.Error("without a lent browser a check that is blocked cannot be recorded")
+	}
+	lent = true
+	call(7, "operator_browser", `{"do":"goto","url":"https://www.acme.test/login"}`)
+	if got = nil; call(7, "record_fact", refused["a fact"][1]) != "recorded" || call(7, "record_coverage", refused["a coverage cell"][1]) != "recorded" {
+		t.Error("the browser was tried, and the result is refused still")
+	}
+	if call(7, "record_fact", blocked("login.acme.test", cf)) != "recorded" {
+		t.Error("the host that the page led to counts as untried")
+	}
+	if out := call(8, "record_fact", refused["a fact"][1]); out == "recorded" {
+		t.Error("another work does not have to try")
+	}
+}
+
 // The workers have the tool for a lent browser too. It opens hosts in scope alone, says what a
 // page needs a person for, and a picture lands in the directory of the work.
 func TestOperatorBrowser(t *testing.T) {
@@ -315,7 +404,7 @@ func TestOperatorBrowser(t *testing.T) {
 	for args, why := range map[string]string{
 		`{"do":"goto","url":"https://evil.test/"}`: "not in the scope", `{"do":"goto","url":"https://careers.acme.test/"}`: "not in the scope", `{"do":"goto","url":"https://www.acme.test@evil.test/"}`: "full address",
 		`{"do":"goto","url":"file:///etc/passwd"}`: "full address", `{"do":"goto","url":"www.acme.test"}`: "full address", `{"do":"goto","url":"http://127.0.0.1/"}`: "not in the scope",
-		`{"do":"click"}`: "`ref`", `{"do":"key"}`: "`key`", `{"do":"dance"}`: "one of goto", `{}`: "one of goto", `{"do":7}`: "not valid",
+		`{"do":"click"}`: "`ref`", `{"do":"hover"}`: "`ref`", `{"do":"switch"}`: "`tab`", `{"do":"key"}`: "`key`", `{"do":"dance"}`: "one of goto", `{}`: "one of goto", `{"do":7}`: "not valid",
 	} {
 		if out, bad := call(args); !bad || !strings.Contains(out, why) || len(asked) != 0 {
 			t.Errorf("%s: %s, asked %v", args, out, asked)
@@ -327,6 +416,8 @@ func TestOperatorBrowser(t *testing.T) {
 		`{"do":"fill","ref":3,"text":"a@evil.test"}`:                                 `{"accept":false,"do":"fill","ref":3,"text":"a@evil.test","work":7}`,
 		`{"do":"scroll","up":true}`:                                                  `{"accept":false,"do":"scroll","down":false,"work":7}`,
 		`{"do":"read"}`:                                                              `{"accept":false,"do":"read","work":7}`,
+		`{"do":"goto","url":"https://www.acme.test/","new_tab":true}`:                `{"accept":false,"do":"goto","new_tab":true,"url":"https://www.acme.test/","work":7}`,
+		`{"do":"switch","tab":12}`:                                                   `{"accept":false,"do":"switch","tab":12,"work":7}`,
 	} {
 		asked = nil
 		out, bad := call(args)
@@ -341,6 +432,24 @@ func TestOperatorBrowser(t *testing.T) {
 	reply = `{"host":"www.acme.test","page":{"url":"https://www.acme.test/login","checks":["hCaptcha"]},"dialogs":[{"type":"alert","message":"Hi"}]}`
 	if out, bad := call(`{"do":"read"}`); bad || !strings.Contains(out, "(hCaptcha). Do not try to pass it: ask the operator with ask_operator to solve it on www.acme.test") || !strings.Contains(out, `"message":"Hi"`) {
 		t.Errorf("a check for people: %s", out)
+	}
+	reply = `{"host":"www.acme.test","page":{"url":"https://www.acme.test/login","checks":["Cloudflare"]},"shown":"AutoAR: Acme"}`
+	if out, bad := call(`{"do":"read"}`); bad || !strings.Contains(out, `the tab group "AutoAR: Acme", where this tab is in front`) {
+		t.Errorf("where the check is: %s", out)
+	}
+	reply = `{"tabs":[{"tab":5,"url":"https://www.acme.test/"}],"outside":1}`
+	if out, bad := call(`{"do":"tabs"}`); bad || !strings.HasPrefix(out, `The tabs in scope: [{"tab":5`) || !strings.Contains(out, "you cannot use: 1.") {
+		t.Errorf("the tabs: %s", out)
+	}
+	if out, bad := call(`{"do":"click","ref":1}`); bad || !strings.HasPrefix(out, "The page opened another tab.") {
+		t.Errorf("a tab that a page opened: %s", out)
+	}
+	reply = `{}`
+	if out, bad := call(`{"do":"tabs"}`); bad || out != "The tabs in scope: []" {
+		t.Errorf("no tabs: %s", out)
+	}
+	if out, bad := call(`{"do":"close"}`); bad || out != "Your tab is closed." {
+		t.Errorf("close: %s", out)
 	}
 	picture := "\xff\xd8\xff\xe0 a picture"
 	reply = `{"host":"www.acme.test","screenshot":"` + base64.StdEncoding.EncodeToString([]byte(picture)) + `"}`

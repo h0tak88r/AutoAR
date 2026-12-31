@@ -138,7 +138,7 @@ func apiHuntTaskAddAccount(c *gin.Context) {
 	id := c.Param("id")
 	cl, p, herr := huntTaskScope(ctx, id)
 	if herr == nil && p == nil {
-		herr = huntRefuse(http.StatusConflict, "AutoAR does not know the program of this hunt, so it cannot tell where the account may be used.")
+		herr = huntRefuse(http.StatusConflict, "AutoAR does not know the program of this run, so it cannot tell where the account may be used.")
 	}
 	var accounts []*db.TargetTestAccount
 	if herr == nil {
@@ -167,7 +167,7 @@ func huntTaskScope(ctx context.Context, id string) (*huntengine.Client, *huntPro
 	}
 	cl, err := huntengine.NewClient()
 	if err != nil {
-		return nil, nil, huntRefuse(http.StatusServiceUnavailable, "The hunt engine is not set up.")
+		return nil, nil, huntRefuse(http.StatusServiceUnavailable, "The AutoAi engine is not set up.")
 	}
 	t, ok, err := db.GetHuntEngineTask(number)
 	if err != nil {

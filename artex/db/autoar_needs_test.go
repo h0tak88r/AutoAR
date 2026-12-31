@@ -293,7 +293,10 @@ func TestOwnWay(t *testing.T) {
 		{"the requests are checked, but bind_finding_traffic and update_finding_report are not available to this worker", "", true},
 		{"the requests are checked", "the report agent links them with bind_finding_traffic", true},
 		{"no narrow token yet", "app.example.com mutation lease free (intent 94 done) and a read-only PAT can be minted for c_owner via POST /tokens; then run the same calls with it", true},
+		{"Host-header probes with Host: portal.example.org against https://app.example.com were refused by the hunt scope guard before anything was sent", "Scope guard / operator allows Host header values on out-of-scope domains (portal.example.org) for requests to app.example.com", true},
 
+		{"the Host header of the invitation was refused by the scope guard", "a second test account for the vhost check", false},
+		{"the Host header is reflected", "the operator says which Host header the front end expects", false},
 		{"the requests are checked", "the operator links them, as bind_finding_traffic is missing", false},
 		{"no narrow token yet", "a second test account whose token can be minted", false},
 		{"no token yet", "a paid plan, so that a token can be created", false},

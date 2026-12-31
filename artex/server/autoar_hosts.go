@@ -119,6 +119,9 @@ func (s *Server) askHost(ctx context.Context, a *scopeAsks, never []netip.Prefix
 	}
 	const wait = "The operator was asked to open it for this hunt and decides with one click. Go on with other work and do not ask again: the planner hears the decision."
 	why := h.shut(host)
+	if why == "" && !h.asks[host].Open && !h.reaches(ctx, host) {
+		why = s.deadHost(ctx, h.policy, hunt, host)
+	}
 	switch {
 	case h.reaches(ctx, host):
 		return hostInScope, "This hunt can reach it. Go on.", nil

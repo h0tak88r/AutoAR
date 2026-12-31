@@ -81,7 +81,7 @@ func TestAutoarUpdatesCarryTheNews(t *testing.T) {
 		n.Text != "Tried: sign up with [hidden]\nResult: HTTP 403\nNeed: an account" {
 		t.Errorf("the blockers: %+v", got.Blockers)
 	}
-	if n := blockers[failed]; n.Intent != "Read the orders" || n.Text != "The models of the hunt have used up their quota." {
+	if n := blockers[failed]; n.Intent != "Read the orders" || n.Text != "The models of the run have used up their quota." {
 		t.Errorf("the failed check: %+v", n)
 	}
 	if got := failedNews("HTTP 400: no credit left in the workspace of acme"); strings.Contains(got, "acme") {
@@ -116,13 +116,13 @@ func TestAutoarUpdatesCarryTheNews(t *testing.T) {
 	}
 
 	// Paused by itself: why, without what the provider said. What stopped its checks waits.
-	exec(`UPDATE tasks SET paused=true, paused_at=now(), pause_reason='Paused: no model has answered for 24 hours. Last error: No credit left in the workspace of acme. Resume the hunt when the models work again.' WHERE id=$1`, id)
+	exec(`UPDATE tasks SET paused=true, paused_at=now(), pause_reason='Paused: no model has answered for 24 hours. Last error: No credit left in the workspace of acme. Resume the run when the models work again.' WHERE id=$1`, id)
 	got = get("")
 	if len(got.Blockers) != 0 || len(got.Hunts) != 1 || got.Hunts[0].Running {
 		t.Errorf("a paused hunt: %+v %+v", got.Hunts, got.Blockers)
 	}
 	if i := slices.IndexFunc(got.Questions, func(q db.OperatorQuestion) bool { return q.Paused }); i < 0 ||
-		got.Questions[i].Question != "Paused: no model has answered for 24 hours. Resume the hunt when the models work again." {
+		got.Questions[i].Question != "Paused: no model has answered for 24 hours. Resume the run when the models work again." {
 		t.Errorf("why it paused: %+v", got.Questions)
 	}
 
@@ -194,8 +194,9 @@ func TestAutoarUpdatesTellOneNeedOnce(t *testing.T) {
 
 func TestPauseNews(t *testing.T) {
 	for in, want := range map[string]string{
-		"Paused: planning has failed for 24 hours. Last error: HTTP 401 (key of acme). Resume the hunt when the models work again.": "Paused: planning has failed for 24 hours. Resume the hunt when the models work again.",
-		"Paused: the hunt did not start (goals: HTTP 401 (key of acme)). Resume it to try again.":                                   "Paused: the hunt did not start. Resume it to try again.",
+		"Paused: planning has failed for 24 hours. Last error: HTTP 401 (key of acme). Resume the run when the models work again.":  "Paused: planning has failed for 24 hours. Resume the run when the models work again.",
+		"Paused: the run did not start (goals: HTTP 401 (key of acme)). Resume it to try again.":                                    "Paused: the run did not start. Resume it to try again.",
+		"Paused: planning has failed for 24 hours. Last error: HTTP 401 (key of acme). Resume the hunt when the models work again.": "Paused: planning has failed for 24 hours. Resume the hunt when the models work again.", // from before 7.33
 		autoResumePauseReason: autoResumePauseReason,
 		captureOffPause:       captureOffPause,
 	} {

@@ -28,6 +28,8 @@ type huntTaskOptions struct {
 	TargetGate           *bool    `json:"target_gate"`               // hosts outside the scope wait for an approval; nil = on
 	Turbo                bool     `json:"turbo"`                     // approvals are given automatically
 	AutoOpenHosts        bool     `json:"auto_open_hosts,omitempty"` // a new host opens without a person
+	BugHunt              *bool    `json:"bug_hunt"`                  // no time for what can only end in a low; false = Pentest, nil = on
+	NoAccounts           bool     `json:"no_accounts,omitempty"`     // the program allows no accounts: the run signs in nowhere
 }
 
 // huntCredential is a test account as the engine takes it. Without a password the
@@ -68,7 +70,7 @@ func (p *huntProgram) checkTyped(rules []huntRule, accounts []huntCredential) *h
 // checkWithEngine refuses a linked company or hunt that has more in its scope than the
 // program: the agents take over what they have. get asks the engine as the user.
 func (p *huntProgram) checkWithEngine(in huntTaskOptions, get func(path string, out any) error) *huntError {
-	const failed = "The hunt was not started"
+	const failed = "The AutoAi run was not started"
 	type entry struct{ Kind, Domain, Net, Value string }
 	check := func(whose string, scope []entry) *huntError {
 		for _, e := range scope {
@@ -100,7 +102,7 @@ func (p *huntProgram) checkWithEngine(in huntTaskOptions, get func(path string, 
 		if err := get("/api/tasks/"+url.PathEscape(id)+"/scope", &t); err != nil {
 			return huntEngineFailure(failed, err, true)
 		}
-		if herr := check("The linked hunt "+id, t.Egress); herr != nil {
+		if herr := check("The linked AutoAi run "+id, t.Egress); herr != nil {
 			return herr
 		}
 	}
@@ -114,7 +116,7 @@ func (p *huntProgram) checkWithEngine(in huntTaskOptions, get func(path string, 
 		return huntEngineFailure(failed, err, true)
 	}
 	if !health.ScopeGuard {
-		return huntRefuse(http.StatusConflict, "The scope guard is off, so only the target gate and your approvals keep a hunt on %s in scope. Leave the gate on, and Turbo and the automatic approval of new hosts off.", p.Name)
+		return huntRefuse(http.StatusConflict, "The scope guard is off, so only the target gate and your approvals keep an AutoAi run on %s in scope. Leave the gate on, and Turbo and the automatic approval of new hosts off.", p.Name)
 	}
 	return nil
 }

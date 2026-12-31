@@ -35,6 +35,10 @@ func FindingIDByFKey(fkey string) (int64, error) {
 	return id, nil
 }
 
+// sameFalseHits is how many hits of one template on one host a person has to reject in a scan
+// until the next ones are rejected by themselves.
+const sameFalseHits = 5
+
 // RecordScanFinding stores a scan-sourced finding keyed by f.FKey. A hit seen
 // before only refreshes last_seen and the latest scan id; the operator's
 // status, notes and report are never touched by a re-scan.
@@ -62,6 +66,29 @@ func RecordScanFinding(f *Finding) (created bool, err error) {
 			program_match = CASE WHEN program = '' THEN ? ELSE program_match END,
 			program = CASE WHEN program = '' THEN ? ELSE program END
 			WHERE id = ?`, now, f.ScanID, f.Platform, f.ProgramMatch, f.Program, id)
+	}
+	if f.TemplateID != "" && f.ScanID != "" && f.Module != "" && strings.TrimSpace(f.Host) != "" {
+		// Several hits of this scan were judged to be nothing, and none to be a bug: so is the next.
+		// One false positive says nothing about another path of the host.
+		var nothing, other int
+		if err := c.query(`SELECT COUNT(CASE WHEN COALESCE(t.human_verdict,'') = 'false_positive' THEN 1 END),
+			COUNT(CASE WHEN (`+findingStageExpr()+`) IN ('reportable', 'reported') OR f.status = 'fixed' OR f.report_ref <> '' THEN 1 END)`+findingFrom+
+			`WHERE f.scan_id = ? AND LOWER(f.module) = LOWER(?) AND LOWER(f.template_id) = LOWER(?) AND LOWER(COALESCE(f.host,'')) = LOWER(?)`, func(r rowScanner) error {
+			return r.Scan(&nothing, &other)
+		}, f.ScanID, f.Module, f.TemplateID, f.Host); err != nil {
+			return false, err
+		}
+		if nothing >= sameFalseHits && other == 0 {
+			f.Status = "rejected"
+			if f.FirstSeen == 0 {
+				f.FirstSeen = now
+			}
+			f.LastSeen = now
+			if err := CreateFinding(f); err != nil {
+				return false, err
+			}
+			return true, saveHumanVerdict(f, "false_positive")
+		}
 	}
 	if f.FirstSeen == 0 {
 		f.FirstSeen = now

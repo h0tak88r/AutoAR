@@ -30,13 +30,13 @@ export function AdminGate({ children }: { children: ReactNode }) {
         </EmptyMedia>
         <EmptyTitle>{t("This page is for admins")}</EmptyTitle>
         <EmptyDescription>
-          {t("It holds settings for every hunt. Ask an admin if something here needs to change.")}
+          {t("It holds settings for every AutoAi run. Ask an admin if something here needs to change.")}
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
         <Button variant="outline" size="sm" asChild>
           <Link prefetch={false} href="/function/tasks">
-            {t("View hunts")}
+            {t("View AutoAi runs")}
           </Link>
         </Button>
       </EmptyContent>

@@ -165,7 +165,7 @@ func (c *resolveCache) fly(r Resolver, host string, f *resolveFlight) {
 	addrs, err := r.LookupIPs(ctx, host)
 	switch {
 	case ctx.Err() != nil:
-		f.err = fmt.Errorf("lookup timed out after %s", resolveTimeout)
+		f.err = errLookupTimeout
 	case err != nil:
 		f.err = lookupError(err)
 	case len(addrs) == 0:
@@ -215,12 +215,15 @@ func (c *resolveCache) pruneLocked() {
 // Unlike a timeout or a failing resolver, trying again does not change it.
 var errNoSuchHost = errors.New("no such host")
 
+// errLookupTimeout is a lookup the resolver did not answer in time.
+var errLookupTimeout = fmt.Errorf("lookup timed out after %s", resolveTimeout)
+
 // lookupError keeps the part of a resolver error that says what went wrong.
 func lookupError(err error) error {
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
 		if dns.IsTimeout {
-			return fmt.Errorf("lookup timed out after %s", resolveTimeout)
+			return errLookupTimeout
 		}
 		if dns.IsNotFound {
 			return errNoSuchHost

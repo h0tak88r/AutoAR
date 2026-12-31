@@ -1,12 +1,11 @@
-import { EVERYWHERE } from './agents.js';
 import { press } from './press.js';
-import { originOf } from './scope.js';
+import { EVERYWHERE, originOf } from './scope.js';
 import { here, offered } from './tab.js';
 
 const $ = (id) => document.getElementById(id);
 const STATES = { planned: 'Not started', running: 'Running', paused: 'Paused', over: 'Over' };
-const AGENTS_OFF = 'An agent that works in this browser can then connect it, record tabs, keep sites signed in and lend it to the hunt. Chrome asks you once, for all sites.';
-const AGENTS_ON = 'It does so on AutoAR’s page Browser Link, and only for hosts in the hunt’s scope.';
+const AGENTS_OFF = 'An agent that works in this browser can then connect it, record tabs, keep sites signed in and lend it to the AutoAi run. Chrome asks you once, for all sites.';
+const AGENTS_ON = 'It does so on AutoAR’s page Browser Link, and only for hosts in the AutoAi run’s scope.';
 let tab; // the one the popup stands on
 let state;
 let listed; // the rows as they are, so that a poll does not take the focus from them
@@ -34,7 +33,7 @@ function show(next) {
   state = next;
   const { link, sites, recording, driven } = state;
   // AutoAR puts its address into the zip that it hands out.
-  const unknown = !state.server && 'This copy does not know your AutoAR. Download it from the hunt’s page.';
+  const unknown = !state.server && 'This copy does not know your AutoAR. Download it from the AutoAi run’s page.';
   const notice = state.error || state.notice || unknown;
   $('notice').hidden = !notice;
   $('notice').textContent = notice || '';
@@ -76,8 +75,8 @@ function showTab({ host, own, origin }, sites, recording) {
   $('keep').disabled = !kept && !origin;
   if (own) text('keep-hint', 'This is AutoAR itself.');
   else if (!host) text('keep-hint', 'Go to a page of the target first.');
-  else if (!origin) text('keep-hint', 'This site is outside the hunt’s scope.');
-  else text('keep-hint', 'The hunt’s agents use this sign-in.');
+  else if (!origin) text('keep-hint', 'This site is outside the AutoAi run’s scope.');
+  else text('keep-hint', 'The AutoAi run’s agents use this sign-in.');
 
   const on = recording.tabId !== null;
   const here = recording.tabId === tab?.id;
@@ -90,13 +89,15 @@ function showTab({ host, own, origin }, sites, recording) {
   else text('record-hint', 'Only hosts in scope go to Traffic.');
 }
 
-function showDriven({ on, error, tabs, steps, waits }) {
+function showDriven({ on, error, tabs, steps, waits, all }) {
   $('lend').checked = on;
+  $('reveal').hidden = !on || !tabs;
   const count = `${tabs} ${tabs === 1 ? 'tab' : 'tabs'} open, ${steps} ${steps === 1 ? 'step' : 'steps'} done.`;
   if (error) text('lend-hint', error, true);
-  else if (waits.length) text('lend-hint', `Waits for you: ${waits.map((w) => `${w.check} on ${w.host}`).join(', ')}. Solve it in that tab.`, true);
+  else if (waits.length) text('lend-hint', `Waits for you: ${waits.map((w) => `${w.check} on ${w.host}`).join(', ')}. Press Show and solve it there.`, true);
+  else if (on && !all) text('lend-hint', 'Switch this off and on again once. Chrome then asks for all sites: without them a page with a password manager stays closed to the AutoAi run.', true);
   else if (on) text('lend-hint', steps ? count : 'Waiting for its agents. A CAPTCHA is yours to solve.');
-  else text('lend-hint', 'Its agents open tabs here, on hosts in scope, with the sign-ins of this Chrome profile. Use a profile made for testing.');
+  else text('lend-hint', 'Its agents get a window of their own here and work in it, on hosts in scope, with the sign-ins of this Chrome profile. Chrome asks you once, for all sites. Use a profile made for testing.');
 }
 
 function row({ host, cookies, authorization, sent, gone, error, leaving }) {
@@ -147,16 +148,28 @@ $('agents').addEventListener('change', async (event) => {
     await press(chrome, { type: 'agents' }, [EVERYWHERE]);
     return ask('state');
   }
-  // With all sites Chrome takes back each single one too. What the link itself needs comes back
-  // in the same click.
-  const { link, sites, server } = state;
-  await chrome.permissions.remove({ origins: [EVERYWHERE] });
-  if (link) await chrome.permissions.request({ origins: [`${server}/*`, ...new Set(sites.map((s) => originOf(s.pattern)))] }).catch(() => {});
+  if (!state.driven.on) await giveBack();
   await ask('agents off');
 });
 
+// giveBack returns all sites to Chrome, which takes back each single one too then. What the link
+// itself needs comes back in the same click.
+async function giveBack() {
+  const { link, sites, server } = state;
+  await chrome.permissions.remove({ origins: [EVERYWHERE] });
+  if (link) await chrome.permissions.request({ origins: [`${server}/*`, ...new Set(sites.map((s) => originOf(s.pattern)))] }).catch(() => {});
+}
+
 $('record').addEventListener('click', () => ask(state.recording.tabId === null ? 'record' : 'stop', { tabId: tab.id }));
-$('lend').addEventListener('change', (event) => ask(event.target.checked ? 'lend' : 'take back'));
+$('lend').addEventListener('change', async (event) => {
+  if (event.target.checked) {
+    await press(chrome, { type: 'lend' }, [EVERYWHERE]);
+    return ask('state');
+  }
+  await ask('take back');
+  if (!state.agents) await giveBack();
+});
+$('reveal').addEventListener('click', () => ask('reveal'));
 $('disconnect').addEventListener('click', () => ask('disconnect'));
 
 await ask('state');

@@ -834,6 +834,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/programs/intel", apiSaveProgramIntel)
 		apiGroup.POST("/scope/program-summaries", apiProgramScopeSummaries)
 		apiGroup.GET("/scope/watch-status", apiProgramWatchStatus)
+		apiGroup.GET("/scope/disclosures", apiDisclosures)
 		apiGroup.GET("/scope/program-detail", apiProgramDetail)
 		apiGroup.GET("/scope/program-policy", apiProgramPolicy)
 		apiGroup.GET("/scope/program-policy-search", apiProgramPolicySearch)
