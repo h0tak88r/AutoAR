@@ -609,3 +609,86 @@ func TestWrappedMCPToolSanitizesUntrustedOutputAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestWrappedMCPToolPreservesNumericArguments(t *testing.T) {
+	var receivedParams []json.RawMessage
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var req struct {
+			ID     int             `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":%q,"capabilities":{}}}`, req.ID, protocolVersion)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[{"name":"lookup","description":"lookup by id","inputSchema":{"type":"object"}}]}}`, req.ID)
+		case "tools/call":
+			receivedParams = append(receivedParams, req.Params)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"ok"}]}}`, req.ID)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	ctx := context.Background()
+	c, err := New(ctx, "demo", srv.URL, nil, false, 0)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+
+	tools, err := c.Tools(ctx)
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("Tools = %d, %v", len(tools), err)
+	}
+	tool := tools[0]
+
+	const wantArgs = `{"z":1,"id":9007199254740993,"snowflake":1234567890123456789,"huge":100000000000000000000000,"nested":[{"n":9007199254740993}]}`
+	if res, err := tool.Call(ctx, json.RawMessage(wantArgs), nil); err != nil || res.IsError {
+		t.Fatalf("tool.Call valid numeric input: res=%+v err=%v", res, err)
+	}
+	if res, err := tool.Call(ctx, json.RawMessage(`{"id":1} trailing`), nil); err != nil || !res.IsError {
+		t.Fatalf("tool.Call trailing garbage: want IsError=true, got res=%+v err=%v", res, err)
+	}
+	if res, err := tool.Call(ctx, nil, nil); err != nil || res.IsError {
+		t.Fatalf("tool.Call nil input: res=%+v err=%v", res, err)
+	}
+	if res, err := tool.Call(ctx, json.RawMessage("null"), nil); err != nil || res.IsError {
+		t.Fatalf("tool.Call null input: res=%+v err=%v", res, err)
+	}
+
+	if len(receivedParams) != 3 {
+		t.Fatalf("received %d tools/call requests, want 3 (malformed call must not hit server)", len(receivedParams))
+	}
+	var first struct {
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(receivedParams[0], &first); err != nil {
+		t.Fatalf("unmarshal first params: %v", err)
+	}
+	if string(first.Arguments) != wantArgs {
+		t.Fatalf("forwarded arguments =\n got: %s\nwant: %s", first.Arguments, wantArgs)
+	}
+	for i, raw := range receivedParams[1:] {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatalf("unmarshal params[%d]: %v", i+1, err)
+		}
+		if _, hasArgs := fields["arguments"]; hasArgs {
+			t.Fatalf("params[%d] unexpectedly included arguments: %s", i+1, raw)
+		}
+	}
+}

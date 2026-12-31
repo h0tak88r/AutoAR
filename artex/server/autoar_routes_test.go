@@ -245,6 +245,7 @@ var routeClasses = map[perm.Perm][]string{
 		"GET /api/llm/records/by-model",
 		"GET /api/llm/records/tasks",
 		"GET /api/llm/records/{id}",
+		"GET /api/llm/telemetry",
 		"GET /api/me",
 		"GET /api/report",
 		"POST /api/side-questions/{requestID}/cancel",

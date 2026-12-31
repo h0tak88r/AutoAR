@@ -115,7 +115,7 @@ func rawHTTPCallParts(input []byte) []httpCallPart {
 	if rawHTTPRequestsActive(in.Requests) {
 		modes = append(modes, listedHTTPParts(in.Requests))
 	}
-	if !in.isPlaceholder() || len(modes) == 0 {
+	if in.hasTopLevelRequestFields() || len(modes) == 0 {
 		modes = append(modes, []httpCallPart{{req: &in}})
 	}
 	if len(modes) != 1 {

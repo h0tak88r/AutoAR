@@ -498,7 +498,7 @@ func TestJudgeOfDeferredBuiltinTool(t *testing.T) {
 	}
 	// Target-bearing deferred built-ins NEVER skip the wrapper's fallback judge,
 	// and also run the judge when explicitly enabled without ExecuteExtraTool.
-	for _, tool := range []string{"verify_graphql", "verify_jwt_oidc", "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract"} {
+	for _, tool := range []string{"verify_graphql", "verify_jwt_oidc", "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract", "param_mine"} {
 		for _, tc := range []struct {
 			enabled []string
 			judged  bool
@@ -571,7 +571,7 @@ func TestShouldJudgeFallbackAndRulesForTargetBearingDeferredBuiltins(t *testing.
 
 	// Target-bearing deferred built-ins ALWAYS stay judged whenever ExecuteExtraTool OR
 	// the inner tool is enabled — deferring them never relaxes fallback-judge review.
-	for _, tool := range []string{"AuthMatrix", "verify_graphql", "verify_jwt_oidc", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract"} {
+	for _, tool := range []string{"AuthMatrix", "verify_graphql", "verify_jwt_oidc", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract", "param_mine"} {
 		for _, tc := range []struct {
 			enabled []string
 			want    bool

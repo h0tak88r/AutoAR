@@ -1163,23 +1163,24 @@ type parsedShellCmd struct {
 // py_exec JSON inputs, and argv allow prefix) so evaluating N rules parses and
 // decodes the call at most once.
 type matchState struct {
-	toolName    string
-	input       []byte
-	rawReady    bool
-	rawInput    string
-	rawLowerOK  bool
-	rawLower    string
-	toolLowerOK bool
-	toolLower   string
-	toolReady   bool
-	shellReady  bool
-	shellCmds   []parsedShellCmd
-	shellOpaque bool
-	decReady    bool
-	decInputs   []textSubject
-	prefixReady bool
-	prefix      []string
-	prefixOK    bool
+	toolName     string
+	input        []byte
+	rawReady     bool
+	rawInput     string
+	rawLowerOK   bool
+	rawLower     string
+	toolLowerOK  bool
+	toolLower    string
+	toolReady    bool
+	shellReady   bool
+	shellCmds    []parsedShellCmd
+	shellOpaque  bool
+	decReady     bool
+	decInputs    []textSubject
+	decTruncated bool
+	prefixReady  bool
+	prefix       []string
+	prefixOK     bool
 }
 
 func (m *matchState) rawSubject() (string, string, bool) {
@@ -1425,14 +1426,14 @@ func (m *matchState) matchShellArgv(tokens []string) argvMatch {
 	return argvNoMatch
 }
 
-func (m *matchState) decodedInputs() []textSubject {
+func (m *matchState) decodedInputs() ([]textSubject, bool) {
 	if !m.decReady {
 		m.decReady = true
 		if m.toolName == "py_exec" {
 			for _, s := range pyExecCommandInputs(m.input) {
 				m.decInputs = append(m.decInputs, makeTextSubject(s))
 			}
-			return m.decInputs
+			return m.decInputs, false
 		}
 		cmds, _ := m.shellASTs()
 		var seen []string
@@ -1451,13 +1452,17 @@ func (m *matchState) decodedInputs() []textSubject {
 				}
 			}
 			if sc.file != nil {
-				for _, dec := range bashDecodedInputsFromAST(m.input, sc.file) {
+				decs, truncated := bashDecodedInputsFromAST(m.input, sc.file)
+				if truncated {
+					m.decTruncated = true
+				}
+				for _, dec := range decs {
 					add(dec)
 				}
 			}
 		}
 	}
-	return m.decInputs
+	return m.decInputs, m.decTruncated
 }
 
 // pyExecCommandInputs returns the code of a py_exec call as the input of a Bash
@@ -1639,17 +1644,61 @@ func possibleArgvDecision(r compiledRule) Decision {
 	return d
 }
 
-// ruleMatchState is ruleMatchesState, keeping apart a deny or ask argv rule
-// that may match from one that matches.
+// ruleMatchState is ruleMatchesState, keeping apart a deny or ask rule that
+// may match (argv runtime unknowns or truncated nested shell decoding) from
+// one that matches definitively.
 func ruleMatchState(r compiledRule, ms *matchState) argvMatch {
-	if !r.bad && r.MatchType == "argv" && (r.Action == "deny" || r.Action == "ask") {
-		if r.MatchTarget != "tool_input" {
+	if r.bad {
+		return argvMatched
+	}
+	if r.MatchType == "argv" {
+		if r.Action == "allow" {
+			if !r.allowOK || r.MatchTarget != "tool_input" {
+				return argvNoMatch
+			}
+			prefix, ok := ms.argvAllowPrefix()
+			if ok && slices.Equal(prefix, r.argv) {
+				return argvMatched
+			}
 			return argvNoMatch
 		}
-		return ms.matchShellArgv(r.argv)
+		if r.Action == "deny" || r.Action == "ask" {
+			if r.MatchTarget != "tool_input" {
+				return argvNoMatch
+			}
+			return ms.matchShellArgv(r.argv)
+		}
+		return argvNoMatch
 	}
-	if ruleMatchesState(r, ms) {
+	var subject, lower string
+	var lowerOK bool
+	switch r.MatchTarget {
+	case "tool_name":
+		subject, lower, lowerOK = ms.toolSubject()
+	case "tool_input":
+		subject, lower, lowerOK = ms.rawSubject()
+	default:
+		return argvNoMatch
+	}
+	if textRuleMatchesFast(r, subject, lower, lowerOK) {
 		return argvMatched
+	}
+	// Bash runs a command only after it removes quotes and backslashes and
+	// decodes $'...', so r\m -rf runs rm -rf. A deny or ask rule also meets
+	// the command decoded that way, and the code of py_exec as a command; an
+	// allow rule meets the text as written only, so decoding never widens what
+	// it allows.
+	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
+		return argvNoMatch
+	}
+	decs, truncated := ms.decodedInputs()
+	for _, dec := range decs {
+		if textRuleMatchesFast(r, dec.raw, dec.lower, dec.lowerOK) {
+			return argvMatched
+		}
+	}
+	if truncated {
+		return argvPossible
 	}
 	return argvNoMatch
 }
@@ -1745,58 +1794,7 @@ func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule, enabledTools ...
 }
 
 func ruleMatchesState(r compiledRule, ms *matchState) bool {
-	if r.bad {
-		return true
-	}
-	if r.MatchType == "argv" {
-		// Bash only, on the parsed command; match_target is always tool_input.
-		// Allow rules stay strictly limited to a single simple command with
-		// exact derived prefix and denylist enforcement. Deny and ask rules
-		// walk every call in a compound Bash command, stripping known wrappers
-		// and recursing into eval / shell -c payloads. One that may match
-		// counts as a match here; Match asks for it instead (ruleMatchState).
-		if r.Action == "allow" {
-			if !r.allowOK || r.MatchTarget != "tool_input" {
-				return false
-			}
-			prefix, ok := ms.argvAllowPrefix()
-			return ok && slices.Equal(prefix, r.argv)
-		}
-		if r.Action == "deny" || r.Action == "ask" {
-			if r.MatchTarget != "tool_input" {
-				return false
-			}
-			return ms.matchShellArgv(r.argv) != argvNoMatch
-		}
-		return false
-	}
-	var subject, lower string
-	var lowerOK bool
-	switch r.MatchTarget {
-	case "tool_name":
-		subject, lower, lowerOK = ms.toolSubject()
-	case "tool_input":
-		subject, lower, lowerOK = ms.rawSubject()
-	default:
-		return false
-	}
-	if textRuleMatchesFast(r, subject, lower, lowerOK) {
-		return true
-	}
-	// Bash runs a command only after it removes quotes and backslashes and
-	// decodes $'...', so r\m -rf runs rm -rf. A deny or ask rule also meets
-	// the command decoded that way, and the code of py_exec as a command; an
-	// allow rule meets the text as written only, so decoding never widens what
-	// it allows.
-	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
-		return false
-	}
-	for _, dec := range ms.decodedInputs() {
-		if textRuleMatchesFast(r, dec.raw, dec.lower, dec.lowerOK) {
-			return true
-		}
-	}
-	return false
+	return ruleMatchState(r, ms) != argvNoMatch
 }
 
 // textRuleMatchesFast checks the sound ASCII needle prefilter before running RE2.

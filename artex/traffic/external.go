@@ -96,9 +96,9 @@ func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate,
 	if err := clearReplacedExchange(tx, id, t.fts); err != nil {
 		return err
 	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen)
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,ordinal)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
+		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen, t.nextOrdinal(time.Now()))
 	if err != nil {
 		return fmt.Errorf("writing index: %w", err)
 	}

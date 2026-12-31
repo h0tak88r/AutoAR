@@ -268,18 +268,27 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 	if seesURLs {
 		return nil, TargetResult{}
 	}
-	declared := extractDeclared(toolName, text)
+	declared := extractConnections(toolName, text)
+	if i.scopeGuarded() {
+		declared.behindGuard(toolName, text)
+	}
 	if guarded {
 		declared.incompleteReason = "" // the guard sees every connection, also those of a text nobody can read
 	}
-	if i.scopeGuarded() {
-		declared.withoutVirtualHosts(toolName, text)
-	}
-	if len(declared.targets) == 0 && declared.incompleteReason == "" {
+	sent := &declared.sent
+	if len(declared.targets) == 0 && len(sent.named.targets) == 0 && declared.incompleteReason == "" {
 		return nil, TargetResult{}
 	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
-		workerCommand: workerCommandTool(toolName, input)}
+	// curl leaves --request-target and the name in --resolve to a proxy. The
+	// sandbox proxy checks both against the task's own policy; any other one
+	// connects to what it is given.
+	if len(sent.proxied.targets) > 0 && i.behindProxy(toolName) && !runtimeEgressOwnsCall(ctx, toolName, input) {
+		for _, t := range sent.proxied.targets {
+			declared.add(t)
+		}
+	}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: slices.Concat(declared.urls, sent.named.urls),
+		named: sent.named.targets, workerCommand: workerCommandTool(toolName, input)}
 	if declared.incompleteReason != "" {
 		hasTargets := i != nil && i.targets != nil
 		if hasTargets {
@@ -352,6 +361,7 @@ type targetCheck struct {
 	tool  string
 	input []byte
 	urls  []string // the URLs the call declares, as written, for the URL block rules
+	named []Target // names the call only sends, for the block rules
 	// redirectFrom is the origin (host:port) of a redirect hop; empty for a call.
 	redirectFrom string
 	// fresh makes every lookup skip the cache: the decision of a connection
@@ -467,10 +477,10 @@ func (t *checkedTarget) audit(outcome string) db.InterceptTarget {
 func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	i := c.i
 	var err error
+	first := &checkedTarget{Target: slices.Concat(targets, c.named)[0]}
 	if c.ref, err = c.scope.ref(); err != nil {
-		return nil, TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port, Reason: err.Error()}
+		return nil, TargetResult{Code: TargetGateUnavailable, Host: first.Host, Port: first.Port, Reason: err.Error()}
 	}
-	first := &checkedTarget{Target: targets[0]}
 	rules, err := i.blockRules(c.ctx, c.ref)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the asset rules could not be read: "+err.Error())
@@ -515,7 +525,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	// the substring; a command can also build its URL at run time. To keep an
 	// agent away from a host, a domain, IP or CIDR rule is the one to write.
 	if rule, u, hit := db.MatchAssetInterceptRules(rules, nil, nil, c.urls); hit {
-		ct := &checkedTarget{Target: targets[0]}
+		ct := &checkedTarget{Target: first.Target}
 		if t, ok := NormalizeTarget(u); ok {
 			ct.Target = t
 		}
@@ -535,11 +545,16 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason()))
 		}
 	}
+	for _, t := range c.named {
+		ct := &checkedTarget{Target: t}
+		if t.Kind != TargetDomain {
+			ct.ips, ct.resolver, ct.resolvedAt = []string{t.Host}, literalResolver, time.Now().UTC()
+		}
+		if rule, hit := blockRule(rules, ct); hit {
+			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason()))
+		}
+	}
 
-	i.mu.RLock()
-	proxied := i.upstreamProxy
-	toolProxy := i.toolProxy
-	i.mu.RUnlock()
 	// Behind a proxy the proxy chooses the address it connects to, so every pin
 	// is name-only for a call whose traffic goes through one: the recording
 	// proxy, the global egress proxy and a custom tool's own proxy all count.
@@ -550,7 +565,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	// the proxy is gone.
 	// A direct hop (WithDirectHop, a custom tool's own proxy checked as a
 	// target) is not behind the proxies either: the tool dials it itself.
-	nameOnly := !(c.direct || DirectHop(c.ctx)) && ((proxied != nil && proxied()) || (toolProxy != nil && toolProxy(c.tool)))
+	nameOnly := !(c.direct || DirectHop(c.ctx)) && i.behindProxy(c.tool)
 
 	// The decision on each target, in the order the call declares them. slots
 	// holds the request of a target that no pin covers.

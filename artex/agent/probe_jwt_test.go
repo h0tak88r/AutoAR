@@ -837,15 +837,15 @@ func TestVerifyJWTBudget(t *testing.T) {
 	in := s.me(jwtBearer(s.issue(nil, nil)))
 	in["authorization_exchange_id"] = auth
 	out, text := s.call(s.ctx, in)
-	if out.Verdict != "confirmed" || len(out.NotChecked) != 0 || out.RequestsSent > jwtMaxRequests || out.RequestsSent != 12+2+4 {
+	if out.Verdict != "confirmed" || len(out.NotChecked) != 0 || out.RequestsSent > jwtMaxRequests || out.RequestsSent != 12+2+6 {
 		t.Errorf("%d requests: %s", out.RequestsSent, text)
 	}
 	raw, _ := json.Marshal(in)
 	for budget, want := range map[int][]string{
 		1:  {"signature", "metadata: jwks", "authorization_request: redirect_uri_other_host"},
 		7:  {"signature: empty_signature", "signature: unsigned", "signature: mismatched_alg_random_key"},
-		14: {"authorization_request: redirect_uri_other_host", "authorization_request: redirect_uri_longer_path", "authorization_request: no_code_challenge"},
-		16: {"authorization_request: redirect_uri_longer_path", "authorization_request: no_code_challenge"},
+		14: {"authorization_request: redirect_uri_other_host", "authorization_request: redirect_uri_longer_path", "authorization_request: redirect_uri_other_scheme", "authorization_request: redirect_uri_localhost", "authorization_request: no_code_challenge"},
+		16: {"authorization_request: redirect_uri_longer_path", "authorization_request: redirect_uri_other_scheme", "authorization_request: redirect_uri_localhost", "authorization_request: no_code_challenge"},
 	} {
 		var call verifyJWTInput
 		_ = json.Unmarshal(raw, &call)

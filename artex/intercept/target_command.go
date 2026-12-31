@@ -1327,7 +1327,7 @@ func argsConsumeURLsFromStdin(args []*syntax.Word, depth int) bool {
 	if !cw0.Literal || cw0.Value == "" {
 		return false
 	}
-	prog := path.Base(cw0.Value)
+	prog := canonicalWrapperProg(path.Base(cw0.Value))
 	if urlClientCommands[prog] {
 		return true
 	}

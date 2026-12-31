@@ -135,8 +135,9 @@ into a cold digest. It is deleted together with its facts once both are gone,
 unless an intent was opened from it.
 
 A pass that inserted an intent wakes the task's planner. In quiet mode the
-planner still skips that round while work is open and the goals are unchanged;
-free workers pick up the intent on their own. Relations, facts and duplicate
+planner still skips that round while work is open and the goals are unchanged,
+and without quiet mode while an intent waits for a worker and no new result came
+in; free workers pick up the intent on their own. Relations, facts and duplicate
 advice wake nothing.
 
 Write-back happens only when the batch row was newly inserted, so a repeated

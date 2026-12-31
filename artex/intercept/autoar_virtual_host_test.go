@@ -36,8 +36,6 @@ func TestInternalHostHeaderIsNoTarget(t *testing.T) {
 			t.Errorf("asks for %q, want %s", r.Host, want)
 		}
 	}
-	guarded = false // nothing else looks at the Host then
-	if r := g.requests("without the guard", g.check("RawHTTP", wireJSON(raw("backend.planner:5000")))); r.Host != "backend.planner" {
-		t.Errorf("without the guard it asks for %q", r.Host)
-	}
+	guarded = false // the original's way: it asks for where the request connects to
+	g.passes("without the guard", g.check("RawHTTP", wireJSON(raw("portal.example.org:443"))))
 }

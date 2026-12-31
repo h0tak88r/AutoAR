@@ -617,7 +617,8 @@ func (e *Engine) meterHosts(ctx context.Context, taskID string, intentID int64, 
 	}
 }
 
-// withHostSignals gives a planner round the bans and the budget pressure of the hosts.
+// withHostSignals gives a planner round the bans and the budget pressure of the hosts, and
+// the branches of its work that are over their budget.
 func (e *Engine) withHostSignals(ctx context.Context, t *Task) context.Context {
 	var s agent.HostSignals
 	if h := e.banHold(t); h != nil {
@@ -627,6 +628,9 @@ func (e *Engine) withHostSignals(ctx context.Context, t *Task) context.Context {
 	}
 	th := e.taskHosts(t)
 	s.Pressure = e.hostBudget(t.ID).Pressure(th.inPlay)
+	qctx, cancel := context.WithTimeout(ctx, puctQueryTime)
+	defer cancel()
+	s.Spent = e.spentBranches(qctx, t)
 	return agent.WithHostSignals(ctx, s)
 }
 

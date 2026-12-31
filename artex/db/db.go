@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math"
 	"net/url"
 	"os"
@@ -824,6 +825,9 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV9(); err != nil {
 		return fmt.Errorf("seed intercept rules v9: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV10(); err != nil {
+		return fmt.Errorf("seed intercept rules v10: %w", err)
+	}
 	if err := d.seedAutoARDeleteEquivalents(); err != nil {
 		return err
 	}
@@ -835,6 +839,13 @@ ON CONFLICT (name) DO NOTHING`,
 	}
 	if err := d.seedTargetGateExemptions(); err != nil {
 		return fmt.Errorf("seed target-gate exemptions: %w", err)
+	}
+	// Objective templates are optional presets: a seed failure must not keep
+	// the panel — or secret rotation, which opens the same database — from
+	// starting. The seed marker stays unset, so the next startup retries;
+	// log the failure so the missing library is not silent.
+	if err := d.seedObjectiveTemplates(); err != nil {
+		slog.Warn("seed objective templates failed; continuing without the built-in objective templates", "err", err)
 	}
 	return nil
 }
@@ -1155,7 +1166,7 @@ func (d *DB) seedDefaultInterceptRules() error {
 			name:     "[built-in] Shutdown / reboot",
 			target:   "tool_input",
 			typ:      "regex",
-			pattern:  `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`,
+			pattern:  shutdownRebootPattern,
 			action:   "deny",
 			message:  "Executing shutdown or reboot commands is forbidden",
 			priority: 100,
@@ -1298,7 +1309,118 @@ ON CONFLICT DO NOTHING`,
 // other block devices (/dev/dm-0, /dev/md0, /dev/loop0, /dev/mapper,
 // /dev/disk/by-id), a JSON-escaped > (\u003e) or otherwise encoded text, and
 // non-shell interpreters.
-const destructiveSystemCommandsPattern = `(?i)\b(?:rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + `(?:[ \t]+` + rmAnyToken + `)*[ \t]+(?:\\?["'])?/|rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:\\?["'])?/` + rmTokChar + `*(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + rmFlagEnd + `|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
+// oldShutdownRebootPattern is the unanchored v1 regex that also matched URL
+// paths (/wifi_chipset/reboot), query parameters (action=reboot), JSON payload
+// values ({"action":"reboot"}), and loop word lists (for k in reboot reset).
+// seedDefaultInterceptRulesV10 rewrites rows that still carry it verbatim.
+const oldShutdownRebootPattern = `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`
+
+// shutdownRebootPattern matches shutdown, reboot, halt, poweroff, and init 0/6
+// only in shell command position (start of string, start of a JSON
+// command/text/paste field, after shell command separators, or after shell
+// control keywords), after optional environment assignments, common wrappers,
+// and an optional system binary directory. URL paths, query values, JSON
+// payload values, and ordinary arguments do not match.
+var shutdownRebootPattern = shutdownRebootCommandRegex(true)
+
+// BuiltinShutdownRebootPattern returns the seeded "[built-in] Shutdown / reboot"
+// regex pattern for tests outside package db.
+func BuiltinShutdownRebootPattern() string { return shutdownRebootPattern }
+
+// BuiltinDestructiveSystemCommandsPattern returns the seeded "[built-in]
+// Destructive system commands" regex pattern for tests outside package db.
+func BuiltinDestructiveSystemCommandsPattern() string { return destructiveSystemCommandsPattern }
+
+// shutdownRebootCommandRegex builds a command-position-anchored pattern for
+// host power-control commands. When includeHaltPoweroffInit is true it covers
+// shutdown, reboot, halt, poweroff, and init 0/6 (the dedicated rule); when
+// false it covers shutdown and reboot (for destructiveSystemCommandsPattern).
+func shutdownRebootCommandRegex(includeHaltPoweroffInit bool) string {
+	const (
+		ws   = `(?:\s|\\[nrt])`
+		sp   = ws + `+`
+		word = `(?:[^\s"'\\;|&()<>` + "`" + `]|\\[^nrt])+`
+		// Single-quoted, JSON-escaped double-quoted, or bare double-quoted
+		// shell token so wrapper assignments and options with spaces
+		// (env FOO="a b" reboot, sudo FOO='a b' reboot) stay bounded.
+		quotedVal = `(?:'[^']*'|\\"(?:[^"\\]|\\[^"])*\\"|"(?:[^"\\]|\\.)*")`
+		argWord   = `(?:` + quotedVal + `|` + word + `)+`
+		// Executable path prefix without ":" so normalized or relative binary
+		// paths (/sbin/../sbin/reboot, /usr/local/sbin/reboot, ./reboot) match
+		// while URL schemes (http://host/reboot) cannot match as a binary path.
+		dir    = `(?:[^\s"'\\;|&()<>:` + "`" + `]*/)?`
+		dash   = `-` + argWord
+		assign = `[a-zA-Z_][a-zA-Z0-9_]*=(?:` + quotedVal + `|` + word + `)*`
+	)
+	opts := func(alts ...string) string {
+		return `(?:` + sp + `(?:` + strings.Join(alts, `|`) + `))*`
+	}
+	valued := func(flags string) string { return flags + sp + argWord }
+	// Shell command position: start of input, start of a JSON command/text/paste
+	// value, after a shell separator (;, &&, ||, |&, spaced | or &, real line
+	// break, subshell/group opener, backtick), after a shell control keyword, or
+	// at the start of an interpreter command-execution call (os.system,
+	// subprocess.run, execSync, etc.).
+	//
+	// JSON-escaped newlines require an odd run of backslashes so literal "\n"
+	// inside request payloads (encoded in JSON as \\n) is not treated as a line
+	// break. Single unspaced & and | are excluded so URL query strings
+	// (?a=1&reboot) and regex alternations (grep -E 'foo|reboot') do not trigger;
+	// in Bash, true&reboot and true|reboot still match via the decoded AST view
+	// where every simple command is separated by "; ".
+	jsonNewline := `(?:^|[^\\])(?:\\\\)*\\[nr]`
+	execCall := `\b(?:system|popen|shell_exec|passthru|execSync|execFile|execFileSync|spawn|spawnSync|os\.exec[lv]p?e?|subprocess\.(?:run|call|check_call|check_output|Popen))\s*\(\s*(?:\[\s*)?(?:[bBfFrRuU]{1,2})?(?:\\?["'])`
+	cmdPos := `(?:^|(?i:"(?:command|text|paste)")\s*:\s*"|;|&&|\\u0026\\u0026|\|\||\|(?:&|\\u0026)|(?:[|&]|\\u0026)` + sp + `|\r?\n|` + jsonNewline + `|\$\(|\(|` + "`" + `|\{` + sp + `|\b(?:then|do|else|elif)` + sp + `|` + execCall + `)`
+	optQuote := `(?:` + sp + `(?:\\?["'])?|(?:\\?["']))` + ws + `*`
+	wrappers := []string{
+		dir + `sshpass` + opts(valued(`-[pfe]`), valued(`--(?:password|passwordfile|env)`), dash) + sp,
+		dir + `adb` + opts(valued(`-[sHP]`), dash) + sp + `(?:shell` + sp + `)?`,
+		dir + `strace` + opts(valued(`-[a-zA-Z]*[eoOpPsSuEwabDiIzZ]`), dash) + sp,
+		dir + `gosu` + opts(dash) + sp + argWord + sp,
+		dir + `screen` + opts(valued(`-[a-zA-Z]*[S]`), dash) + sp,
+		dir + `script` + opts(valued(`-[a-zA-Z]*[EIOSTmt]`), dash) + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
+		dir + `parallel` + opts(valued(`-[a-zA-Z]*[jSNiIkKmp]`), dash) + sp + `(?:` + `:::` + sp + `)?`,
+		assign + sp,
+		dir + `(?:sudo|doas)` + opts(valued(`-[a-zA-Z]*[ugCDhprtTUR]`), valued(`--(?:user|group|chdir|host|prompt|role|type|other-user|chroot|close-from)`), dash, assign) + sp,
+		dir + `env` + opts(valued(`-[a-zA-Z]*[uC]`), valued(`--(?:unset|chdir)`), dash, assign) + sp,
+		dir + `exec` + opts(valued(`-a`), dash) + sp,
+		`command` + opts(`-p`, `--`) + sp,
+		`eval` + opts(`--`) + optQuote,
+		dir + `xargs` + opts(valued(`-[a-zA-Z]*[aAdEILnPs]`), valued(`--(?:arg-file|delimiter|eof|replace|max-lines|max-args|max-procs|max-chars)`), dash) + sp,
+		dir + `time` + opts(valued(`-[a-zA-Z]*[fo]`), valued(`--(?:format|output)`), dash) + sp,
+		dir + `watch` + opts(valued(`-n`), valued(`--interval`), dash) + optQuote,
+		dir + `ionice` + opts(valued(`-[cn]`), dash) + sp,
+		dir + `(?:setsid|nohup)` + opts(dash) + sp,
+		dir + `busybox` + sp,
+		dir + `stdbuf` + opts(valued(`-[ioe]`), dash) + sp,
+		dir + `nice` + opts(valued(`-n`), dash) + sp,
+		dir + `timeout` + opts(valued(`-[ks]`), valued(`--(?:signal|kill-after)`), dash) + sp + `\d[\d.]*[smhd]?` + sp,
+		dir + `systemctl` + opts(valued(`-[HM]`), valued(`--(?:host|machine|job-mode|signal|kill-who)`), dash) + sp + `(?:(?:start|isolate)` + opts(valued(`--job-mode`), dash, `[a-zA-Z0-9_@:-]+\.(?:service|target|socket|timer|mount|scope|slice)`) + sp + `)?`,
+		dir + `chroot` + opts(valued(`--(?:userspec|groups)`), dash) + sp + argWord + sp,
+		dir + `nsenter` + opts(valued(`-[a-zA-Z]*[tmuinUpCrwWSG]`), valued(`--(?:target|mount|uts|ipc|net|pid|cgroup|user|root|wd|setuid|setgid)`), dash) + sp,
+		dir + `unshare` + opts(valued(`-[a-zA-Z]*[SR]`), valued(`--(?:setgroups|root|wd|map-user|map-group)`), dash) + sp,
+		dir + `flock` + opts(valued(`-[wE]`), valued(`--(?:wait|conflict-exit-code)`), dash) + sp + argWord + sp,
+		dir + `ssh` + opts(valued(`-[a-zA-Z]*[bcDEeFIiJLlmOopQRSWw]`), dash) + sp + argWord + opts(valued(`-[a-zA-Z]*[bcDEeFIiJLlmOopQRSWw]`), dash) + optQuote,
+		dir + `(?:docker|podman|nerdctl)` + opts(valued(`-H`), valued(`--(?:host|context)`), dash) + sp + `(?:exec|run)` + opts(valued(`-[a-zA-Z]*[euwpv]`), valued(`--(?:env|env-file|user|workdir|entrypoint|name|network|volume)`), dash) + sp + argWord + sp,
+		dir + `kubectl` + opts(valued(`-[nc]`), valued(`--(?:namespace|context|kubeconfig)`), dash) + sp + `exec` + opts(valued(`-[nc]`), valued(`--(?:namespace|container)`), dash) + sp + argWord + opts(valued(`-[nc]`), valued(`--(?:namespace|container)`), dash) + sp,
+		dir + `(?:su|runuser)` + opts(valued(`-[a-zA-Z]*[ugs]`), valued(`--(?:user|group|shell)`), dash) + `(?:` + sp + `-)?(?:` + sp + argWord + `)?` + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
+		dir + `(?:sh|bash|dash|ash|zsh|ksh)` + opts(valued(`[-+][a-zA-Z]*[oO]`), dash) + sp + `(?:-[a-zA-Z]*c|--command=?)` + optQuote,
+	}
+	wrap := `(?:` + strings.Join(wrappers, `|`) + `)*`
+	cmds := `(?:shutdown|reboot)(?:\.target)?`
+	if includeHaltPoweroffInit {
+		cmds = `(?:(?:shutdown|reboot|halt|poweroff)(?:\.target)?|init` + sp + `[06])`
+	}
+	cmdEnd := `(?:$|[\s;"'|&<>)\x60}]|\\[nrt"']|\\u00(?:26|3[ce]))`
+	return cmdPos + ws + `*` + wrap + dir + cmds + cmdEnd
+}
+
+var destructiveSystemCommandsPattern = `(?i)\b(?:rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + `(?:[ \t]+` + rmAnyToken + `)*[ \t]+(?:\\?["'])?/|rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:\\?["'])?/` + rmTokChar + `*(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + rmFlagEnd + `|mkfs|dd\s+if=)|` + shutdownRebootCommandRegex(false) + `|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
+
+// v9DestructiveSystemCommandsPattern is the v9 text (with unanchored
+// shutdown|reboot) superseded by v10; seedDefaultInterceptRulesV10 rewrites
+// unmodified rows.
+const v9DestructiveSystemCommandsPattern = `(?i)\b(?:rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + `(?:[ \t]+` + rmAnyToken + `)*[ \t]+(?:\\?["'])?/|rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:\\?["'])?/` + rmTokChar + `*(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + rmFlagEnd + `|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
 
 // v6DestructiveSystemCommandsPattern is the v6 text (requiring flags directly
 // after rm) superseded by v9; seedDefaultInterceptRulesV9 rewrites unmodified rows.
@@ -1617,4 +1739,30 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 		return fmt.Errorf("rule %q: %w", equivName, err)
 	}
 	return d.SetSetting("intercept_default_rules_v9", "done")
+}
+
+// seedDefaultInterceptRulesV10 anchors the shutdown/reboot clauses of the
+// built-in "[built-in] Shutdown / reboot" and "[built-in] Destructive system
+// commands" rules to shell command position so HTTP target paths
+// (/wifi_chipset/reboot), query params (action=reboot), JSON payload fields
+// ({"action":"reboot"}), and loop word lists are no longer falsely blocked,
+// while real power-control invocations stay denied. Only unmodified rows from
+// earlier seed versions are updated so operator edits are preserved.
+func (d *DB) seedDefaultInterceptRulesV10() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v10"); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, old, new string }{
+		{"[built-in] Shutdown / reboot", oldShutdownRebootPattern, shutdownRebootPattern},
+		{"[built-in] Destructive system commands", v9DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Destructive system commands", v6DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Destructive system commands", v4DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Destructive system commands", oldDestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+	}
+	for _, u := range updates {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
+	}
+	return d.SetSetting("intercept_default_rules_v10", "done")
 }

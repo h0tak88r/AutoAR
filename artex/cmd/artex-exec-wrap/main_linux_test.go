@@ -522,6 +522,245 @@ func TestKillExecStopsOnlyTargetCommandAndLeavesSiblingAlive(t *testing.T) {
 	}
 }
 
+// TestKillExecTerminatesReparentedTermIgnoringDescendant verifies that when a
+// supervised shell exits on SIGTERM while a background child ignores SIGTERM
+// (getting reparented to PID 1 / a subreaper), --kill-exec continues tracking
+// the surviving descendant, escalates it to SIGKILL, and does not return
+// success while it is still alive.
+func TestKillExecTerminatesReparentedTermIgnoringDescendant(t *testing.T) {
+	t.Parallel()
+	self := copyWrapper(t)
+	const idA = "aaaaaaaaaaaaaaaa1111111111111111"
+	const idB = "bbbbbbbbbbbbbbbb2222222222222222"
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "bg.pid")
+	readyFile := filepath.Join(dir, "ready")
+	afterFile := filepath.Join(dir, "after_cancel")
+	markerB := filepath.Join(dir, "sibling_ready")
+
+	// Direct child exits promptly on SIGTERM while its background child (in its
+	// own session when setsid is available) ignores SIGTERM and stays blocked
+	// well past the readiness and cancellation budgets so afterFile is written
+	// only if cancellation fails.
+	scriptA := `
+		bg='trap "" TERM; echo $$ > "$PID_FILE"; : > "$READY_FILE"; sleep 15; : > "$AFTER_FILE"'
+		if command -v setsid >/dev/null 2>&1; then
+			setsid sh -c "$bg" </dev/null >/dev/null 2>&1 &
+		else
+			sh -c "$bg" </dev/null >/dev/null 2>&1 &
+		fi
+		trap 'exit 0' TERM
+		while true; do sleep 0.1; done
+	`
+	cmdA := exec.Command(self, "--landlock=off", "--exec-id="+idA, "30000", "--", "bash", "-c", scriptA)
+	cmdA.Dir = "/tmp"
+	cmdA.Env = append(os.Environ(), testMainEnv+"=1",
+		"PID_FILE="+pidFile,
+		"READY_FILE="+readyFile,
+		"AFTER_FILE="+afterFile,
+	)
+	if err := cmdA.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	cmdB := exec.Command(self, "--landlock=off", "--exec-id="+idB, "30000", "--", "bash", "-c", `: > "$M"; sleep 2.5; echo sibling_ok`)
+	cmdB.Dir = "/tmp"
+	cmdB.Env = append(os.Environ(), testMainEnv+"=1", "M="+markerB)
+	var outB strings.Builder
+	cmdB.Stdout = &outB
+	cmdB.Stderr = &outB
+	if err := cmdB.Start(); err != nil {
+		_ = cmdA.Process.Kill()
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, errA := os.Stat(readyFile)
+		_, errB := os.Stat(markerB)
+		if errA == nil && errB == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmdA.Process.Kill()
+			_ = cmdB.Process.Kill()
+			t.Fatal("timed out waiting for wrapped commands to start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	rawPID, err := os.ReadFile(pidFile)
+	if err != nil {
+		_ = cmdA.Process.Kill()
+		_ = cmdB.Process.Kill()
+		t.Fatalf("read bg pid: %v", err)
+	}
+	bgPID, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if err != nil || bgPID <= 1 {
+		_ = cmdA.Process.Kill()
+		_ = cmdB.Process.Kill()
+		t.Fatalf("invalid bg pid %q: %v", string(rawPID), err)
+	}
+
+	killCmd := exec.Command(self, "--kill-exec", idA)
+	killCmd.Dir = "/tmp"
+	killCmd.Env = append(os.Environ(), testMainEnv+"=1")
+	if kout, err := killCmd.CombinedOutput(); err != nil {
+		_ = syscall.Kill(bgPID, syscall.SIGKILL)
+		_ = cmdA.Process.Kill()
+		_ = cmdB.Process.Kill()
+		t.Fatalf("--kill-exec failed: %v\n%s", err, kout)
+	}
+
+	_ = cmdA.Wait()
+	// Verify the background process is gone (or at most a zombie awaiting init
+	// reap) immediately after --kill-exec returns 0.
+	alive := true
+	reapDeadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(reapDeadline) {
+		if err := syscall.Kill(bgPID, 0); errors.Is(err, syscall.ESRCH) {
+			alive = false
+			break
+		}
+		if st, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(bgPID), "status")); err == nil &&
+			(strings.Contains(string(st), "State:\tZ") || strings.Contains(string(st), "State:\tX")) {
+			alive = false
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if alive {
+		_ = syscall.Kill(bgPID, syscall.SIGKILL)
+		t.Fatalf("background descendant pid %d still alive after --kill-exec returned 0", bgPID)
+	}
+
+	if errB := cmdB.Wait(); errB != nil {
+		t.Fatalf("sibling command B failed: %v; out=%q", errB, outB.String())
+	}
+	if !strings.Contains(outB.String(), "sibling_ok") {
+		t.Fatalf("sibling command B output = %q, want sibling_ok", outB.String())
+	}
+	if _, err := os.Stat(afterFile); !os.IsNotExist(err) {
+		t.Fatalf("reparented descendant wrote %s after --kill-exec", afterFile)
+	}
+}
+
+// TestKillExecTerminatesDescendantWithForeignExecIDArg verifies that a target
+// descendant carrying another execution's --exec-id argument in its cmdline is
+// still terminated while the true sibling execution remains unaffected.
+func TestKillExecTerminatesDescendantWithForeignExecIDArg(t *testing.T) {
+	t.Parallel()
+	self := copyWrapper(t)
+	const idA = "cccccccccccccccc1111111111111111"
+	const idB = "dddddddddddddddd2222222222222222"
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "bg.pid")
+	readyFile := filepath.Join(dir, "ready")
+	afterFile := filepath.Join(dir, "after_cancel")
+	markerB := filepath.Join(dir, "sibling_ready")
+
+	scriptA := `
+		bg='trap "" TERM; echo $$ > "$PID_FILE"; : > "$READY_FILE"; sleep 15; : > "$AFTER_FILE"'
+		if command -v setsid >/dev/null 2>&1; then
+			setsid sh -c "$bg" sh "--exec-id=$ID_B" </dev/null >/dev/null 2>&1 &
+		else
+			sh -c "$bg" sh "--exec-id=$ID_B" </dev/null >/dev/null 2>&1 &
+		fi
+		trap 'exit 0' TERM
+		while true; do sleep 0.1; done
+	`
+	cmdA := exec.Command(self, "--landlock=off", "--exec-id="+idA, "30000", "--", "bash", "-c", scriptA)
+	cmdA.Dir = "/tmp"
+	cmdA.Env = append(os.Environ(), testMainEnv+"=1",
+		"ID_B="+idB,
+		"PID_FILE="+pidFile,
+		"READY_FILE="+readyFile,
+		"AFTER_FILE="+afterFile,
+	)
+	if err := cmdA.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	cmdB := exec.Command(self, "--landlock=off", "--exec-id="+idB, "30000", "--", "bash", "-c", `: > "$M"; sleep 2.5; echo sibling_ok`)
+	cmdB.Dir = "/tmp"
+	cmdB.Env = append(os.Environ(), testMainEnv+"=1", "M="+markerB)
+	var outB strings.Builder
+	cmdB.Stdout = &outB
+	cmdB.Stderr = &outB
+	if err := cmdB.Start(); err != nil {
+		_ = cmdA.Process.Kill()
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, errA := os.Stat(readyFile)
+		_, errB := os.Stat(markerB)
+		if errA == nil && errB == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmdA.Process.Kill()
+			_ = cmdB.Process.Kill()
+			t.Fatal("timed out waiting for wrapped commands to start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	rawPID, err := os.ReadFile(pidFile)
+	if err != nil {
+		_ = cmdA.Process.Kill()
+		_ = cmdB.Process.Kill()
+		t.Fatalf("read bg pid: %v", err)
+	}
+	bgPID, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if err != nil || bgPID <= 1 {
+		_ = cmdA.Process.Kill()
+		_ = cmdB.Process.Kill()
+		t.Fatalf("invalid bg pid %q: %v", string(rawPID), err)
+	}
+
+	killCmd := exec.Command(self, "--kill-exec", idA)
+	killCmd.Dir = "/tmp"
+	killCmd.Env = append(os.Environ(), testMainEnv+"=1")
+	if kout, err := killCmd.CombinedOutput(); err != nil {
+		_ = syscall.Kill(bgPID, syscall.SIGKILL)
+		_ = cmdA.Process.Kill()
+		_ = cmdB.Process.Kill()
+		t.Fatalf("--kill-exec failed: %v\n%s", err, kout)
+	}
+
+	_ = cmdA.Wait()
+	alive := true
+	reapDeadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(reapDeadline) {
+		if err := syscall.Kill(bgPID, 0); errors.Is(err, syscall.ESRCH) {
+			alive = false
+			break
+		}
+		if st, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(bgPID), "status")); err == nil &&
+			(strings.Contains(string(st), "State:\tZ") || strings.Contains(string(st), "State:\tX")) {
+			alive = false
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if alive {
+		_ = syscall.Kill(bgPID, syscall.SIGKILL)
+		t.Fatalf("descendant pid %d with foreign --exec-id still alive after --kill-exec returned 0", bgPID)
+	}
+
+	if errB := cmdB.Wait(); errB != nil {
+		t.Fatalf("sibling command B failed: %v; out=%q", errB, outB.String())
+	}
+	if !strings.Contains(outB.String(), "sibling_ok") {
+		t.Fatalf("sibling command B output = %q, want sibling_ok", outB.String())
+	}
+	if _, err := os.Stat(afterFile); !os.IsNotExist(err) {
+		t.Fatalf("descendant with foreign --exec-id wrote %s after --kill-exec", afterFile)
+	}
+}
+
 // A stop that arrives while the command is starting must end the command too,
 // not only the launcher: nothing else would stop it afterwards.
 func TestStopDuringTheStartEndsTheCommand(t *testing.T) {

@@ -92,6 +92,7 @@ type Task struct {
 	Guard                *guard.Guard           `json:"-"`
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
+	mustPlan             atomic.Bool               // Notify ran since the last planning round started
 	seedGrace            atomic.Pointer[seedGrace] // window of the last seed run, open or closed
 	branches             atomic.Pointer[int]       // hypothesis_branches of the launch options once read, -1 = not set
 	lifecycleMu          sync.RWMutex
@@ -2957,13 +2958,16 @@ func (m *Manager) List() []*Task {
 
 // Notify signals that the asset/exploration graph changed (debounced consumer
 // wakes the planner). Non-blocking. The change may be an intent that is open again, so
-// it also wakes the idle workers.
+// it also wakes the idle workers. The planning round it asks for always runs.
 func (t *Task) Notify() {
 	t.nudges.Add(1) // AutoAR: autoar_plan_pause.go
-	t.wake()
+	t.mustPlan.Store(true)
+	t.nudge()
 }
 
-func (t *Task) wake() {
+// nudge is Notify for an event that may leave the planner nothing to decide. Without
+// quiet mode, the round runs only when the task changed since the last one (nothingNew).
+func (t *Task) nudge() {
 	t.Store.WakeWorkers()
 	select {
 	case t.notify <- struct{}{}:
@@ -2987,24 +2991,36 @@ func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 		t.trigMu.Lock()
 		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "done", IntentID: intentID, ResultActivityID: resultActivityID})
 		t.trigMu.Unlock()
-		t.wake() // AutoAR
+		t.nudge() // AutoAR
 		return
 	}
 	t.Notify()
 }
 
-// NotifyFinding records that a worker reported a finding on intentID (summary),
-// then wakes the planner — so the round spells out which intent found what.
+// NotifyFinding records that a worker created a new finding on intentID (summary),
+// then wakes the planner so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
-	t.queueFinding(intentID, summary)
+	t.queueFinding(intentID, summary, false)
 	t.Notify()
+}
+
+// NotifyDuplicateFinding records that a worker's report matched an existing finding,
+// then nudges the planner so a round runs only if the report changed the task.
+func (t *Task) NotifyDuplicateFinding(intentID int64, summary string) {
+	t.queueFinding(intentID, summary, true)
+	t.nudge()
 }
 
 // queueFinding is NotifyFinding without the wake: the next round, whatever wakes it,
 // is told about the finding.
-func (t *Task) queueFinding(intentID int64, summary string) {
+func (t *Task) queueFinding(intentID int64, summary string, duplicate bool) {
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{
+		Kind:      "finding",
+		IntentID:  intentID,
+		Detail:    summary,
+		Duplicate: duplicate,
+	})
 	t.trigMu.Unlock()
 }
 
@@ -3046,6 +3062,28 @@ func (t *Task) pendingDone() []int64 {
 		}
 	}
 	return ids
+}
+
+// pendingEvents returns how many triggers are queued.
+func (t *Task) pendingEvents() int {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	return len(t.pendingTriggers)
+}
+
+// dropDuplicateFindings clears the queued triggers and returns true when they are the n
+// ones the caller looked at and each of them is a duplicate finding report. Else it keeps
+// all and returns false.
+func (t *Task) dropDuplicateFindings(n int) bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	if len(t.pendingTriggers) != n || slices.ContainsFunc(t.pendingTriggers, func(ev agent.TriggerEvent) bool {
+		return ev.Kind != "finding" || !ev.Duplicate
+	}) {
+		return false
+	}
+	t.pendingTriggers = nil
+	return true
 }
 
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true

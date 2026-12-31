@@ -332,7 +332,7 @@ func TestWarningsSeeTheDeferredBuiltinTool(t *testing.T) {
 	for _, warning := range []string{"Endpoint GET /a repeated 25 times", "[Target health] Target host 10.0.0.1:80 is down."} {
 		for _, tool := range []string{
 			"traffic_object_flow", "traffic_blind_diff", "ingest_scan_output", "ghidra_job", "diff_identity",
-			"verify_graphql", "verify_jwt_oidc", "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract",
+			"verify_graphql", "verify_jwt_oidc", "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract", "param_mine",
 		} {
 			direct := warningAppliesToTool(warning, tool, []byte(`{}`))
 			wrapped := warningAppliesToTool(warning, "ExecuteExtraTool", []byte(`{"tool_name":"`+tool+`","params":{}}`))
@@ -422,6 +422,7 @@ func TestStagnationAllowlistExcludesNonNetworkAndCoordinationTools(t *testing.T)
 		{"RawHTTP", `{"raw_wire":{"url":"http://10.0.0.1/api","raw":"GET / HTTP/1.1\r\n\r\n"}}`},
 		{"batch_probe", `{}`},
 		{"probe_body_contract", `{}`},
+		{"param_mine", `{}`},
 		{"shell_open", `{"command":"bash"}`},
 		{"shell_send", `{"text":"curl http://10.0.0.1"}`},
 		{"Monitor", `{"command":"curl http://10.0.0.1"}`},

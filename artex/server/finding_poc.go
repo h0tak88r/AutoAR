@@ -111,6 +111,19 @@ func (s *Server) findingPoCLoad(w http.ResponseWriter, r *http.Request) (*db.DBF
 	return f, true
 }
 
+var pocBundleTextFormats = []string{"json", "python", "shell"}
+
+// PoCBundleTextFormats returns a defensive copy of the text-safe formats
+// accepted by GET /api/exploration/findings/{id}/poc-bundle (excluding binary zip).
+func PoCBundleTextFormats() []string {
+	return slices.Clone(pocBundleTextFormats)
+}
+
+// ValidPoCBundleFormat reports whether format is accepted by getFindingPoCBundle.
+func ValidPoCBundleFormat(format string) bool {
+	return format == "zip" || slices.Contains(pocBundleTextFormats, format)
+}
+
 // getFindingPoCBundle handles GET /api/exploration/findings/{id}/poc-bundle.
 // Supported formats: json (default), python, shell, zip.
 func (s *Server) getFindingPoCBundle(w http.ResponseWriter, r *http.Request) {
@@ -118,9 +131,7 @@ func (s *Server) getFindingPoCBundle(w http.ResponseWriter, r *http.Request) {
 	if format == "" {
 		format = "json"
 	}
-	switch format {
-	case "json", "python", "shell", "zip":
-	default:
+	if !ValidPoCBundleFormat(format) {
 		writeErr(w, http.StatusBadRequest, "unsupported format; expected json, python, shell, or zip")
 		return
 	}

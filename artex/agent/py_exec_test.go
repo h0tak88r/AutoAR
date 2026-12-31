@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1945,5 +1946,48 @@ with tempfile.TemporaryDirectory() as td:
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("buffered-marker completion regression test failed: %v\n%s", err, out)
+	}
+}
+
+// When the peer interpreter exits between calls before cmd.Wait() closes
+// p.dead, WriteMsgUnix fails on the closed socket and run marks sendFailed
+// so runLocal can start a fresh interpreter instead of reporting a crash.
+func TestPyProcRunReportsSendFailedOnClosedPeer(t *testing.T) {
+	ends, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = syscall.Close(ends[1])
+	own := os.NewFile(uintptr(ends[0]), "py-exec-test")
+	defer own.Close()
+	fc, err := net.FileConn(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fc.Close()
+
+	p := &pyProc{
+		channel: fc.(*net.UnixConn),
+		dead:    make(chan struct{}),
+	}
+	if p.ended() {
+		t.Fatal("expected proc to appear alive before send")
+	}
+	out, err := newPyOutput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.w.WriteString("no python\n"); err != nil {
+		t.Fatal(err)
+	}
+	text, st := p.run(context.Background(), pyExecRequest{Code: "print(1)"}, out, time.Second)
+	if text != "no python\n" {
+		t.Fatalf("got output %q, want %q", text, "no python\n")
+	}
+	if !st.Died || !st.sendFailed {
+		t.Fatalf("got status %+v, want Died=true sendFailed=true", st)
+	}
+	if !p.ended() {
+		t.Fatal("expected proc to be marked ended after send failure")
 	}
 }

@@ -2017,6 +2017,69 @@ func MergeBlindAdaptedSecrets(groups ...[]string) []string {
 	return normalizeAdaptedSecrets(combined)
 }
 
+// BlindResponseSecrets extracts fresh credential values issued by a blind HTTP response
+// (Set-Cookie values, credential response headers, and secret fields or JWTs in the
+// decoded body) and expands them into serialized redaction variants for
+// RedactBlindAdapted*.
+func BlindResponseSecrets(status int, headers []HARHeader, decodedBody []byte) []string {
+	var raw []string
+	add := func(v string) {
+		addAdaptedCSRFSecretForms(func(s string) { raw = append(raw, s) }, v, true)
+	}
+	isCookieSecret := func(name, val string, httpOnly bool) bool {
+		if _, _, ok := cookieSecret(SessionCookie{Name: name, Value: val, HTTPOnly: httpOnly}); ok {
+			return true
+		}
+		return len(val) >= sessionValueAny || (len(val) >= accessMinSessionSecretLen && accessSessionCookieRe.MatchString(name))
+	}
+
+	setCookieHeaders := http.Header{}
+	for _, h := range headers {
+		if strings.EqualFold(strings.TrimSpace(h.Name), "set-cookie") {
+			setCookieHeaders.Add("Set-Cookie", h.Value)
+			first, _, _ := strings.Cut(h.Value, ";")
+			if name, val, ok := strings.Cut(strings.TrimSpace(first), "="); ok {
+				name = strings.TrimSpace(name)
+				val = strings.Trim(strings.TrimSpace(val), `"`)
+				if isCookieSecret(name, val, strings.Contains(strings.ToLower(h.Value), "httponly")) {
+					add(val)
+				}
+			}
+		}
+	}
+	for _, c := range (&http.Response{Header: setCookieHeaders}).Cookies() {
+		if isCookieSecret(c.Name, c.Value, c.HttpOnly) {
+			add(c.Value)
+		}
+	}
+
+	credHeaders, _ := SplitAccessHeaders(headers)
+	for _, h := range credHeaders {
+		lower := strings.ToLower(strings.TrimSpace(h.Name))
+		if lower == "set-cookie" || lower == "cookie" {
+			continue
+		}
+		for _, cand := range secretTokenCandidates(h.Value) {
+			add(cand)
+		}
+	}
+
+	if len(decodedBody) > 0 {
+		ans := AccessAnswer{Status: status, Headers: nil, Body: decodedBody, Whole: true}
+		for _, sv := range AnswerSecrets(ans) {
+			if !sv.Secret {
+				continue
+			}
+			add(sv.Value)
+		}
+		for _, tok := range accessDecodedJWTs(string(decodedBody)) {
+			add(tok)
+		}
+	}
+
+	return normalizeAdaptedSecrets(raw)
+}
+
 func newAdaptedSecretVault(adapted []string) *SessionVault {
 	norm := normalizeAdaptedSecrets(adapted)
 	if len(norm) == 0 {

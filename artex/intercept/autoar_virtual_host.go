@@ -36,3 +36,15 @@ func (l *targetList) withoutVirtualHosts(toolName string, input []byte) {
 		return t.Kind != TargetCIDR && !PublicName(t.Host) && !connects(t)
 	})
 }
+
+// behindGuard reads a call of RawHTTP or RaceHTTP as scanWire does. The original asks only for
+// where the requests connect to. The scope guard also decides on the host that a Host header or
+// a TLS name says (server.checkRaw), and refuses it when nobody approved it: so a person is
+// asked for that one here.
+func (l *connections) behindGuard(toolName string, input []byte) {
+	if inner, _, _ := UnwrapExtraTool(toolName, input); inner != "RawHTTP" && inner != "RaceHTTP" {
+		return
+	}
+	*l = connections{targetList: extractDeclared(toolName, input)}
+	l.withoutVirtualHosts(toolName, input)
+}

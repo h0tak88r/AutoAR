@@ -421,7 +421,7 @@ func workerTrafficBlock(recording bool) string {
 	if !recording {
 		return ""
 	}
-	return "\n\n**Traffic tools**:\n- traffic_search / traffic_get / traffic_blob / traffic_messages: review responses, find already-visited resources — **check the traffic first, don't curl the same URL twice**. traffic_search **requires a host** and by default returns only 3 ultra-light index entries (id/method/url/status/resp_len, no response content) — explicitly raise limit when you need more; body_contains does full-text search in request/response bodies (at least 3 characters; supports substrings and CJK text, e.g. for passwords/keys/errors/internal addresses); to see one entry's raw content use traffic_get(id) — oversized bodies show as @blob sha256:<hash>, fetched in segments with traffic_blob(hash). WebSocket (status 101) and SSE (text/event-stream) records are captured too: traffic_get shows the handshake, and traffic_messages(id) lists their messages in order with direction and type.\n- traffic_signals(host): query deterministic passive and causal vulnerability leads for a host (including DIRTY_STATE_MUTATION, OOB_INTERACTION_CONFIRMED, TIMING_ANOMALY, PROXY_STACK, reflected parameters, error disclosures, weak JWTs, CORS, and access gaps) with sample exchange IDs before issuing redundant probes.\n- WAF 403/406 loop breaker: when a request keeps getting blocked by a WAF (ModSecurity/Cloudflare-style 403/406) and blind payload mutations through curl keep hitting the same block, do not loop curl variants. Use RawHTTP with waf_differential {benign_baseline, blocked_probe, variants}; it compiles and sends at most 24 deterministic RFC-conformant parsing-difference variants (form charset ibm037/ibm500/utf-16be/utf-16le, JSON \\uXXXX escapes, legal chunked splitting/extensions, multipart boundary/Content-Disposition changes, HPP first/last) on pinned connections and reports bypass_candidates plus recorded exchange IDs.\n- Out-of-band probes: when the oob_probe tool is available, use it for blind SSRF, blind XXE or deferred RCE/SSTI payloads instead of public callback services. The returned callback URL carries an opaque token bound to this task/intent; a matching callback is correlated to the exact emitting exchange and surfaced as a high-priority passive signal OOB_INTERACTION_CONFIRMED with origin_exchange_id. Verify that lead and record evidence/finding; if oob_probe is unavailable, record the blocker and continue non-OOB checks." + wireToolsRule + authMatrixRule + probeToolsRule + reconFirstRule
+	return "\n\n**Traffic tools**:\n- traffic_search / traffic_get / traffic_blob / traffic_messages: review responses, find already-visited resources — **check the traffic first, don't curl the same URL twice**. traffic_search **requires a host** and by default returns only 3 ultra-light index entries (id/method/url/status/resp_len, no response content) — explicitly raise limit when you need more; body_contains does full-text search in request/response bodies (at least 3 characters; supports substrings and CJK text, e.g. for passwords/keys/errors/internal addresses); to see one entry's raw content use traffic_get(id) — oversized bodies show as @blob sha256:<hash>, fetched in segments with traffic_blob(hash). WebSocket (status 101) and SSE (text/event-stream) records are captured too: traffic_get shows the handshake, and traffic_messages(id) lists their messages in order with direction and type.\n- traffic_signals(host): query deterministic passive and causal vulnerability leads for a host (including DIRTY_STATE_MUTATION, OOB_INTERACTION_CONFIRMED, TIMING_ANOMALY, PROXY_STACK, reflected parameters, error disclosures, weak JWTs, CORS, and access gaps) with sample exchange IDs before issuing redundant probes.\n- WAF 403/406 loop breaker: when a request keeps getting blocked by a WAF (ModSecurity/Cloudflare-style 403/406) and blind payload mutations through curl keep hitting the same block, do not loop curl variants. Use RawHTTP with waf_differential {benign_baseline, blocked_probe, variants}; it compiles and sends at most 24 deterministic RFC-conformant parsing-difference variants (form charset ibm037/ibm500/utf-16be/utf-16le, JSON \\uXXXX escapes, legal chunked splitting/extensions, multipart boundary/Content-Disposition changes, HPP first/last) on pinned connections and reports bypass_candidates plus recorded exchange IDs. Also for 403/ACL: X-Original-URL, X-Rewrite-URL, X-Forwarded-For, ..;/, %2e.\n- Out-of-band probes: when the oob_probe tool is available, use it for blind SSRF, blind XXE or deferred RCE/SSTI payloads instead of public callback services. The returned callback URL carries an opaque token bound to this task/intent; a matching callback is correlated to the exact emitting exchange and surfaced as a high-priority passive signal OOB_INTERACTION_CONFIRMED with origin_exchange_id. Verify that lead and record evidence/finding; if oob_probe is unavailable, record the blocker and continue non-OOB checks." + wireToolsRule + authMatrixRule + probeToolsRule + reconFirstRule
 }
 
 // sandboxDNSNote is the one wording of the sandbox DNS fact, shared by the
@@ -728,6 +728,7 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "hypothesis_reassessment")
 	delete(data, "host_cooldowns")
 	delete(data, "host_budget")
+	delete(data, "verify_budget")
 	delete(data, "source_exposure")
 	delete(data, "attack_state") // hostStateBlock gives the part about its hosts
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
@@ -777,14 +778,14 @@ func writeIntentAutoScope(as *db.AssetStore, taskID, intentID int64, assets []*d
 
 // Execute runs one intent. hooks (the per-task Guard) gates every tool call; may
 // be nil. emit, if non-nil, receives one ActivityRecord per execution step.
-// notifyFinding, if non-nil, is called (intentID, summary) when this worker writes
-// a finding (report_finding) so the task's planner wakes mid-flight — with context
-// on which intent found what — instead of waiting for the worker to finish.
+// notifyFinding, if non-nil, is called (intentID, summary, duplicate) when this worker
+// writes a finding (report_finding) so the task's planner wakes mid-flight with context
+// on which intent found what, instead of waiting for the worker to finish.
 // Returns the terminal reason (so the engine can distinguish completed vs
 // max_turns) and a per-kind breakdown of what was written back (so an intent that
 // explored but persisted nothing isn't mistaken for done, and the engine can log
 // facts/assets/findings separately instead of lumping them under "facts").
-func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string)) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string, bool)) (harness.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, "", "")
 }
 
@@ -792,11 +793,11 @@ func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.
 // human-authored message. The HTTP handler does not edit the transcript;
 // agentcore records the message as a normal user turn when this Worker starts.
 // This keeps Worker continuation identical to the regular agent chat flow.
-func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string, bool), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, strings.TrimSpace(requestID), strings.TrimSpace(message))
 }
 
-func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string, bool), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	if w.wireRuntime != nil {
 		ctx = WithWireRuntime(ctx, w.wireRuntime)
 	} else if w.wireRecorder != nil {
@@ -859,6 +860,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
 	defer pyExecRunOver(ctx) // AutoAR
+	tsx.setResolvedTools(tools)
 
 	// The intent is the worker's [sole duty, an invariant across the whole run] → it
 	// goes into the system prompt together with the launch instruction and the raw

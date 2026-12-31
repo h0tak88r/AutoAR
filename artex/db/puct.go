@@ -69,6 +69,12 @@ type PuctItem struct {
 	Path     PuctPath
 	Priority int // 0 to 10; more counts as 10
 	Visits   int // its own runs without a gain
+	Cuts     int // times its branch spent its budget of turns without a gain: each halves its prior
+}
+
+// weight is the logit that the item itself gives.
+func (it PuctItem) weight() float64 {
+	return float64(min(max(it.Priority, 0), 10))/2 - math.Ln2*float64(it.Cuts)
 }
 
 // PuctState is what is known about the tree.
@@ -232,7 +238,7 @@ func (n *puctNode) refresh(items []PuctItem) {
 	if len(n.items) > 0 {
 		it := items[n.items[0]]
 		n.prio, n.first, n.visits = it.Priority, n.items[0], max(it.Visits, 0)
-		n.logit = float64(min(max(it.Priority, 0), 10))/2 + n.bonus
+		n.logit = it.weight() + n.bonus
 		return
 	}
 	for i, k := range n.kids {
@@ -316,7 +322,9 @@ func puctTree(items []PuctItem, state PuctState) (root *puctNode, known bool) {
 			bonus := puctBonus(signals[host], route)
 			known = known || bonus > 0
 			for _, leaf := range r.kids {
-				slices.SortStableFunc(leaf.items, func(a, b int) int { return cmp.Compare(items[b].Priority, items[a].Priority) })
+				slices.SortStableFunc(leaf.items, func(a, b int) int {
+					return cmp.Or(cmp.Compare(items[b].weight(), items[a].weight()), cmp.Compare(items[b].Priority, items[a].Priority))
+				})
 				leaf.bonus = bonus
 				leaf.refresh(items)
 			}
@@ -330,10 +338,11 @@ func puctTree(items []PuctItem, state PuctState) (root *puctNode, known bool) {
 // PuctOrder ranks items, given in the order they are taken without it, and returns the
 // indexes of the first limit ones, best first. An item that was ranked counts as a run
 // from then on, so the next ones spread over the tree. It returns nil when state knows
-// nothing about them. Work in progress and pressure alone are no reason to rank.
+// nothing about them and none was cut. Work in progress and pressure alone are no reason
+// to rank.
 func PuctOrder(items []PuctItem, state PuctState, limit int) []int {
 	root, known := puctTree(items, state)
-	if !known {
+	if !known && !slices.ContainsFunc(items, func(it PuctItem) bool { return it.Cuts > 0 }) {
 		return nil
 	}
 	var order []int

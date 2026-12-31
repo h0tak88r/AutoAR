@@ -162,9 +162,16 @@ const curlNoArgShorts = "012346BGIJLMNORSVZafgijklnpqsv#"
 // wordPrefix is the literal text at the start of a word. A parsed word
 // rebuilds it from its parts; a word the text fallback made up carries
 // the prefix in Value already, with Literal false when an expansion
-// follows it.
+// follows it. A decoded rendered word keeps Literal set with the
+// expansion spelled out in Value, so it carries the fixed prefix
+// before that expansion separately: --user-agent"$UA" in a rendered
+// child reads as the --user-agent option it is, not as an option
+// named user-agent$UA.
 func wordPrefix(w callWord) string {
 	if w.Literal {
+		if w.expands && w.prefix != "" {
+			return w.prefix
+		}
 		return w.Value
 	}
 	if prefix := literalWordPrefix(w); prefix != "" {
@@ -183,11 +190,20 @@ func wordPrefix(w callWord) string {
 // prefix, so its expansion is assumed to be able to be empty.
 func attachedExpansionMayBeEmpty(w callWord) bool {
 	if w.Literal {
-		return false
+		// A decoded rendered word recorded the state when its
+		// quotes came off; a plain literal has no expansion.
+		return w.expands && w.attachedEmpty
 	}
 	if w.word == nil {
 		return true
 	}
+	return partsAttachedMayBeEmpty(w.word.Parts)
+}
+
+// partsAttachedMayBeEmpty is attachedExpansionMayBeEmpty over parsed
+// word parts, for the decoders that record the state on the word
+// they produce instead of keeping the syntax tree.
+func partsAttachedMayBeEmpty(parts []syntax.WordPart) bool {
 	seenExpansion := false
 	suffix := false
 	var walk func(parts []syntax.WordPart)
@@ -209,7 +225,7 @@ func attachedExpansionMayBeEmpty(w callWord) bool {
 			}
 		}
 	}
-	walk(w.word.Parts)
+	walk(parts)
 	return !suffix
 }
 
@@ -226,7 +242,7 @@ func attachedExpansionMayBeEmpty(w callWord) bool {
 func valueOptionNext(rest []callWord, i int) []int {
 	w := rest[i]
 	switch {
-	case w.Literal:
+	case w.Literal && !w.expands:
 		return []int{i + 2}
 	case attachedExpansionMayBeEmpty(w):
 		return []int{i + 1, i + 2}

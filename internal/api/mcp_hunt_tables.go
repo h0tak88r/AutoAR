@@ -482,7 +482,7 @@ var huntSetupTool = &huntTool{name: "hunt_setup",
 		{"", "", "", "System settings"},
 		{"status", "GET /api/hunt/engine/status", "", "whether the AutoAi engine runs, and what waits"},
 		{"settings", "GET /api/settings + GET /api/settings/noise", "", ""},
-		{"settings_set", "PUT /api/settings", "workers task_concurrency_enabled task_concurrency_limit traffic_capture traffic_retention_days agent_traffic_binding llm_record noise_profile " +
+		{"settings_set", "PUT /api/settings", "workers task_concurrency_enabled task_concurrency_limit traffic_capture traffic_retention_days side_question_retention_days agent_traffic_binding llm_record noise_profile " +
 			"web_search_enabled web_search_backend web_search_proxy global_proxy proxy_check_url python_interpreter llm_pool_enabled llm_pool_bind_fallback constraints_inject_planner constraints_inject_worker " +
 			"triage_profile_id triage_min_confidence noa_compaction notify_enabled notify_public_base_url notify_digest_interval_min notify_summary_max_runes notify_assets_max_shown", ""},
 		{"web_search_test", "POST /api/settings/web-search/test", "web_search_backend web_search_proxy", ""},
@@ -540,6 +540,7 @@ var huntSetupTool = &huntTool{name: "hunt_setup",
 		{"browser_start", "POST /api/browser/start", "task_id:int", "the shared one"},
 		{"browser_do", "POST /api/browser/control?id={id}", "do>action! target", "do=take | release | select_tab | goto | back | forward | reload | new_tab | close_tab"},
 		{"usage", "GET /api/tokens/usage + GET /api/tokens/daily + GET /api/tokens/conversations + GET /api/llm/context/summary", "days", "tokens of all AutoAi runs"},
+		{"model_times", "GET /api/llm/telemetry", "hours task>task_id", "how long the models take to begin their answers; hours=1, 6 or 24"},
 		{"stats", "GET /api/stats + GET /api/exploration/findings/stats + GET /api/exploration/findings/retests/active + GET /api/jepa/status", "", ""},
 		{"model_calls", "GET /api/llm/records", "model session task page:page0 limit>size", "recorded calls of the models"},
 		{"model_call", "GET /api/llm/records/{item}", "", ""},

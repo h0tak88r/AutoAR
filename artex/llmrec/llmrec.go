@@ -8,9 +8,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"iter"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -118,6 +120,14 @@ type Recorder struct {
 	reasoningEffort string
 	enabled         func() bool // reports whether recording is currently on; nil = always record
 	format          llm.Format  // provider wire format, for gen_ai.provider.name; see WithFormat
+	// contextWindowK is the profile's configured context window in K tokens
+	// (0 = unset) for the first-turn prompt-budget warning; see
+	// WithContextWindowK and prompt_budget.go.
+	contextWindowK int
+	// budget is the prompt-budget warn-once record; see PromptBudgetDedup.
+	// budgetOnce lazily gives a Recorder built without one its own record.
+	budget     *PromptBudgetDedup
+	budgetOnce sync.Once
 }
 
 // Wrap returns a Provider that records calls to pg when enabled() reports true.
@@ -167,12 +177,12 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	return func(yield func(llm.StreamEvent, error) bool) {
 		endCall := beginCall(c.session, c.taskID, c.worker, r.model)
 		var (
-			textBuf     strings.Builder
-			thinkingBuf strings.Builder
-			usage       llm.Usage
-			stopReason  string
-			streamErr   error
-			complete    bool // message_stop was seen
+			firstOutputMs *int
+			textBuf       strings.Builder
+			thinkingBuf   strings.Builder
+			usage         llm.Usage
+			stopReason    string
+			complete      bool
 		)
 		spanCtx, span := r.startSpan(ctx, c.session, c.taskID, c.worker)
 		captureText := c.recordBodies || captureContent(span)
@@ -186,18 +196,20 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			finished = true
 			endCall(c.answer.get())
 			r.endSpan(span, usage, stopReason, textBuf.String(), thinkingBuf.String(), err)
-			c.finish(ctx, usage, stopReason, textBuf.String(), thinkingBuf.String(), err)
+			c.finish(ctx, usage, stopReason, textBuf.String(), thinkingBuf.String(), err, firstOutputMs)
 		}
 		defer func() { finish(ctx.Err()) }()
 
 		for ev, err := range fitStream(r.inner.Stream(spanCtx, req), req.Tools) {
 			if err != nil {
-				streamErr = err
-				finish(streamErr)
-				if !yield(ev, err) {
-					return
-				}
+				finish(err)
+				yield(ev, err)
 				return
+			}
+			// Observe before yielding. A consumer can stop on this event.
+			if firstOutputMs == nil && hasStreamOutput(ev) {
+				elapsed := int(time.Since(c.start).Milliseconds())
+				firstOutputMs = &elapsed
 			}
 			// Always track usage (cheap); accumulate text/thinking only for bodies
 			// or for a span that captures content.
@@ -220,6 +232,10 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			case llm.SEMessageDelta:
 				if ev.StopReason != "" {
 					stopReason = ev.StopReason
+					// Responses emits its final reason without a message_stop.
+					if r.format == llm.FormatOpenAIResponses {
+						complete = true
+					}
 				}
 				usage.MergeEcho(ev.Usage)
 			case llm.SEMessageStop:
@@ -228,7 +244,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			if !yield(ev, err) {
 				// The consumer stopped early. Decide the status here from what
 				// is known, not later in the deferred finish: the call only
-				// counts as "ok" if message_stop arrived and ctx is live.
+				// counts as "ok" if the final event arrived and ctx is live.
 				switch {
 				case ctx.Err() != nil:
 					finish(ctx.Err())
@@ -241,10 +257,26 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			}
 		}
 
-		// Stream completed normally.
 		reportStop(ctx, stopReason)
-		finish(streamErr)
+		// These adapters can return clean EOF on a truncated event stream.
+		// Record the failure without changing the events delivered to callers.
+		if !complete && (r.format == llm.FormatAnthropic || r.format == llm.FormatOpenAIResponses) {
+			finish(io.ErrUnexpectedEOF)
+			return
+		}
+		finish(nil)
 	}
+}
+
+// Ignore empty deltas, framing and usage-only events. Only the time is saved.
+func hasStreamOutput(ev llm.StreamEvent) bool {
+	switch ev.Type {
+	case llm.SETextDelta, llm.SEThinkingDelta, llm.SEToolInputJSON:
+		return ev.Text != ""
+	case llm.SEToolUseStart:
+		return ev.ToolName != ""
+	}
+	return false
 }
 
 // Complete implements the atomic completion path while preserving the same
@@ -265,7 +297,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	if c.recordBodies {
 		text, thinking = msg.Text(), thinkingText(msg)
 	}
-	c.finish(ctx, usage, stopReason, text, thinking, err)
+	c.finish(ctx, usage, stopReason, text, thinking, err, nil)
 	return msg, stopReason, usage, err
 }
 
@@ -313,6 +345,9 @@ func (r *Recorder) startCall(ctx context.Context, req llm.CompletionRequest) (co
 
 	if c.collectContext {
 		c.ctxMetrics = MeasureContext(req)
+		// Warning only, before the request goes out; reuses the telemetry
+		// measurement above instead of sizing the request again (#2078).
+		r.maybeWarnPromptBudget(c)
 	}
 
 	// Serialize the request only when storing bodies (this is the expensive part).
@@ -328,13 +363,13 @@ func (r *Recorder) startCall(ctx context.Context, req llm.CompletionRequest) (co
 	return ctx, c
 }
 
-func (c *recordedCall) finish(ctx context.Context, usage llm.Usage, stopReason, text, thinking string, err error) {
+func (c *recordedCall) finish(ctx context.Context, usage llm.Usage, stopReason, text, thinking string, err error, firstOutputMs *int) {
 	status := "ok"
 	if err != nil {
 		status = "error"
 	}
 	// Lightweight metering row — always written.
-	c.r.recordUsage(ctx, c.taskID, c.expID, c.worker, c.session, c.answer.get(), usage, int(time.Since(c.start).Milliseconds()), status)
+	c.r.recordUsage(ctx, c.taskID, c.expID, c.worker, c.session, c.answer.get(), usage, int(time.Since(c.start).Milliseconds()), status, firstOutputMs)
 	// Context size telemetry (on by default) — independent of recordBodies.
 	if c.collectContext {
 		c.r.recordContext(c.taskID, c.worker, c.ctxMetrics, usage, status)
@@ -359,7 +394,7 @@ func thinkingText(msg llm.Message) string {
 // zero-token calls with no model, which carry nothing worth metering. The ctx
 // usage sink (if any) sees these calls even when no PostgreSQL recorder is set
 // (r.pg == nil), so a budget also counts calls that are not persisted.
-func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker, session, answered string, usage llm.Usage, latencyMs int, status string) {
+func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, worker, session, answered string, usage llm.Usage, latencyMs int, status string, firstOutputMs *int) {
 	if r.model == "" && usage.InputTokens == 0 && usage.OutputTokens == 0 &&
 		usage.CacheReadTokens == 0 && usage.CacheWriteTokens == 0 {
 		return
@@ -381,6 +416,7 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 		Model:         cmp.Or(answered, r.model),
 		ProfileName:   r.prof,
 		LatencyMs:     latencyMs,
+		TTFTMs:        firstOutputMs,
 		InputTokens:   usage.InputTokens,
 		OutputTokens:  usage.OutputTokens,
 		CacheRead:     usage.CacheReadTokens,

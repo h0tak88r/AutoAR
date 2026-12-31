@@ -121,7 +121,7 @@ func TestSeedIntentBudgetAndFirstWriteNotify(t *testing.T) {
 	tsx.SetAssetStore(as, as.Companies())
 	var woken atomic.Int32
 	tsx.SetNotify(func() { woken.Add(1) })
-	tsx.SetNotifyFinding(func(int64, string) {})
+	tsx.SetNotifyFinding(func(int64, string, bool) {})
 
 	// Arbitrary record_fact does NOT wake planner.
 	res, err := tsx.recordFact().Call(t.Context(), json.RawMessage(`{"facts":[{"summary":"Seed checked robots.txt","evidence":"curl 404","confidence":"observed","source":"tool_output"}]}`), nil)

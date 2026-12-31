@@ -29,7 +29,7 @@ func specialisedTools() []string {
 		"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 		"ingest_android_surface", "ingest_bbot", "ingest_scan_output", "ingest_source_surface",
 		"ingest_binary_surface",
-		"knowledge_lookup", "probe_body_contract", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow", "traffic_state_twin",
+		"knowledge_lookup", "param_mine", "probe_body_contract", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow", "traffic_state_twin",
 		"ingest_cloud_surface", "cloud_attack_paths",
 		"ingest_openapi_surface",
 		"ingest_ad_surface", "ad_attack_paths",
@@ -144,10 +144,10 @@ func TestDeferredBuiltinToolsInWorkerRuns(t *testing.T) {
 		return r
 	}
 
-	off := work("", "find SQL injection in the login form")
+	off := work("off", "find SQL injection in the login form")
 	// AutoAR: without a sandbox the tools that record a tunnel are not offered (deadTool).
 	offered := slices.DeleteFunc(specialisedTools(), func(name string) bool { return strings.HasSuffix(name, "_pivot") || name == "list_pivots" })
-	if other := work("off", "decompile the native library of the app"); other.tools != off.tools {
+	if other := work("0", "decompile the native library of the app"); other.tools != off.tools {
 		t.Error("option off: the lists of two workers differ")
 	}
 	for _, name := range offered {
@@ -160,20 +160,27 @@ func TestDeferredBuiltinToolsInWorkerRuns(t *testing.T) {
 	}
 
 	const params = `{"source":"cwe","query":"CWE-639"}`
+	defaultOn := work("", "find SQL injection in the login form")
 	on := work("on", "find SQL injection in the login form",
 		scriptedCall{tool: "SearchExtraTools", input: `{"query":"select:knowledge_lookup,traffic_object_flow"}`},
 		scriptedCall{tool: "ExecuteExtraTool", input: `{"tool_name":"knowledge_lookup","params":` + params + `}`},
 		scriptedCall{tool: "knowledge_lookup", input: params})
+	if defaultOn.tools != on.tools || !strings.Contains(defaultOn.system, "Specialised built-in tools") {
+		t.Error("default (empty env) does not match option on")
+	}
 	t.Logf("tool list of a request: %d tools, %d bytes (off); %d tools, %d bytes (on)",
 		len(off.names), len(off.tools), len(on.names), len(on.tools))
 	want := slices.DeleteFunc(slices.Clone(off.names), func(n string) bool { return slices.Contains(specialisedTools(), n) })
 	if want = append(want, "SearchExtraTools", "ExecuteExtraTool"); !slices.Equal(on.names, want) {
 		t.Errorf("option on: tools = %v\nwant %v", on.names, want)
 	}
-	if other := work("on", "decompile the native library of the app"); other.tools != on.tools {
-		t.Error("option on: the lists of two workers differ")
+	if other := work("", "decompile the native library of the app"); other.tools != on.tools {
+		t.Error("default option: the lists of two workers differ")
 	}
 	t.Setenv("ARTEX_TOOL_RAG", "on")
+	if ragDefault := work("", "find SQL injection in the login form"); slices.Contains(ragDefault.names, "SearchExtraTools") || strings.Contains(ragDefault.system, "Specialised built-in tools") {
+		t.Error("default option did not yield to explicit ARTEX_TOOL_RAG=on")
+	}
 	if other := work("on", "decompile the native library of the app"); other.tools != on.tools {
 		t.Error("option on with tool RAG: the list depends on the intent")
 	}

@@ -584,7 +584,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	diag.batchInserted = published.Inserted
 	code = dreamerCommitStatus(published.Committed, pubErr)
 	if code == "" && slices.ContainsFunc(writebacks, func(wb db.DreamerWriteback) bool { return wb.Kind == db.KindIntent && wb.NodeID > 0 }) {
-		t.Notify()
+		t.nudge() // the new intents need a worker; what else was written decides on a round
 	}
 }
 

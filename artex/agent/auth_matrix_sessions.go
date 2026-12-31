@@ -19,9 +19,10 @@ import (
 )
 
 const (
-	browserSessionsToolName       = "browser_sessions"
-	blindDecodeBodyLimit          = 1 << 20 // 1 MiB, matching traffic.identityBodyLimit
-	blindOmittedEncodedBodyMarker = "[hidden: encoded response body omitted because it could not be decoded for redaction]"
+	browserSessionsToolName         = "browser_sessions"
+	blindDecodeBodyLimit            = 1 << 20 // 1 MiB, matching traffic.identityBodyLimit
+	blindOmittedEncodedBodyMarker   = "[hidden: encoded response body omitted because it could not be decoded for redaction]"
+	blindOmittedTruncatedBodyMarker = "[hidden: truncated response body omitted because it could not be fully checked for redaction]"
 )
 
 // sessionVaultReader is the RAM-only browser session vault surface exposed by
@@ -160,17 +161,22 @@ func recordBlindWireExchange(ctx context.Context, req wire.RawHTTPRequest, res w
 	if len(redactedRes.RequestBody) != len(reqBody) {
 		redactedRes.RequestHead = rewriteHeadHeaders(redactedRes.RequestHead, false, len(redactedRes.RequestBody))
 	}
-	redactedRes.ResponseHead = vault.RedactSessionHead(res.ResponseHead)
-	redactedFailure := string(vault.RedactSessionBytes([]byte(failure)))
-	redactedRes.Error = string(vault.RedactSessionBytes([]byte(res.Error)))
-	redactedRes.FramingAnomaly = string(vault.RedactSessionBytes([]byte(res.FramingAnomaly)))
 
-	var bodyOmitted bool
-	redactedRes.ResponseBody, bodyOmitted = redactBlindResponseBody(vault, res, &redactedRes.ResponseHead)
+	redactedResp, extraSecrets, bodyOmitted := redactBlindResponse(vault, res, nil)
+	redactedRes.ResponseHead = redactedResp.ResponseHead
+	redactedRes.ResponseBody = redactedResp.ResponseBody
+	redactedRes.StatusLine = redactedResp.StatusLine
+	redactedRes.Error = redactedResp.Error
+	redactedRes.FramingAnomaly = redactedResp.FramingAnomaly
+	redactedFailure := string(vault.RedactSessionBytes([]byte(traffic.RedactBlindAdaptedText(failure, extraSecrets))))
 	if bodyOmitted {
 		redactedRes.Truncated = true
 		if strings.TrimSpace(redactedRes.Error) == "" && strings.TrimSpace(redactedFailure) == "" {
-			redactedFailure = "encoded response body omitted: could not be decoded for redaction"
+			if string(redactedResp.ResponseBody) == blindOmittedTruncatedBodyMarker {
+				redactedFailure = "truncated response body omitted: could not be fully checked for redaction"
+			} else {
+				redactedFailure = "encoded response body omitted: could not be decoded for redaction"
+			}
 		}
 	}
 
@@ -184,51 +190,96 @@ func redactBlindURL(vault sessionVaultReader, rawURL string) string {
 	return vault.RedactSessionURL(rawURL)
 }
 
-func redactBlindResponseBody(vault sessionVaultReader, res wire.RawHTTPResult, redactedHead *[]byte) ([]byte, bool) {
-	if len(res.ResponseBody) == 0 {
-		return nil, false
-	}
+// redactBlindResponse decodes encoded response bodies, extracts fresh credentials issued
+// in the response (Set-Cookie values, credential headers, and secret body values/JWTs),
+// merges them with extraSecrets, and scrubs both that temporary secret set and remembered
+// vault secrets from the response head, body, status line, error, and framing anomaly.
+// Returns the redacted response, the combined temporary secret set, and whether an
+// undecodable encoded body was omitted fail-closed.
+func redactBlindResponse(vault sessionVaultReader, res wire.RawHTTPResult, extraSecrets []string) (redacted wire.RawHTTPResult, allExtra []string, bodyOmitted bool) {
+	redacted = res
 	hdrs := responseHeadersForRedaction(res)
+	harHdrs := harHeaders(hdrs)
 	needsDecode, hasChunked, unsupportedTE := responseEncodingState(hdrs)
-	if needsDecode {
-		failClosed := func() ([]byte, bool) {
-			omitted := []byte(blindOmittedEncodedBodyMarker)
-			*redactedHead = rewriteHeadHeaders(*redactedHead, true, len(omitted))
-			return omitted, true
-		}
-		if res.Truncated || unsupportedTE {
-			return failClosed()
-		}
-		bodyForDecode := res.ResponseBody
-		if hasChunked {
-			dechunked, ok := decodeChunkedStrict(res.ResponseBody, blindDecodeBodyLimit)
-			if !ok {
-				return failClosed()
+
+	var decodedBody []byte
+	var omittedMarker string
+	if len(res.ResponseBody) > 0 {
+		if needsDecode {
+			if res.Truncated || unsupportedTE {
+				bodyOmitted = true
+				omittedMarker = blindOmittedEncodedBodyMarker
+			} else {
+				bodyForDecode := res.ResponseBody
+				if hasChunked {
+					if dechunked, ok := decodeChunkedStrict(res.ResponseBody, blindDecodeBodyLimit); ok {
+						bodyForDecode = dechunked
+					} else {
+						bodyOmitted = true
+						omittedMarker = blindOmittedEncodedBodyMarker
+					}
+				}
+				if !bodyOmitted {
+					// Strip Transfer-Encoding once strictly dechunked so NewAccessAnswer does
+					// not re-apply accessDechunk to plaintext bytes.
+					decodeHdrs := make([]traffic.HARHeader, 0, len(harHdrs))
+					for _, h := range harHdrs {
+						if hasChunked && strings.EqualFold(strings.TrimSpace(h.Name), "transfer-encoding") {
+							continue
+						}
+						decodeHdrs = append(decodeHdrs, h)
+					}
+					ans := traffic.NewAccessAnswer(res.StatusCode, decodeHdrs, bodyForDecode, true)
+					if !ans.Whole {
+						bodyOmitted = true
+						omittedMarker = blindOmittedEncodedBodyMarker
+					} else {
+						decodedBody = ans.Body
+					}
+				}
 			}
-			bodyForDecode = dechunked
+		} else if res.Truncated {
+			// A truncated plain body (for example early EOF before Content-Length or wire
+			// capture truncation) cannot be parsed reliably for fresh JSON/HTML credentials.
+			bodyOmitted = true
+			omittedMarker = blindOmittedTruncatedBodyMarker
+		} else {
+			decodedBody = res.ResponseBody
 		}
-		// Strip Transfer-Encoding once strictly dechunked so NewAccessAnswer does
-		// not re-apply accessDechunk to plaintext bytes.
-		harHeaders := make([]traffic.HARHeader, 0, len(hdrs))
-		for _, h := range hdrs {
-			if hasChunked && strings.EqualFold(strings.TrimSpace(h.Name), "transfer-encoding") {
-				continue
-			}
-			harHeaders = append(harHeaders, traffic.HARHeader(h))
-		}
-		ans := traffic.NewAccessAnswer(res.StatusCode, harHeaders, bodyForDecode, true)
-		if !ans.Whole {
-			return failClosed()
-		}
-		scrubbed := vault.RedactSessionBytes(ans.Body)
-		*redactedHead = rewriteHeadHeaders(*redactedHead, true, len(scrubbed))
-		return scrubbed, false
 	}
-	scrubbed := vault.RedactSessionBytes(res.ResponseBody)
-	if len(scrubbed) != len(res.ResponseBody) {
-		*redactedHead = rewriteHeadHeaders(*redactedHead, false, len(scrubbed))
+
+	responseSecrets := traffic.BlindResponseSecrets(res.StatusCode, harHdrs, decodedBody)
+	allExtra = traffic.MergeBlindAdaptedSecrets(extraSecrets, responseSecrets)
+
+	head := traffic.RedactBlindAdaptedHead(res.ResponseHead, nil, allExtra)
+	head = vault.RedactSessionHead(head)
+
+	var body []byte
+	if bodyOmitted {
+		body = []byte(omittedMarker)
+		head = rewriteHeadHeaders(head, true, len(body))
+	} else if len(res.ResponseBody) > 0 {
+		scrubbed := traffic.RedactBlindAdaptedBytes(decodedBody, allExtra)
+		scrubbed = vault.RedactSessionBytes(scrubbed)
+		if needsDecode {
+			head = rewriteHeadHeaders(head, true, len(scrubbed))
+		} else if len(scrubbed) != len(res.ResponseBody) {
+			head = rewriteHeadHeaders(head, false, len(scrubbed))
+		}
+		body = scrubbed
 	}
-	return scrubbed, false
+
+	redacted.ResponseHead = head
+	redacted.ResponseBody = body
+	redacted.Body = body
+	redacted.Headers = responseHeadersForRedaction(wire.RawHTTPResult{ResponseHead: head})
+	redacted.StatusLine = string(vault.RedactSessionBytes([]byte(traffic.RedactBlindAdaptedText(res.StatusLine, allExtra))))
+	redacted.Error = string(vault.RedactSessionBytes([]byte(traffic.RedactBlindAdaptedText(res.Error, allExtra))))
+	redacted.FramingAnomaly = string(vault.RedactSessionBytes([]byte(traffic.RedactBlindAdaptedText(res.FramingAnomaly, allExtra))))
+	if bodyOmitted {
+		redacted.Truncated = true
+	}
+	return redacted, allExtra, bodyOmitted
 }
 
 func decodeChunkedStrict(body []byte, limit int) ([]byte, bool) {

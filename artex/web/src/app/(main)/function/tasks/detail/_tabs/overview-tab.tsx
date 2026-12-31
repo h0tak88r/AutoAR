@@ -38,6 +38,7 @@ import { intlLocale, t } from "@/i18n";
 import { api, type TaskEgressView } from "@/lib/api";
 import {
   canSubmitWaiver,
+  coveragePct,
   frontierCellKey,
   frontierProgressPct,
   frontierWaiveKey,
@@ -480,6 +481,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const taskFindings = findings.filter((f) => f.task_id === taskId);
   const goalsPct = task?.goals_total ? Math.round(((task.goals_met ?? 0) / task.goals_total) * 100) : 0;
   const frontierPct = frontier ? frontierProgressPct(frontier) : null;
+  const assetPct = coverage ? coveragePct(coverage.tested, coverage.denominator) : null;
   const submitFrontierWaive = async () => {
     if (!waiveCell || !canSubmitWaiver(waiveReason)) return;
     dispatch({ type: "request/started", key: "frontierWaive" });
@@ -1015,14 +1017,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div className="flex items-baseline gap-3">
-              <span className="text-2xl font-semibold tabular-nums">
-                {coverage.pct != null ? Math.round(coverage.pct * 100) + "%" : "—"}
-              </span>
+              <span className="text-2xl font-semibold tabular-nums">{assetPct != null ? `${assetPct}%` : "—"}</span>
               <span className="text-muted-foreground text-sm">
                 {t("Tested {tested} / in scope {total}", { tested: coverage.tested, total: coverage.denominator })}
               </span>
             </div>
-            {coverage.pct != null && <Progress value={Math.round(coverage.pct * 100)} />}
+            {assetPct != null && <Progress value={assetPct} />}
             {coverage.by_type.length > 0 && (
               <div className="flex flex-wrap gap-1.5 text-xs">
                 {coverage.by_type.map((b) => (

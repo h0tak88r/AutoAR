@@ -513,7 +513,7 @@ func streamDisplayURL(reqMethod string, reqURL *url.URL, kind string) (method, d
 // target sent, whatever the rules changed.
 func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string, lines []rewrite.TraceLine, taskID string) (string, error) {
 	now := time.Now()
-	id := t.newExchangeID(now)
+	id, ordinal := t.newExchangeID(now), t.nextOrdinal(now)
 	method, display, tmpl, host, target := rq.method, "", "", "", ""
 	if rq.url != nil {
 		method, display, tmpl = streamDisplayURL(rq.method, rq.url, kind)
@@ -546,8 +546,8 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 	if err := clearReplacedExchange(tx, id, t.fts); err != nil {
 		return "", err
 	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0, taskID)
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,ordinal)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0, taskID, ordinal)
 	if err != nil {
 		return "", &recordError{"writing index", err}
 	}

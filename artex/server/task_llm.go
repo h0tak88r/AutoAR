@@ -41,7 +41,7 @@ type llmAuditProfile struct {
 }
 
 type llmTransitionAudit struct {
-	Mode     string           `json:"mode"` // automatic | manual | exhausted | stall_escalation
+	Mode     string           `json:"mode"` // automatic | manual | exhausted | stall_escalation | scout_routing
 	Reason   string           `json:"reason"`
 	Previous *llmAuditProfile `json:"previous,omitempty"`
 	Next     *llmAuditProfile `json:"next,omitempty"`

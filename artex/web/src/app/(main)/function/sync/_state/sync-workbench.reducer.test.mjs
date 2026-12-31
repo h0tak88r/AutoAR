@@ -4,16 +4,15 @@ import test from "node:test";
 
 const reduce = (actions, state = initialSyncWorkbenchState) => actions.reduce(syncWorkbenchReducer, state);
 
-test("select-all toggles between this page's rows and nothing; reload drops the selection", () => {
+test("select-all toggles between this page's rows and nothing; a new search or page drops the selection", () => {
   const all = reduce([
     { type: "selection/toggled", id: "a" },
     { type: "allRowsToggled", ids: ["a", "b"] },
   ]);
   assert.deepEqual([...all.selection], ["a", "b"]);
   assert.equal(syncWorkbenchReducer(all, { type: "allRowsToggled", ids: ["a", "b"] }).selection.size, 0);
-  const reloading = syncWorkbenchReducer(all, { type: "listLoadStarted" });
-  assert.equal(reloading.selection.size, 0);
-  assert.equal(reloading.list.loading, true);
+  assert.equal(syncWorkbenchReducer(all, { type: "searchChanged", search: "x" }).selection.size, 0);
+  assert.equal(syncWorkbenchReducer(all, { type: "pageStepped", delta: 1 }).selection.size, 0);
 });
 
 test("select-all uses membership: homonymous rows clear, refreshed list selects", () => {

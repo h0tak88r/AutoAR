@@ -50,3 +50,29 @@ func TestIsQuotaExhaustedResponseUsesActualStatusCode(t *testing.T) {
 		})
 	}
 }
+
+func TestIsQuotaExhaustedResponseSlashSeparatedRateUnits(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		msg    string
+		want   bool
+	}{
+		{"429 requests/minute stays transient", 429, "quota exceeded: limit 60 requests/minute", false},
+		{"429 request/second stays transient", 429, "quota exceeded: 5 request/second", false},
+		{"429 tokens/minute stays transient", 429, "quota exceeded: 100000 tokens/minute", false},
+		{"429 tokens/second stays transient", 429, "RESOURCE_EXHAUSTED: 40000 tokens/second", false},
+		{"429 spaced requests / minute stays transient", 429, "quota exceeded: 60 requests / minute", false},
+		{"429 spaced tokens per minute stays transient", 429, "quota exceeded: 100000 tokens per minute", false},
+		{"429 plain quota exceeded without rate unit rotates", 429, "quota exceeded", true},
+		{"429 insufficient_quota with requests/minute still rotates", 429, `{"error":{"code":"insufficient_quota","message":"0 requests/minute allowed"}}`, true},
+		{"402 with requests/minute still rotates", 402, "quota exceeded: 0 requests/minute", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsQuotaExhaustedResponse(tc.status, tc.msg); got != tc.want {
+				t.Fatalf("IsQuotaExhaustedResponse(%d, %q) = %v, want %v", tc.status, tc.msg, got, tc.want)
+			}
+		})
+	}
+}

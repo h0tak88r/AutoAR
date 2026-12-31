@@ -1,4 +1,4 @@
-import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
+import type { WorkspaceFile } from "@/lib/types";
 
 /** Whether the sheet shows the file's preview or the text editor. */
 export type WorkspaceEditorMode = "preview" | "edit";
@@ -22,25 +22,14 @@ export type WorkspaceMkdir = {
   name: string;
 };
 
-type PendingDirectory = { status: "loading" };
-type Directory =
-  | PendingDirectory
-  | { status: "ready"; entries: WorkspaceEntry[] }
-  | { status: "failed"; error: string };
-
 export type WorkspacePageState = {
-  /** Requested URL path, which can differ from the server's normalized path. */
   path: string;
-  directory: Directory;
   editor: WorkspaceEditor | null;
   mkdir: WorkspaceMkdir;
 };
 
 export type WorkspacePageAction =
-  | { type: "refreshDirectory"; path: string }
   | { type: "pathChanged"; path: string }
-  | { type: "directoryLoaded"; request: PendingDirectory; entries: WorkspaceEntry[] }
-  | { type: "directoryFailed"; request: PendingDirectory; error: string }
   | { type: "fileOpened"; file: WorkspaceFile }
   | { type: "editorClosed" }
   | { type: "editorModeChanged"; mode: WorkspaceEditorMode }
@@ -52,7 +41,6 @@ export type WorkspacePageAction =
 
 export const initialWorkspacePageState: WorkspacePageState = {
   path: "",
-  directory: { status: "loading" },
   editor: null,
   mkdir: { open: false, name: "" },
 };
@@ -67,23 +55,9 @@ function withEditor(
 
 export function workspacePageReducer(state: WorkspacePageState, action: WorkspacePageAction): WorkspacePageState {
   switch (action.type) {
-    case "refreshDirectory":
-      if (action.path !== state.path) return state;
-      return { ...state, directory: { status: "loading" } };
     case "pathChanged":
       if (action.path === state.path) return state;
-      return {
-        ...state,
-        path: action.path,
-        directory: { status: "loading" },
-        mkdir: initialWorkspacePageState.mkdir,
-      };
-    case "directoryLoaded":
-      if (action.request !== state.directory) return state;
-      return { ...state, directory: { status: "ready", entries: action.entries } };
-    case "directoryFailed":
-      if (action.request !== state.directory) return state;
-      return { ...state, directory: { status: "failed", error: action.error } };
+      return { ...state, path: action.path, mkdir: initialWorkspacePageState.mkdir };
     case "fileOpened":
       return {
         ...state,

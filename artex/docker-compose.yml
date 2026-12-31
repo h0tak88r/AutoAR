@@ -151,6 +151,7 @@ services:
       # default 2). See .env.example.
       ARTEX_ESCALATION_LLM_PROFILE: ${ARTEX_ESCALATION_LLM_PROFILE:-}
       ARTEX_ESCALATION_AFTER_STALLS: ${ARTEX_ESCALATION_AFTER_STALLS:-}
+      ARTEX_SCOUT_LLM_PROFILE: ${ARTEX_SCOUT_LLM_PROFILE:-}
       # Hypothesis tournament (empty = off; on, 2 or 3), LLM profile per branch, and comparisons
       # with a normal answer per claim whose proof fails (empty = 4, 0 = off). See .env.example.
       ARTEX_HYPOTHESIS_TOURNAMENT: ${ARTEX_HYPOTHESIS_TOURNAMENT:-}
@@ -168,7 +169,7 @@ services:
       # many besides the essential ones (empty = 12). See docs/OPS.md.
       ARTEX_TOOL_RAG: ${ARTEX_TOOL_RAG:-}
       ARTEX_TOOL_RAG_TOPK: ${ARTEX_TOOL_RAG_TOPK:-}
-      # Send workers the specialised built-in tools by name only, to be loaded when needed (empty = off). See docs/OPS.md.
+      # Send workers the specialised built-in tools by name only, to be loaded when needed (empty = on unless ARTEX_TOOL_RAG=on; off disables). See docs/OPS.md.
       ARTEX_DEFERRED_BUILTIN_TOOLS: ${ARTEX_DEFERRED_BUILTIN_TOOLS:-}
       # Shortest planner heartbeat a task may ask for, in seconds (default 600, at least 60).
       ARTEX_MIN_PLAN_HEARTBEAT_S: ${ARTEX_MIN_PLAN_HEARTBEAT_S:-}
@@ -193,6 +194,10 @@ services:
       ARTEX_INTENT_BUDGET_COST: ${ARTEX_INTENT_BUDGET_COST:-}
       ARTEX_INTENT_BUDGET_USD: ${ARTEX_INTENT_BUDGET_USD:-}
       ARTEX_BUDGET_CACHE_FACTOR: ${ARTEX_BUDGET_CACHE_FACTOR:-}
+      # Max distinct get_worker_trace / search_all_worker_traces reads per planning round (empty = 12; 0 = unlimited; max 200).
+      ARTEX_PLANNER_TRACE_READ_LIMIT: ${ARTEX_PLANNER_TRACE_READ_LIMIT:-}
+      # list_facts calls per planning round that may find nothing (empty = 6; 0 = unlimited; max 200).
+      ARTEX_PLANNER_EMPTY_FACTS_LIMIT: ${ARTEX_PLANNER_EMPTY_FACTS_LIMIT:-}
       # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
@@ -211,6 +216,8 @@ services:
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
       ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
       ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}
+      # Model turns of one hypothesis or route without a verified result (empty = 60; 0 = off).
+      ARTEX_VERIFY_BUDGET_TURNS: ${ARTEX_VERIFY_BUDGET_TURNS:-}
       ARTEX_EXPGRAPH: ${ARTEX_EXPGRAPH:-on}
       # Opt-in tmux-backed interactive PTY sessions inside worker containers (off by default).
       # Note: container isolation, egress proxy, and target gate remain active, but Bash-only

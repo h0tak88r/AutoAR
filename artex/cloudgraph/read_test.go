@@ -109,39 +109,43 @@ func TestReadErrors(t *testing.T) {
 	long := strings.Repeat("x", 1<<20)
 	for name, tc := range map[string]struct {
 		data, want string
+		altWant    string
 		kept       string
 	}{
-		"empty":            {"", "it is empty", ""},
-		"blank":            {" \r\n\t", "it is empty", ""},
-		"unknown object":   {`{"` + marker + `":1}`, string(unknownExport), ""},
-		"unknown elements": {`[{"a":"` + marker + `"}]`, string(unknownExport), ""},
-		"scalar behind":    {coreUser + ` "` + marker + `"`, string(unknownExport), "u"},
-		"text":             {marker, string(unknownExport), ""},
-		"table":            {"NAME: " + marker + "\n\tREADY: 1", "it is not valid JSON or YAML", ""},
-		"unknown anchor":   {"a: *" + marker, "it is not valid JSON or YAML", ""},
-		"garbage behind":   {coreUser + marker, "it is not valid JSON near byte 25", "u"},
-		"bracket behind":   {coreUser + "]", "it is not valid JSON near byte 25", "u"},
-		"wrong bracket":    {`{"Roles":[{"Name":"a"}}`, "it is not valid JSON near byte 22", "a"},
-		"no comma":         {`{"Roles":[{"Name":"a"} {"Name":"` + marker + `"}]}`, "it is not valid JSON near byte 23", "a"},
-		"key no string":    {`{1:2}`, "it is not valid JSON near byte 1", ""},
-		"bad escape":       {`{"a":"\q` + marker + `"}`, "it is not valid JSON near byte 5", ""},
-		"cut":              {`{"Roles":[{"Name":"a"},{"Name":"` + marker, "it ends early", "a"},
-		"cut in a value":   {`{"items":{"a":`, "it ends early", ""},
-		"credentials":      {coreUser + `{"users":["` + marker + `"]}`, "it holds credentials: export the objects instead", "u"},
-		"large record":     {`{"Roles":[{"Name":"a"},{"Name":"` + long + `"}]}`, "a record is larger than 1 MiB", "a"},
-		"large document":   {`{"a":"` + long[:1<<19] + `","b":"` + long[:1<<19] + `"}`, "a record is larger than 1 MiB", ""},
-		"large file":       {strings.Repeat(" ", 3<<20) + coreUser, "it is larger than 3 MiB", ""},
-		"large list":       {`{"Roles":[{"Name":"a"}` + strings.Repeat(`,{"Name":"a"}`, 1<<18) + `]}`, "it is larger than 3 MiB", "a"},
-		"large YAML":       {"a: " + long + long, "it is YAML of more than 2 MiB: export it as JSON", ""},
-		"deep record":      {`{"Roles":[` + strings.Repeat("[", 65) + strings.Repeat("]", 65) + `]}`, "a record is nested deeper than 64 levels", ""},
-		"deep field":       {`{"a":` + strings.Repeat(`{"a":`, 65) + "1" + strings.Repeat("}", 66), "a record is nested deeper than 64 levels", ""},
-		"deep no list":     {`{"items":{"a":` + strings.Repeat("[", 1<<20), "a record is nested deeper than 64 levels", ""},
-		"many values":      {`{"a":[1` + strings.Repeat(",1", 400_000) + `],"b":[1` + strings.Repeat(",1", 300_000) + `]}`, "a record is larger than 1 MiB", ""},
+		"empty":            {data: "", want: "it is empty"},
+		"blank":            {data: " \r\n\t", want: "it is empty"},
+		"unknown object":   {data: `{"` + marker + `":1}`, want: string(unknownExport)},
+		"unknown elements": {data: `[{"a":"` + marker + `"}]`, want: string(unknownExport)},
+		"scalar behind":    {data: coreUser + ` "` + marker + `"`, want: string(unknownExport), kept: "u"},
+		"text":             {data: marker, want: string(unknownExport)},
+		"table":            {data: "NAME: " + marker + "\n\tREADY: 1", want: "it is not valid JSON or YAML"},
+		"unknown anchor":   {data: "a: *" + marker, want: "it is not valid JSON or YAML"},
+		"garbage behind":   {data: coreUser + marker, want: "it is not valid JSON near byte 25", kept: "u"},
+		"bracket behind":   {data: coreUser + "]", want: "it is not valid JSON near byte 25", kept: "u"},
+		"wrong bracket":    {data: `{"Roles":[{"Name":"a"}}`, want: "it is not valid JSON near byte 22", kept: "a"},
+		"no comma":         {data: `{"Roles":[{"Name":"a"} {"Name":"` + marker + `"}]}`, want: "it is not valid JSON near byte 23", kept: "a"},
+		"key no string":    {data: `{1:2}`, want: "it is not valid JSON near byte 1"},
+		// encoding/json Decoder.InputOffset() reports byte 5 on Go 1.25 and byte 4
+		// on Go 1.26 (before vs after ':') when a string value fails on an invalid escape.
+		"bad escape":     {data: `{"a":"\q` + marker + `"}`, want: "it is not valid JSON near byte 5", altWant: "it is not valid JSON near byte 4"},
+		"cut":            {data: `{"Roles":[{"Name":"a"},{"Name":"` + marker, want: "it ends early", kept: "a"},
+		"cut in a value": {data: `{"items":{"a":`, want: "it ends early"},
+		"credentials":    {data: coreUser + `{"users":["` + marker + `"]}`, want: "it holds credentials: export the objects instead", kept: "u"},
+		"large record":   {data: `{"Roles":[{"Name":"a"},{"Name":"` + long + `"}]}`, want: "a record is larger than 1 MiB", kept: "a"},
+		"large document": {data: `{"a":"` + long[:1<<19] + `","b":"` + long[:1<<19] + `"}`, want: "a record is larger than 1 MiB"},
+		"large file":     {data: strings.Repeat(" ", 3<<20) + coreUser, want: "it is larger than 3 MiB"},
+		"large list":     {data: `{"Roles":[{"Name":"a"}` + strings.Repeat(`,{"Name":"a"}`, 1<<18) + `]}`, want: "it is larger than 3 MiB", kept: "a"},
+		"large YAML":     {data: "a: " + long + long, want: "it is YAML of more than 2 MiB: export it as JSON"},
+		"deep record":    {data: `{"Roles":[` + strings.Repeat("[", 65) + strings.Repeat("]", 65) + `]}`, want: "a record is nested deeper than 64 levels"},
+		"deep field":     {data: `{"a":` + strings.Repeat(`{"a":`, 65) + "1" + strings.Repeat("}", 66), want: "a record is nested deeper than 64 levels"},
+		"deep no list":   {data: `{"items":{"a":` + strings.Repeat("[", 1<<20), want: "a record is nested deeper than 64 levels"},
+		"many values":    {data: `{"a":[1` + strings.Repeat(",1", 400_000) + `],"b":[1` + strings.Repeat(",1", 300_000) + `]}`, want: "a record is larger than 1 MiB"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := coreCollector(small)
 			_, err := coreRead(c, tc.data)
-			if err == nil || err.Error() != tc.want || coreKeys(c) != tc.kept {
+			matched := err != nil && (err.Error() == tc.want || (tc.altWant != "" && err.Error() == tc.altWant))
+			if !matched || coreKeys(c) != tc.kept {
 				t.Errorf("%v; kept %q", err, coreKeys(c))
 			}
 			checkKept(t, c)

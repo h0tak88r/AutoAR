@@ -17,6 +17,17 @@
 #      secret.key into place; fails closed if secret.key exists without DB config.
 #   3. Replaces jwt.key and secret.key via POSIX atomic rename (mv within KEY_DIR).
 #   4. Invalidates existing JWT sessions; restart artex to load the new keys.
+#
+# Compatibility: the selected executable must understand the database schema.
+# An executable older than the newest applied migration fails closed before
+# rotating: the key files stay unchanged and the exposure remains, so select a
+# compatible binary with --artex-bin/ARTEX_BIN (or a matching source checkout)
+# and confirm this script succeeds before restarting; restarting alone does
+# not end the exposure. Conversely, a newer executable applies pending
+# migrations when it opens the database, before the rotation transaction, so
+# rotating an older database with it is also a schema upgrade: back up first
+# and restart the panel on a compatible binary afterwards, or use the
+# executable matching the database to rotate without upgrading.
 set -euo pipefail
 umask 077
 
@@ -26,7 +37,7 @@ ARTEX_BIN="${ARTEX_BIN:-}"
 FILES_ONLY=0
 
 usage() {
-  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -115,7 +126,13 @@ if [ "$FILES_ONLY" -eq 0 ] && has_db_config; then
     # so backfill/session invalidation still runs atomically.
     OLD_SECRET_FOR_DB="$TMP_SECRET"
   fi
-  run_rotate_db
+  rotate_status=0
+  run_rotate_db || rotate_status=$?
+  if [ "$rotate_status" -ne 0 ]; then
+    echo "[rotate-secrets] ERROR: database rotation failed; the key files were NOT replaced and existing sessions and stored secrets were NOT rotated." >&2
+    echo "[rotate-secrets] ERROR: if the error above names a migration missing from this binary, the selected executable predates the database schema: re-run with a compatible --artex-bin/ARTEX_BIN (or a matching source checkout) and confirm success before restarting; restarting alone does not end the exposure." >&2
+    exit "$rotate_status"
+  fi
 elif [ "$FILES_ONLY" -eq 0 ] && [ -f "$SECRET_PATH" ]; then
   echo "[rotate-secrets] ERROR: existing $SECRET_PATH will not be overwritten without database re-encryption." >&2
   echo "[rotate-secrets] ERROR: pass --dsn / ARTEX_PG_DSN (or set ARTEX_PG_HOST/ARTEX_CONFIG), or pass --files-only to replace key files without updating PostgreSQL." >&2

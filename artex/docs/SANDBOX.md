@@ -674,8 +674,9 @@ ARTEX_EGRESS_UPSTREAM_PROXY=socks5://user:p%40ssword@10.0.0.5:1080
 
 - **The runner and the `artex-egress-proxy` image must both know the setting; 0.7.2 and older do not.**
   An older runner ignores it, and tasks connect directly: check that the start line in the log of the
-  runner has `upstream_proxy=true`. `docker-compose.ghcr.yml` pins 0.7.2, so set `ARTEX_IMAGE_TAG` to a
-  newer release there. An older egress proxy image cannot connect directly, because the runner adds the
+  runner has `upstream_proxy=true`. `docker-compose.ghcr.yml` defaults to 0.7.3 (which supports this
+  setting); if an existing `.env` pins an older `ARTEX_IMAGE_TAG`, update it to 0.7.3 or later or
+  remove the override. An older egress proxy image cannot connect directly, because the runner adds the
   entry `needs-upstream-proxy` to its `ARTEX_SCOPE_CIDRS`. If the log of `artex-egress-<id>` says
   `invalid scope IP "needs-upstream-proxy"`, rebuild or pull that image: the egress proxy ended, and the
   commands of the task have no network.

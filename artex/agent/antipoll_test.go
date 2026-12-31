@@ -490,7 +490,7 @@ func TestPollLoopDeferredBuiltinTools(t *testing.T) {
 	setPollDefaults(t)
 	for _, name := range []string{
 		"ghidra_job", "ingest_scan_output", "traffic_object_flow", "cve_lookup",
-		"verify_graphql", "verify_jwt_oidc", "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract",
+		"verify_graphql", "verify_jwt_oidc", "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract", "param_mine",
 	} {
 		direct, wrapped := classifyPollCall(name, `{"job_id":"j1"}`), classifyPollCall("ExecuteExtraTool", extraCall(name, map[string]string{"job_id": "j1"}))
 		if !direct.reset || wrapped != direct {

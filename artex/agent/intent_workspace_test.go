@@ -11,8 +11,26 @@ func TestIntentWorkspacePathReferences(t *testing.T) {
 		"/workspace/main", "Open `/workspace/main/notes.md`",
 		"Check (/workspace/i42).", "Notes in /workspace/i12.",
 		"path=/workspace/i2/report.txt", "Read:\n/workspace/main",
+		"Read /workspace/main/uploads/../notes.md",
+		"Read /workspace/main/uploads/..",
+		"Read /workspace/main/uploads/..,",
+		"Read /workspace/main/uploads/...",
+		"Read /workspace/main/uploads/sub/../../notes.md",
+		`Read /workspace/main/uploads\..\notes.md`,
+		"Read /workspace/main/uploads_other/test.txt",
+		"Read /workspace/main/uploads/test.txt and /workspace/main/notes.md",
+		"Read /workspace/main/uploads/a.txt,/workspace/main/notes.md",
+		"Read /workspace/main/uploads/a.txt;/workspace/i2/n.md",
+		"Read /workspace/main/uploads/a.txt|/workspace/i2/n.md",
+		"Read /workspace/main/uploads/a.txt,(/workspace/main/notes.md)",
+		"Read /workspace/main/uploads/..,/workspace/main/uploads/b.txt",
+		"Compare /workspace/main/uploads/a.txt:/workspace/main/notes.md",
+		"Copy /workspace/main/uploads/a.txt->/workspace/i2/n.md",
+		"Read /workspace/main/uploads/workspace/main/../../../notes.md",
+		`Read /workspace/main/uploads/workspace/main\..\notes.md`,
+		"/workspace/main /workspace/i1",
 	} {
-		if !privateIntentWorkspace.MatchString(s) {
+		if !containsPrivateIntentWorkspace(s) {
 			t.Errorf("missed private directory in %q", s)
 		}
 	}
@@ -20,8 +38,15 @@ func TestIntentWorkspacePathReferences(t *testing.T) {
 		"Read ../shared/notes.md", "Read reports/summary.txt", "/workspace/main.go",
 		"/workspace/maintenance", "/workspace/i4200notes", "/workspace/i42.bak",
 		"Read https://example.invalid/workspace/main/index", "/other/workspace/main",
+		"Read /workspace/main/uploads/test.txt and report its contents.",
+		"Check (/workspace/main/uploads/report.txt).",
+		"List `/workspace/main/uploads`",
+		"Inspect /workspace/main/uploads/sub/data.json, then record a fact.",
+		"Read /workspace/main/uploads/a.txt,/workspace/main/uploads/b.txt",
+		"Compare /workspace/main/uploads/a.txt:/workspace/main/uploads/b.txt",
+		"Read /workspace/main/uploads/annual report (final), v2.txt",
 	} {
-		if privateIntentWorkspace.MatchString(s) {
+		if containsPrivateIntentWorkspace(s) {
 			t.Errorf("unexpected private directory in %q", s)
 		}
 	}
@@ -33,6 +58,7 @@ func TestAddOneIntentRejectsPrivateWorkspaceWithSharedHint(t *testing.T) {
 	for _, summary := range []string{
 		"Read /workspace/main/notes.md",
 		"Reuse helper from /workspace/i42/exploit.py",
+		"Read /workspace/main/uploads/../notes.md",
 	} {
 		id, err := ts.addOneIntent(intentItem{Summary: summary})
 		if err == nil || id != 0 {
@@ -57,6 +83,10 @@ func TestAddIntentRejectsPrivateWorkspace(t *testing.T) {
 	single := callGuardTool(t, tool, `{"summary":"Read /workspace/main/notes.md"}`)
 	if !single.IsError || !strings.Contains(single.Flatten(), "private workspace") || !strings.Contains(single.Flatten(), "../shared/<file>") {
 		t.Fatalf("private path returned %s", single.Flatten())
+	}
+	upload := callGuardTool(t, tool, `{"summary":"Read /workspace/main/uploads/test.txt and record its contents"}`)
+	if upload.IsError {
+		t.Fatalf("uploaded task file path was rejected: %s", upload.Flatten())
 	}
 	result := callGuardTool(t, tool, `{"intents":[{"summary":"Review ./local.md"},{"summary":"Read /workspace/i42/note.txt"},{"summary":"Read ../shared/notes.md"}]}`)
 	var batch struct {

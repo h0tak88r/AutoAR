@@ -241,6 +241,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 		renewing: make(chan struct{}, 1),
 	}
 	if err := c.initialize(ctx); err != nil {
+		c.releaseFailedSession(ctx)
 		return nil, err
 	}
 	return c, nil
@@ -521,11 +522,14 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			return permission.AskUser("call MCP tool " + full + "?")
 		},
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-			var args any
-			if len(in) > 0 {
-				_ = json.Unmarshal(in, &args)
+			params := map[string]any{"name": rt.Name}
+			if trimmed := bytes.TrimSpace(in); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+				if !json.Valid(trimmed) {
+					return actool.Errorf(actool.Capture(tc, "Error: invalid MCP tool arguments JSON")), nil
+				}
+				params["arguments"] = json.RawMessage(trimmed)
 			}
-			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
+			raw, err := c.call(ctx, "tools/call", params)
 			if err != nil {
 				return actool.Errorf(actool.Capture(tc, "Error: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
@@ -791,23 +795,7 @@ func (c *Client) renewSession(ctx context.Context, expired string) error {
 	}
 	fresh := &Client{server: c.server, url: c.url, headers: c.headers, http: c.http}
 	if err := fresh.initialize(ctx); err != nil {
-		if fresh.sessionID != "" {
-			cleanupTimeout := 5 * time.Second
-			if c.http != nil && c.http.Timeout > 0 && c.http.Timeout < cleanupTimeout {
-				cleanupTimeout = c.http.Timeout
-			}
-			if ctx.Err() != nil {
-				go func() {
-					cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
-					defer cancel()
-					fresh.closeSession(cctx)
-				}()
-			} else {
-				cctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
-				defer cancel()
-				fresh.closeSession(cctx)
-			}
-		}
+		fresh.releaseFailedSession(ctx)
 		return err
 	}
 	c.mu.Lock()
@@ -823,9 +811,36 @@ func (c *Client) renewSession(ctx context.Context, expired string) error {
 	return nil
 }
 
+// releaseFailedSession sends a bounded best-effort DELETE when an initialize
+// handshake fails after the server already allocated a session id.
+func (c *Client) releaseFailedSession(ctx context.Context) {
+	c.mu.Lock()
+	hasSession := c.sessionID != ""
+	c.mu.Unlock()
+	if !hasSession {
+		return
+	}
+	cleanupTimeout := mcpCloseTimeout
+	if c.http != nil && c.http.Timeout > 0 && c.http.Timeout < cleanupTimeout {
+		cleanupTimeout = c.http.Timeout
+	}
+	if ctx.Err() != nil {
+		go func() {
+			cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+			defer cancel()
+			c.closeSession(cctx)
+		}()
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+	c.closeSession(cctx)
+}
+
 func (c *Client) closeSession(ctx context.Context) {
 	c.mu.Lock()
 	sid := c.sessionID
+	initialized, version := c.initialized, c.protocol
 	c.mu.Unlock()
 	if sid == "" {
 		return
@@ -834,8 +849,11 @@ func (c *Client) closeSession(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	req.Header.Set("Mcp-Session-Id", sid)
+	if initialized && version != "" {
+		req.Header.Set("MCP-Protocol-Version", version)
+	}
 	applyHeaders(req, c.headers)
+	req.Header.Set("Mcp-Session-Id", sid)
 	if resp, err := c.http.Do(req); err == nil {
 		resp.Body.Close()
 	}

@@ -36,7 +36,11 @@ func NewClient(baseURL, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
-		http:    &http.Client{Transport: tr},
+		http: &http.Client{
+			Transport: tr,
+			// Never follow a redirect: it could carry the bearer token or task payload elsewhere.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 
@@ -142,6 +146,9 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 			return fmt.Errorf("%w: %w", ErrRunnerCanceled, ctx.Err())
 		}
 		return fmt.Errorf("%w: read response: %v", ErrRunnerUnavailable, err)
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("%w: %w", ErrRunnerUnavailable, &runnerStatusError{code: resp.StatusCode, msg: "redirects are not followed"})
 	}
 	if resp.StatusCode >= 400 {
 		msg := strings.TrimSpace(string(respRaw))

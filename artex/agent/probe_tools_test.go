@@ -673,20 +673,46 @@ func TestWorkerGetsTheVerifiersWhileTrafficIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, recorded := range []bool{false, true} {
-		model := &captureToolNamesProvider{}
-		w := NewWorker(model, "fixture", t.TempDir(), nil, 0, 1)
-		if recorded {
-			w.SetWireRecorder(&fakeWireRecorder{})
-		}
-		if _, _, err := w.Execute(t.Context(), "work#1", id, d.Assets(), s, &db.Node{ID: intent, Payload: []byte(`{"summary":"look"}`)}, nil, nil, nil, nil); err != nil {
-			t.Fatal(err)
-		}
-		for _, tool := range []string{verifySQLiTool, verifyGraphQLTool, verifyJWTTool} {
-			if model.seen()[tool] != recorded {
-				t.Errorf("traffic recorded %v: %s offered %v", recorded, tool, !recorded)
+	t.Setenv(toolRAGEnv, "")
+	for _, tc := range []struct {
+		name     string
+		env      string
+		deferred bool
+	}{
+		{"default_deferred", "", true},
+		{"opt_out_inline", "off", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(deferredBuiltinEnv, tc.env)
+			for _, recorded := range []bool{false, true} {
+				model := &captureToolNamesProvider{}
+				w := NewWorker(model, "fixture", t.TempDir(), nil, 0, 1)
+				if recorded {
+					w.SetWireRecorder(&fakeWireRecorder{})
+				}
+				if _, _, err := w.Execute(t.Context(), "work#1", id, d.Assets(), s, &db.Node{ID: intent, Payload: []byte(`{"summary":"look"}`)}, nil, nil, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				seen := model.seen()
+				sys := model.systemText()
+				for _, tool := range []string{verifySQLiTool, verifyGraphQLTool, verifyJWTTool} {
+					if tc.deferred {
+						if seen[tool] {
+							t.Errorf("traffic recorded %v: %s was sent inline while deferred", recorded, tool)
+						}
+						listed := strings.Contains(sys, "\n"+tool+"\n")
+						if listed != recorded {
+							t.Errorf("traffic recorded %v: %s listed as deferred %v, want %v", recorded, tool, listed, recorded)
+						}
+					} else if seen[tool] != recorded {
+						t.Errorf("traffic recorded %v: %s offered %v", recorded, tool, !recorded)
+					}
+				}
+				if tc.deferred && recorded && (!seen["SearchExtraTools"] || !seen["ExecuteExtraTool"]) {
+					t.Errorf("traffic recorded true: deferred access tools missing")
+				}
 			}
-		}
+		})
 	}
 }
 
@@ -704,13 +730,17 @@ func TestProbeToolsExistWhileTrafficIsRecorded(t *testing.T) {
 		return out
 	}
 	on := names(WithWireRecorder(t.Context(), &fakeWireRecorder{}))
-	for _, tool := range []string{verifySQLiTool, verifyTimingTool, batchProbeTool, verifyGraphQLTool, verifyJWTTool} {
+	for _, tool := range []string{verifySQLiTool, verifyTimingTool, batchProbeTool, verifyGraphQLTool, verifyJWTTool, paramMineTool} {
 		if !slices.Contains(on, tool) || !strings.Contains(probeToolsRule, tool) {
 			t.Errorf("%s is missing", tool)
 		}
 	}
 	if !slices.Contains(on, probeBodyContractTool) {
 		t.Errorf("%s is missing", probeBodyContractTool)
+	}
+	// A worker finds a deferred tool only by its name and the way to load it.
+	if !strings.Contains(probeToolsRule, paramMineTool+" (SearchExtraTools)") {
+		t.Error("the rule does not say how to load " + paramMineTool)
 	}
 	if len(names(t.Context())) != 0 || strings.Count(workerTrafficBlock(true), probeToolsRule) != 1 {
 		t.Error("the tools and their rule belong to recorded traffic")

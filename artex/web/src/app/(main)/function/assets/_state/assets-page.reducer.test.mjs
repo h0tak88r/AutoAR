@@ -4,25 +4,36 @@ import test from "node:test";
 
 const reduce = (actions, state = initialAssetsPageState) => actions.reduce(assetsPageReducer, state);
 
-const loadedIpTab = () =>
+const ipTab = () =>
   reduce([
     { type: "tabChanged", tab: "ip" },
     { type: "queryChanged", query: "port=443" },
     { type: "pageChanged", page: 2 },
-    { type: "listLoaded", tab: "ip", rows: [{ id: 1 }], total: 120 },
-    { type: "list/loadFinished" },
     { type: "selection/toggled", id: 1 },
   ]);
 
-test("switching tabs resets query, page, selection and the list", () => {
-  const s = assetsPageReducer(loadedIpTab(), { type: "tabChanged", tab: "app" });
+test("switching tabs resets query, page and selection", () => {
+  const s = assetsPageReducer(ipTab(), { type: "tabChanged", tab: "app" });
   assert.deepEqual(s.filters, { tab: "app", query: "" });
   assert.equal(s.pagination.page, 0);
   assert.equal(s.selection.size, 0);
-  assert.deepEqual(
-    [s.list.items, s.listInfo.rowsTab, s.list.total, s.list.loaded, s.listInfo.dslError],
-    [[], "", 0, false, ""],
-  );
+});
+
+test("switching company resets page, selection and both delete dialogs, and keeps the query", () => {
+  const before = reduce([
+    { type: "tabChanged", tab: "ip" },
+    { type: "queryChanged", query: "port=443" },
+    { type: "pageChanged", page: 2 },
+    { type: "selection/toggled", id: 1 },
+    { type: "assetDeleteChanged", patch: { ids: [1], open: true } },
+    { type: "companyDeleteRequested", company: { id: 7, name: "Acme" } },
+  ]);
+  const s = assetsPageReducer(before, { type: "companyChanged" });
+  assert.deepEqual(s.filters, { tab: "ip", query: "port=443" });
+  assert.equal(s.pagination.page, 0);
+  assert.equal(s.selection.size, 0);
+  assert.deepEqual(s.assetDelete, { ids: [], open: false });
+  assert.deepEqual(s.companyDelete, { target: null, deleteAssets: false });
 });
 
 test("page and size accept values and updater functions", () => {
@@ -37,19 +48,6 @@ test("page and size accept values and updater functions", () => {
   assert.equal(assetsPageReducer(sized, { type: "pageChanged", page: (p) => p - 1 }), sized, "clamped to page 0");
 });
 
-test("a failed load shows the error and empties the list", () => {
-  const s = reduce(
-    [{ type: "listLoadFailed", tab: "ip", error: "bad dsl" }, { type: "list/loadFinished" }],
-    loadedIpTab(),
-  );
-  assert.deepEqual(
-    [s.list.items, s.listInfo.rowsTab, s.list.total, s.listInfo.dslError, s.list.loaded, s.list.loading],
-    [[], "ip", 0, "bad dsl", true, false],
-  );
-  const ok = assetsPageReducer(s, { type: "listLoaded", tab: "ip", rows: [], total: 0 });
-  assert.equal(ok.listInfo.dslError, "");
-});
-
 test("toggling a page selects all rows, then deselects only that page", () => {
   const s = reduce([
     { type: "selection/toggled", id: 9 },
@@ -60,4 +58,25 @@ test("toggling a page selects all rows, then deselects only that page", () => {
   const off = assetsPageReducer(s, { type: "pageRowsToggled", ids: [1, 2] });
   assert.deepEqual([...off.selection], [9]);
   assert.deepEqual([...s.selection].sort(), [1, 2, 9], "previous state not mutated");
+});
+
+test("the asset delete dialog keeps the chosen ids until it closes", () => {
+  const opened = reduce([{ type: "assetDeleteChanged", patch: { ids: [3, 4], open: true } }]);
+  assert.deepEqual(opened.assetDelete, { ids: [3, 4], open: true });
+  const closed = reduce([{ type: "assetDeleteChanged", patch: { open: false } }], opened);
+  assert.deepEqual(closed.assetDelete, { ids: [3, 4], open: false });
+});
+
+test("a company delete request starts without deleting its assets and is cleared on dismiss", () => {
+  const company = { id: 9, name: "Acme" };
+  const asked = reduce([
+    { type: "companyDeleteAssetsChanged", deleteAssets: true },
+    { type: "companyDeleteRequested", company },
+  ]);
+  assert.equal(asked.companyDelete.target, company);
+  assert.equal(asked.companyDelete.deleteAssets, false);
+  const withAssets = reduce([{ type: "companyDeleteAssetsChanged", deleteAssets: true }], asked);
+  assert.equal(withAssets.companyDelete.deleteAssets, true);
+  const dismissed = reduce([{ type: "companyDeleteDismissed" }], withAssets);
+  assert.deepEqual(dismissed.companyDelete, { target: null, deleteAssets: false });
 });

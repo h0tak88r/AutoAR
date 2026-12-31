@@ -522,7 +522,7 @@ func (l *branchLab) report(t *testing.T, ctx context.Context, intent int64, clas
 	tools.SetTaskID(l.task)
 	tools.SetOwnerNode(intent)
 	tools.SetFindingRecorder(l)
-	tools.notifyFinding = func(int64, string) {}
+	tools.notifyFinding = func(int64, string, bool) {}
 	if l.known.FindingID != 0 {
 		tools.SetTriageClient(l)
 	}
@@ -952,7 +952,8 @@ func TestBindDuplicateTrafficUsesCommittedProofRoles(t *testing.T) {
 			ts.SetTaskID(7)
 			ts.SetOwnerNode(10)
 			ts.SetFindingRecorder(rec)
-			ts.SetNotifyFinding(func(int64, string) {})
+			var dupFlags []bool
+			ts.SetNotifyFinding(func(_ int64, _ string, dup bool) { dupFlags = append(dupFlags, dup) })
 
 			res := map[string]any{}
 			in := db.RecordFindingInput{IntentID: 10, VulnClass: "stored xss", Name: "Stored XSS", Summary: "Stored XSS on https://app.test/a"}
@@ -976,6 +977,9 @@ func TestBindDuplicateTrafficUsesCommittedProofRoles(t *testing.T) {
 			}
 			if got := ts.Writes().Findings; got != tc.wantWrites {
 				t.Errorf("writes.Findings = %d, want %d", got, tc.wantWrites)
+			}
+			if len(dupFlags) != 1 || !dupFlags[0] {
+				t.Errorf("notifyFinding duplicate flags = %v, want [true]", dupFlags)
 			}
 		})
 	}

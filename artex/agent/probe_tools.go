@@ -45,7 +45,8 @@ func withProtocolVerifiers(ctx context.Context, tsx *ToolSet, tools []actool.Cor
 // probeToolsRule is code-owned and sent only while traffic is recorded, when
 // the probe tools exist.
 const probeToolsRule = "\n- Injection checks: use batch_probe to try many values or parameters of one request in one call, verify_sqli to decide on a possible SQL injection and verify_timing to decide on a delay payload, instead of curl loops and single slow answers. They compare in code, record every request, and cost one call. Only a verdict of confirmed is evidence, with the exchange ids of its steps." +
-	"\n- API checks of the same kind: verify_graphql on a recorded GraphQL query (introspection, name suggestions, limits, and with an exchange_id of each other account in actors which fields that account gets), verify_jwt_oidc on a recorded request that needs its JWT (whether the signature is verified, and what the OpenID provider announces)."
+	"\n- API checks of the same kind: verify_graphql on a recorded GraphQL query (introspection, name suggestions, limits, and with an exchange_id of each other account in actors which fields that account gets), verify_jwt_oidc on a recorded request that needs its JWT (whether the signature is verified, and what the OpenID provider announces)." +
+	"\n- Hidden parameters: prefer param_mine (SearchExtraTools) when available before ffuf."
 
 // probeRequest names the request that is probed and the place of the value.
 type probeRequest struct {

@@ -1,6 +1,6 @@
 # Injection and API checks decided in code
 
-Workers have six tools that send small, bounded sets of requests and compare
+Workers have seven tools that send small, bounded sets of requests and compare
 the answers in Go, whenever traffic is recorded. No model reads the pages to
 reach a verdict. Like `RawHTTP` they are assembled per run, so they have no row
 in System > Tools and need no migration.
@@ -11,6 +11,7 @@ in System > Tools and need no migration.
 | `verify_timing` | Does this delay payload run on the target? | 4 to 18 |
 | `batch_probe` | Which of these values change the answer, and how? | 2, plus one per value (25 at most) |
 | `probe_body_contract` | What does this JSON endpoint check in its body? | at most 60 |
+| `param_mine` | Which parameters does the target read that the request does not show? | at most 16 |
 | `verify_graphql` | What does this GraphQL endpoint tell, limit and check per account? | at most 25 |
 | `verify_jwt_oidc` | Does this server verify the JWT it accepts, and what does its identity provider announce? | at most 24 |
 
@@ -26,6 +27,7 @@ for its place. Multipart bodies are not supported.
 {"exchange_id": "1700000000-0001", "param": "id", "payload": "1 AND SLEEP({delay})", "delay_s": 2}
 {"exchange_id": "1700000000-0001", "param": "q", "probes": [{"value": "{{7*7}}"}, {"value": "<i>x</i>"}]}
 {"exchange_id": "1700000000-0001", "candidates": ["role", "is_admin"], "allow_mutations": true}
+{"exchange_id": "1700000000-0001", "in": "header"}
 {"exchange_id": "1700000000-0001", "actors": [{"label": "bob", "exchange_id": "1700000000-0002"}]}
 {"exchange_id": "1700000000-0001", "authorization_exchange_id": "1700000000-0002"}
 ```
@@ -113,6 +115,45 @@ requests is listed in `not_checked`. Labels are leads, never findings. `DELETE`
 requests are refused, since one without a field may delete more. An endpoint that
 accepts the requests acts on them: use an object of your own.
 
+## `param_mine`
+
+A target can read a parameter that no page and no recorded request shows. The
+tool adds names to the request and looks for the ones that change the answer.
+`in` says where: `query`, `json` (the top level of the body), `form` or `header`.
+Without it the JSON object or the form in the body is used, else the query.
+`candidates` are up to 48 names, each with an optional value (`role=admin`). In a
+JSON body `true` and `1` keep their type. Without `candidates` a built-in list of
+common names is tried, one for headers and one for the other places. A name
+without a value gets a random one, a path or a number where that shows more.
+
+| Requests | What for |
+| --- | --- |
+| 2 | The unchanged request. What differs between the two changes by itself. |
+| 1 | Random names. What they change, any unknown name does. |
+| 1 per 16 names | The candidates, in groups. |
+| up to 10 | A group that differs is halved down to the name that makes the difference. Each name found is then sent alone, after a random name with the same kind of value. |
+
+Compared are the status, the content type, the names of headers and cookies, the
+words of the page with its markup, and how often a sent value comes back. Dates,
+times, ids and long numbers are left out, and so are the names and values that
+were sent. A word counts as new when no reference answer has it, and as missing
+when all of them have it, so a nonce, a clock or a counter is not a hit. When
+nothing but a number changed, the name is confirmed twice.
+
+Some targets refuse or redirect any request with an unknown name. The result then
+says `unknown_names_change_the_answer`, the names go out one by one, and a
+candidate has to differ from the answer to a random name.
+
+| Field | Meaning |
+| --- | --- |
+| `active` | The parameters found, with what changed, the first new words and the `exchange_ids`: the first answer, then the one to the name alone and the one to the random name. |
+| `unconfirmed` | An answer to the candidate, or to a group with it, differed, and narrowing or confirmation did not finish (requests ran out, a control was inconclusive, or the run stopped). Entries preserve any fixed `=value` (such as `admin=true`). Check `stopped` before retrying: call again with these entries only when `stopped` is not set, and do not repeat the call when `stopped` is set. |
+| `not_tested` | Candidates without a usable result, either because the budget or run ended before they were sent or because a sent group received an incomplete answer or checkpoint response. Entries preserve any fixed `=value`; retry them only when `stopped` is not set. |
+| `in_request` | Names that the request has already. `batch_probe` tries other values for them. |
+
+A name in none of these lists made no difference with the value it had. Hits are
+leads, never findings: a parameter that the target reads is not yet a flaw.
+
 ## `verify_graphql`
 
 The tool sends `{__typename}` twice and a document with a syntax error. When
@@ -170,11 +211,18 @@ announcement does not prove that PKCE is not enforced.
 
 With `authorization_exchange_id`, a recorded authorization request is repeated
 without a session: unchanged, with `redirect_uri` at
-`https://redirect-check.invalid/callback`, with one more path segment, and
-without `code_challenge`. The result is `redirect_uri_not_validated`,
-`validated` or `inconclusive`. An endpoint that asks for a login before it checks
-`redirect_uri` stays `inconclusive`; a recorded request with `prompt=none` can
-help. `state` is checked by the client, so nothing here decides about it.
+`https://redirect-check.invalid/callback`, with one more path segment, with an
+alternate URI scheme (`web+artex`, or `http` if already `web+artex`), with
+`http://localhost:8080` on the same path (when the registered host is not
+already loopback), and without `code_challenge`. The result is
+`redirect_uri_not_validated`, `validated` or `inconclusive` (the loopback probe
+reports `loopback_accepted`, `refused` or `inconclusive` independently so a
+registered development callback does not overwrite a `validated` verdict). When
+the unchanged response returns HTTP 200, `authorization_cache` reports `ok` if
+`Cache-Control` includes `no-store` and `cacheable` otherwise. An endpoint that
+asks for a login before it checks `redirect_uri` stays `inconclusive`; a
+recorded request with `prompt=none` can help. `state` is checked by the client,
+so nothing here decides about it.
 
 Tokens are looked for in headers and cookies. Encrypted tokens (JWE) cannot be
 checked, `kid`, `jku` and `x5u` are described and not tested, and the published

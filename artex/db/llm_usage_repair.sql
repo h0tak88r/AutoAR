@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS llm_usage (
     model          TEXT,
     profile_name   TEXT,
     latency_ms     INTEGER,
+    ttft_ms        INTEGER,
     input_tokens   INTEGER NOT NULL DEFAULT 0,
     output_tokens  INTEGER NOT NULL DEFAULT 0,
     cache_read     INTEGER NOT NULL DEFAULT 0,
@@ -26,6 +27,11 @@ DECLARE
     model_valid boolean;
     exp_valid boolean;
 BEGIN
+    -- Even ADD COLUMN IF NOT EXISTS would lock a healthy table against writers.
+    IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='llm_usage'::regclass
+                   AND attname='ttft_ms' AND NOT attisdropped) THEN
+        ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS ttft_ms INTEGER;
+    END IF;
     IF (SELECT count(*) FROM pg_index
         WHERE indrelid = 'llm_usage'::regclass AND indisvalid
           AND indexrelid IN (to_regclass('idx_llm_usage_model'), to_regclass('idx_llm_usage_exp'))) = 2

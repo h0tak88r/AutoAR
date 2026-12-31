@@ -100,8 +100,8 @@ func blockedDialAddr(addr netip.Addr) bool {
 // this is the final point of enforcement. It covers both ways of bypassing
 // configuration-time validation — DNS rebinding (resolving to a public IP at
 // validation time but to an intranet IP at connection time) and redirects
-// (cross-host redirects are already refused, but a same-host redirect can still
-// point the path elsewhere).
+// (cross-origin redirects are already refused, but a same-origin redirect can
+// still point the path elsewhere).
 func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	return checkDeliveryDial("", address)
 }
@@ -235,44 +235,35 @@ var notifyTransport = func() *http.Transport {
 // hostage to jitter in the target network. IM pushes go direct. The timeout is
 // 15 seconds — a peer slower than that is effectively down.
 //
-// Cross-host redirects are refused: delivery targets in this feature all take
-// the shape of "one fixed endpoint" and would not normally redirect to another
-// host; and the credentials of these platforms (DingTalk's access_token, WeCom's
-// key, Telegram's bot token) **are in the URL** — following a cross-host redirect
-// means handing the credentials to the redirect target. Same-host redirects
-// (such as adding a trailing slash) are still allowed.
+// Redirects must keep the original scheme, host, and effective port via
+// sameOriginRedirect: delivery targets in this feature all take the shape of
+// "one fixed endpoint", and the credentials of these platforms (DingTalk's
+// access_token, WeCom's key, Telegram's bot token) **are in the URL** —
+// following a cross-host, cross-port, or scheme-downgrading redirect hands the
+// credentials to a different origin or exposes them over plaintext HTTP.
+// Same-origin redirects (such as adding a trailing slash or matching default
+// ports) are still allowed.
 var httpClient = &http.Client{
-	Timeout:   15 * time.Second,
-	Transport: notifyTransport,
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("too many redirects")
-		}
-		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-			return fmt.Errorf("refusing cross-host redirect (%s → %s)", via[0].URL.Host, req.URL.Host)
-		}
-		return nil
-	},
+	Timeout:       15 * time.Second,
+	Transport:     notifyTransport,
+	CheckRedirect: sameOriginRedirect,
 }
 
-// sameOriginClient is httpClient with a stricter redirect policy, for a channel
-// that sends its credential in a request header (LINE's Authorization: Bearer).
-//
-// httpClient compares only the host, which is enough when the credential is in
-// the URL: a same-host redirect re-requests the URL the peer chose. A header
-// credential is different. Go's client resends Authorization on any redirect
-// that stays on the same host, including https://h to http://h, so the token
-// would cross the network in clear text. Here a redirect is followed only if it
-// keeps the original scheme, host and port.
+// sameOriginClient shares httpClient's transport, timeout, and
+// sameOriginRedirect policy, kept as a dedicated client for channels that send
+// credentials in a request header (LINE's Authorization: Bearer). Every
+// redirect hop must keep the original scheme, host, and effective port so
+// Authorization is never resent on an https://h to http://h downgrade or to
+// another host or port.
 var sameOriginClient = &http.Client{
 	Timeout:       15 * time.Second,
 	Transport:     notifyTransport,
 	CheckRedirect: sameOriginRedirect,
 }
 
-// sameOriginRedirect is sameOriginClient's CheckRedirect. Every hop is compared
-// with the first request, so a chain cannot step away from the original origin
-// one hop at a time. The error names only scheme://host (never userinfo, path or
+// sameOriginRedirect is the CheckRedirect for httpClient, sameOriginClient, and
+// the guarded clients. Every hop is compared with the first request, so a chain
+// cannot step away from the original origin one hop at a time. The error names only scheme://host (never userinfo, path or
 // query), and redactTransportError strips the full URL that the client wraps it
 // with.
 func sameOriginRedirect(req *http.Request, via []*http.Request) error {
@@ -584,8 +575,8 @@ func NewGuardedClient(timeout time.Duration) *http.Client {
 }
 
 // NewSameOriginGuardedClient returns a client with the delivery dial guard,
-// its own timeout, and sameOriginRedirect so same-host HTTPS->HTTP downgrades
-// are rejected for channels that place credentials in the URL path.
+// its own timeout, and sameOriginRedirect so cross-origin, cross-port, and
+// HTTPS->HTTP downgrade redirects are rejected.
 func NewSameOriginGuardedClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:       timeout,

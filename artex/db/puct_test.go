@@ -318,7 +318,7 @@ func randomPuct(r *rand.Rand, items, outcomes int) ([]PuctItem, PuctState) {
 	}
 	in := make([]PuctItem, items)
 	for i := range in {
-		in[i] = PuctItem{path(), r.Intn(14) - 2, r.Intn(5)}
+		in[i] = PuctItem{path(), r.Intn(14) - 2, r.Intn(5), r.Intn(3)}
 	}
 	s := PuctState{Pressure: map[string]bool{"h1": r.Intn(2) == 0}}
 	for range outcomes {
@@ -485,5 +485,32 @@ func TestRankFrontierCells(t *testing.T) {
 	rankFrontierCells(risk, why, 9)
 	if got := []int{risk[0].Rank, risk[1].Rank, risk[2].Rank}; !slices.Equal(got, []int{3, 2, 1}) {
 		t.Fatalf("ranks %v", got)
+	}
+}
+
+// A branch that spent its budget of turns gives way to work of nearly the same priority, on
+// its own route and on others, but keeps its place against work of a much lower one.
+func TestPuctCuts(t *testing.T) {
+	t.Parallel()
+	x, y := puctAt("a", "/x"), puctAt("a", "/y")
+	known := PuctState{Outcomes: []PuctOutcome{{puctAt("a", "/z"), 0}}}
+	for name, tc := range map[string]struct {
+		items []PuctItem
+		want  []int
+	}{
+		"no cut":                 {[]PuctItem{{Path: x, Priority: 6}, {Path: y, Priority: 5}}, []int{0, 1}},
+		"another route":          {[]PuctItem{{Path: x, Priority: 6, Cuts: 1}, {Path: y, Priority: 5}}, []int{1, 0}},
+		"the same place":         {[]PuctItem{{Path: x, Priority: 6, Cuts: 1}, {Path: x, Priority: 5}}, []int{1, 0}},
+		"a much better priority": {[]PuctItem{{Path: x, Priority: 9, Cuts: 1}, {Path: y, Priority: 5}}, []int{0, 1}},
+		"more cuts":              {[]PuctItem{{Path: x, Priority: 9, Cuts: 4}, {Path: y, Priority: 5}}, []int{1, 0}},
+		"alone":                  {[]PuctItem{{Path: x, Priority: 5, Cuts: 4}}, []int{0}},
+		"all cut alike":          {[]PuctItem{{Path: x, Priority: 12, Cuts: 2}, {Path: x, Priority: 14, Cuts: 2}}, []int{1, 0}},
+	} {
+		if got := PuctOrder(tc.items, known, 5); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+		if got := PuctOrder(tc.items, PuctState{}, 5); name != "no cut" && !slices.Equal(got, tc.want) {
+			t.Errorf("%s, without an outcome: %v, want %v", name, got, tc.want)
+		}
 	}
 }

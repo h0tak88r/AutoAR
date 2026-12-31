@@ -353,9 +353,39 @@ func validExecID(id string) bool {
 }
 
 type procInfo struct {
-	pid     int
-	ppid    int
-	cmdline []string
+	pid       int
+	ppid      int
+	pgid      int
+	startTime string
+	cmdline   []string
+}
+
+// parseProcStat extracts the process group ID (field 5) and immutable process
+// start time in clock ticks (field 22) from /proc/<pid>/stat. Splitting after
+// the last ')' safely handles executable names containing spaces or parens.
+func parseProcStat(raw []byte) (pgid int, startTime string, ok bool) {
+	idx := bytes.LastIndexByte(raw, ')')
+	if idx < 0 || idx+1 >= len(raw) {
+		return 0, "", false
+	}
+	fields := strings.Fields(string(raw[idx+1:]))
+	if len(fields) <= 19 {
+		return 0, "", false
+	}
+	pgrp, err := strconv.Atoi(fields[2])
+	if err != nil {
+		return 0, "", false
+	}
+	st := fields[19]
+	if st == "" {
+		return 0, "", false
+	}
+	for i := 0; i < len(st); i++ {
+		if st[i] < '0' || st[i] > '9' {
+			return 0, "", false
+		}
+	}
+	return pgrp, st, true
 }
 
 func scanProcTable(procDir string, targetUID, excludePID int) ([]procInfo, error) {
@@ -409,6 +439,18 @@ func scanProcTable(procDir string, targetUID, excludePID int) ([]procInfo, error
 		if !matched {
 			continue
 		}
+		var pgid int
+		var startTime string
+		statRaw, err := os.ReadFile(filepath.Join(procDir, e.Name(), "stat"))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+			continue
+		}
+		if err == nil {
+			if parsedPGID, parsedStart, ok := parseProcStat(statRaw); ok {
+				pgid = parsedPGID
+				startTime = parsedStart
+			}
+		}
 		cmdRaw, err := os.ReadFile(filepath.Join(procDir, e.Name(), "cmdline"))
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 			continue
@@ -424,9 +466,30 @@ func scanProcTable(procDir string, targetUID, excludePID int) ([]procInfo, error
 				cmdline = append(cmdline, string(part))
 			}
 		}
-		out = append(out, procInfo{pid: pid, ppid: ppid, cmdline: cmdline})
+		out = append(out, procInfo{
+			pid:       pid,
+			ppid:      ppid,
+			pgid:      pgid,
+			startTime: startTime,
+			cmdline:   cmdline,
+		})
 	}
 	return out, nil
+}
+
+func execIDFromCmdline(cmdline []string) (string, bool) {
+	if len(cmdline) < 2 {
+		return "", false
+	}
+	for _, arg := range cmdline[1:] {
+		if arg == "--" {
+			return "", false
+		}
+		if id, ok := strings.CutPrefix(arg, execIDFlag); ok && validExecID(id) {
+			return id, true
+		}
+	}
+	return "", false
 }
 
 func hasExecIDFlag(cmdline []string, execID string) bool {
@@ -470,39 +533,167 @@ func findExecTargets(procs []procInfo, execID string) (wrappers []int, descendan
 	return wrappers, descendants
 }
 
+type procKey struct {
+	pid       int
+	startTime string
+}
+
+// collectTrackedExecTargets discovers live wrapper and descendant PIDs for
+// execID, retaining previously discovered descendants (keyed by pid+startTime)
+// and their process groups across scans so processes that survive parent or
+// wrapper exit and get reparented to PID 1 are still tracked and terminated,
+// while sibling exec trees remain isolated.
+func collectTrackedExecTargets(
+	procs []procInfo,
+	execID string,
+	selfPGID int,
+	tracked map[procKey]bool,
+	wrapperPGIDs map[int]bool,
+	seenPGIDs map[int]bool,
+) (wrappers []int, descendants []int) {
+	byPID := make(map[int]procInfo, len(procs))
+	children := make(map[int][]int, len(procs))
+	for _, p := range procs {
+		byPID[p.pid] = p
+		children[p.ppid] = append(children[p.ppid], p.pid)
+	}
+
+	// Step 1: Determine target ancestry first (target wrappers, previously
+	// tracked descendants by pid+startTime, and their transitive children) so
+	// a descendant that carries another --exec-id argument cannot be treated
+	// as a sibling execution root or strip its own tracked process group.
+	seenWrapper := make(map[int]bool)
+	targetTree := make(map[int]bool)
+	var targetQueue []int
+
+	for _, p := range procs {
+		if hasExecIDFlag(p.cmdline, execID) {
+			wrappers = append(wrappers, p.pid)
+			seenWrapper[p.pid] = true
+			targetTree[p.pid] = true
+			if p.pgid > 1 {
+				wrapperPGIDs[p.pgid] = true
+			}
+			targetQueue = append(targetQueue, p.pid)
+		}
+	}
+	for _, p := range procs {
+		if targetTree[p.pid] {
+			continue
+		}
+		if tracked[procKey{pid: p.pid, startTime: p.startTime}] {
+			targetTree[p.pid] = true
+			targetQueue = append(targetQueue, p.pid)
+		}
+	}
+	for len(targetQueue) > 0 {
+		cur := targetQueue[0]
+		targetQueue = targetQueue[1:]
+		for _, child := range children[cur] {
+			if !targetTree[child] {
+				targetTree[child] = true
+				targetQueue = append(targetQueue, child)
+			}
+		}
+	}
+
+	// Step 2: Build the set of PIDs and PGIDs belonging to true sibling
+	// --exec-id trees outside the target ancestry so PGID matching and
+	// signaling cannot spill into sibling supervised commands.
+	otherTree := make(map[int]bool)
+	var otherQueue []int
+	for _, p := range procs {
+		if targetTree[p.pid] {
+			continue
+		}
+		if id, ok := execIDFromCmdline(p.cmdline); ok && id != execID {
+			otherTree[p.pid] = true
+			otherQueue = append(otherQueue, p.pid)
+		}
+	}
+	for len(otherQueue) > 0 {
+		cur := otherQueue[0]
+		otherQueue = otherQueue[1:]
+		for _, child := range children[cur] {
+			if !targetTree[child] && !otherTree[child] {
+				otherTree[child] = true
+				otherQueue = append(otherQueue, child)
+			}
+		}
+	}
+	otherPGIDs := make(map[int]bool)
+	for pid := range otherTree {
+		if p, ok := byPID[pid]; ok && p.pgid > 1 {
+			otherPGIDs[p.pgid] = true
+			delete(seenPGIDs, p.pgid)
+		}
+	}
+
+	// Step 3: Re-attach any remaining live processes in tracked process groups
+	// (outside true sibling trees) and walk their descendants.
+	var pgidQueue []int
+	for _, p := range procs {
+		if targetTree[p.pid] || otherTree[p.pid] {
+			continue
+		}
+		if p.pgid > 1 && seenPGIDs[p.pgid] && !wrapperPGIDs[p.pgid] {
+			targetTree[p.pid] = true
+			pgidQueue = append(pgidQueue, p.pid)
+		}
+	}
+	for len(pgidQueue) > 0 {
+		cur := pgidQueue[0]
+		pgidQueue = pgidQueue[1:]
+		for _, child := range children[cur] {
+			if !targetTree[child] && !otherTree[child] {
+				targetTree[child] = true
+				pgidQueue = append(pgidQueue, child)
+			}
+		}
+	}
+
+	for _, p := range procs {
+		if !targetTree[p.pid] || seenWrapper[p.pid] {
+			continue
+		}
+		descendants = append(descendants, p.pid)
+		tracked[procKey{pid: p.pid, startTime: p.startTime}] = true
+		if p.pgid > 1 && p.pgid != selfPGID && !wrapperPGIDs[p.pgid] && !otherPGIDs[p.pgid] {
+			seenPGIDs[p.pgid] = true
+		}
+	}
+	return wrappers, descendants
+}
+
 // killExec terminates only the supervised command matching --exec-id=<execID>
 // owned by targetUID, leaving sibling commands and the container alive.
 func killExec(procDir, execID string, targetUID int) error {
 	self := os.Getpid()
 	selfPGID := syscall.Getpgrp()
 
-	procs, err := scanProcTable(procDir, targetUID, self)
-	if err != nil {
-		return err
-	}
-	wrappers, descendants := findExecTargets(procs, execID)
-	if len(wrappers) == 0 {
-		return nil
-	}
-
+	tracked := map[procKey]bool{}
+	wrapperPGIDs := map[int]bool{}
 	seenPGIDs := map[int]bool{}
-	collectPGIDs := func(ws, ds []int) map[int]bool {
-		wrapperPGIDs := map[int]bool{}
-		for _, w := range ws {
-			if pgid, err := syscall.Getpgid(w); err == nil && pgid > 1 {
-				wrapperPGIDs[pgid] = true
+
+	scanTargets := func() ([]int, []int, error) {
+		procs, err := scanProcTable(procDir, targetUID, self)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Fill missing PGIDs from syscall.Getpgid as fallback when /proc/<pid>/stat
+		// was unavailable so wrapper, target, and sibling PGIDs stay consistent.
+		for i := range procs {
+			if procs[i].pgid <= 0 {
+				if pgid, err := syscall.Getpgid(procs[i].pid); err == nil && pgid > 1 {
+					procs[i].pgid = pgid
+				}
 			}
 		}
-		for _, d := range ds {
-			if pgid, err := syscall.Getpgid(d); err == nil && pgid > 1 && pgid != selfPGID && !wrapperPGIDs[pgid] {
-				seenPGIDs[pgid] = true
-			}
-		}
-		return wrapperPGIDs
+		w, d := collectTrackedExecTargets(procs, execID, selfPGID, tracked, wrapperPGIDs, seenPGIDs)
+		return w, d, nil
 	}
 
 	signalAll := func(ws, ds []int, sig syscall.Signal, signalWrappers bool) {
-		collectPGIDs(ws, ds)
 		for pgid := range seenPGIDs {
 			_ = syscall.Kill(-pgid, sig)
 		}
@@ -516,46 +707,55 @@ func killExec(procDir, execID string, targetUID int) error {
 		}
 	}
 
+	wrappers, descendants, err := scanTargets()
+	if err != nil {
+		return err
+	}
+	if len(wrappers) == 0 && len(descendants) == 0 {
+		return nil
+	}
+
 	signalAll(wrappers, descendants, syscall.SIGTERM, true)
 
 	deadline := time.Now().Add(1500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		procs, err := scanProcTable(procDir, targetUID, self)
+		w, d, err := scanTargets()
 		if err != nil {
 			return err
 		}
-		w, d := findExecTargets(procs, execID)
 		if len(w) == 0 && len(d) == 0 {
 			return nil
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	for round := 0; round < 10; round++ {
-		procs, err := scanProcTable(procDir, targetUID, self)
+	// Escalate to SIGKILL on descendants and tracked process groups first so
+	// wrappers can exit cleanly with 143 once their children are gone; escalate
+	// wrappers to SIGKILL in later rounds if they do not exit.
+	for round := 0; round < 20; round++ {
+		w, d, err := scanTargets()
 		if err != nil {
 			return err
 		}
-		w, d := findExecTargets(procs, execID)
 		if len(w) == 0 && len(d) == 0 {
 			return nil
 		}
-		signalAll(w, d, syscall.SIGKILL, false)
-		for _, wpid := range w {
-			_ = syscall.Kill(wpid, syscall.SIGTERM)
+		signalAll(w, d, syscall.SIGKILL, round >= 10)
+		if round < 10 {
+			for _, wpid := range w {
+				_ = syscall.Kill(wpid, syscall.SIGTERM)
+			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(40 * time.Millisecond)
 	}
 
-	procs, err = scanProcTable(procDir, targetUID, self)
+	w, d, err := scanTargets()
 	if err != nil {
 		return err
 	}
-	w, d := findExecTargets(procs, execID)
-	if len(w) == 0 && len(d) == 0 {
-		return nil
+	if len(w) > 0 || len(d) > 0 {
+		return fmt.Errorf("kill-exec %s: surviving wrappers=%v descendants=%v", execID, w, d)
 	}
-	signalAll(w, d, syscall.SIGKILL, true)
 	return nil
 }
 

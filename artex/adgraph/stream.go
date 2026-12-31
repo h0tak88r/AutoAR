@@ -64,6 +64,9 @@ type jsonReader struct {
 }
 
 func newJSONReader(in *input, r io.Reader) *jsonReader {
+	if r == nil {
+		r = bytes.NewReader(nil)
+	}
 	dec := json.NewDecoder(r)
 	dec.UseNumber()
 	return &jsonReader{in: in, dec: dec}
@@ -82,6 +85,23 @@ func (j *jsonReader) token() (json.Token, error) {
 	return tok, j.fault(err)
 }
 
+func isTruncatedJSONError(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	// Under Go 1.27+ (jsontext-backed encoding/json), truncated streams can
+	// surface as *json.SyntaxError whose text reports unexpected EOF without
+	// wrapping io.ErrUnexpectedEOF.
+	var syn *json.SyntaxError
+	if errors.As(err, &syn) {
+		msg := strings.ToLower(syn.Error())
+		if strings.Contains(msg, "unexpected eof") || strings.Contains(msg, "unexpected end of json input") {
+			return true
+		}
+	}
+	return false
+}
+
 func (j *jsonReader) fault(err error) error {
 	var fixed inputError
 	switch {
@@ -91,7 +111,7 @@ func (j *jsonReader) fault(err error) error {
 		return fixed
 	case j.in.ctx.Err() != nil:
 		return j.in.ctx.Err()
-	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+	case isTruncatedJSONError(err):
 		return inputError("it ends early")
 	}
 	return faultf("it is not valid JSON near byte %d", j.dec.InputOffset())

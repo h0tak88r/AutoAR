@@ -251,14 +251,23 @@ func TestSameOriginRedirectErrorOmitsSecrets(t *testing.T) {
 	}
 }
 
-// The shared client keeps its host-only rule, so other channels are unchanged.
-func TestSharedClientRedirectPolicyUnchanged(t *testing.T) {
+// The shared client enforces sameOriginRedirect (same scheme, host, and effective port).
+func TestSharedClientRedirectPolicySameOrigin(t *testing.T) {
 	via := []*http.Request{redirectReq(t, "https://hook.example.com/send")}
 	if err := httpClient.CheckRedirect(redirectReq(t, "https://hook.example.com/send/"), via); err != nil {
-		t.Errorf("shared client should still follow a same-host redirect, got %v", err)
+		t.Errorf("shared client should allow a same-origin redirect, got %v", err)
+	}
+	if err := httpClient.CheckRedirect(redirectReq(t, "https://hook.example.com:443/send/"), via); err != nil {
+		t.Errorf("shared client should allow a same-origin default-port redirect, got %v", err)
+	}
+	if err := httpClient.CheckRedirect(redirectReq(t, "http://hook.example.com/send"), via); err == nil {
+		t.Error("shared client should refuse a scheme-downgrading redirect")
+	}
+	if err := httpClient.CheckRedirect(redirectReq(t, "https://hook.example.com:8443/send"), via); err == nil {
+		t.Error("shared client should refuse a cross-port redirect")
 	}
 	if err := httpClient.CheckRedirect(redirectReq(t, "https://other.example.com/send"), via); err == nil {
-		t.Error("shared client should still refuse a cross-host redirect")
+		t.Error("shared client should refuse a cross-host redirect")
 	}
 	if sameOriginClient.Transport != notifyTransport {
 		t.Error("sameOriginClient should use the guarded notify transport")

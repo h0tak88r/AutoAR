@@ -37,6 +37,7 @@ func TestDeferrableBuiltin(t *testing.T) {
 		"verify_timing":            {true, false},
 		"batch_probe":              {true, false},
 		"probe_body_contract":      {true, false},
+		"param_mine":               {true, false},
 		"verify_custom":            {false, false}, // no wildcard prefix matching
 		"mcp__srv__verify_graphql": {false, false},
 		"RawHTTP":                  {false, false},
@@ -154,6 +155,15 @@ func TestDeferrableTargetBuiltinsKeepTargetExtractionAndGate(t *testing.T) {
 			wantURLs: []string{"https://api.example.com/v1/profile"},
 		},
 		{
+			tool: "param_mine",
+			params: map[string]any{
+				"request":    map[string]any{"url": "https://api.example.com/v1/orders"},
+				"candidates": []string{"debug=true", "role"},
+			},
+			wantHost: []string{"api.example.com"},
+			wantURLs: []string{"https://api.example.com/v1/orders"},
+		},
+		{
 			tool: "AuthMatrix",
 			params: map[string]any{
 				"endpoints": []string{"ex-1"},
@@ -246,7 +256,7 @@ func TestIsNoTargetTool(t *testing.T) {
 	}
 	for _, name := range []string{
 		"Bash", "WebFetch", "py_exec", "RawHTTP", "RaceHTTP",
-		"batch_probe", "probe_body_contract", "AuthMatrix", "verify_sqli",
+		"batch_probe", "probe_body_contract", "param_mine", "AuthMatrix", "verify_sqli",
 		"ExecuteExtraTool", "mcp__browser__browser_navigate",
 	} {
 		if IsNoTargetTool(name) {

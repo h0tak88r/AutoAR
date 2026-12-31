@@ -146,7 +146,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
 			out.scanCommand(decoded)
 		}
-	case "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract", "verify_graphql", "verify_jwt_oidc":
+	case "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract", "param_mine", "verify_graphql", "verify_jwt_oidc":
 		out.addProbed(input)
 	case "RawHTTP", "RaceHTTP":
 		out.scanWire(input)

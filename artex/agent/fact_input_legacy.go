@@ -82,3 +82,22 @@ func RecordFactLegacyDescriptions() (tool, facts []string, items map[string]stri
 		[]string{recordFactLegacyFactsDescription, recordFactReleasedFactsDescription},
 		recordFactLegacyItemDescriptions
 }
+
+// recordFactLongDescriptions are the defaults of the facts property and of its items
+// before they were shortened. A database seeded with them would keep sending them, so
+// RepairRecordFactSchema replaces exactly these texts with the current ones.
+var recordFactLongDescriptions = []string{
+	"The facts to record, usually exactly one. Every item is a complete fact with its own summary. This is the only top-level property: never send summary, detail, evidence, confidence, source, intent_id or asset ids beside facts. Returned ids match item order; retry only failed indices.",
+	"Required: a non-empty one-sentence summary of this conclusion.",
+	"The intent that produced this fact. Omit it to link the fact to the intent this worker is running; a batch may name a different intent per item.",
+	"One line of key evidence: the most proving output lines, copied verbatim from one tool output. Put the command and longer output in detail.",
+	"observed (seen directly in output) | inferred (inferred from phenomena). Label negative conclusions honestly.",
+	"where the content came from: target_response | tool_output | third_party_intel | operator_input | inference (default when omitted)",
+	"Remaining steps and already-observed progress for incomplete work. Never include literal secrets (passwords, tokens, cookies, Authorization headers).",
+	"Asset IDs explicitly involved in this fact. Use asset_ids as the canonical field; tested_asset_ids is accepted as an alias. If both are provided, they must name the same set. Do not infer IDs from the intent.",
+	"Compatibility alias for asset_ids, not an additional list. When both are provided their sets must match. Only include assets actually involved in this conclusion.",
+	"Optional tested conditions for this fact (strongly recommended when outcome=negative). Records the exact host, path, method, actor, status_code, and untested_dimensions so other actors/methods are not prematurely pruned.",
+	"optional: the powers over the target this proves and a later step can use. The next step of an exploit chain is computed from them. Only what you saw work.",
+	"Optional: set it when the summary states a rule of the project as a whole that work on other files or endpoints has to know, and put that rule in the summary. role = who exists and what sets them apart; authorization_rule = who may do what; state_transition = which step must come before which; shared_defense = a check or filter several parts rely on. Workers launched later receive these facts. Omit it for anything about one place only.",
+	"Optional: a function of the application that you saw working on observation_scope.host (else on the host in the summary); with outcome negative, one that this host does not have. An observation, not a weakness; evidence quotes the output line with the exchange id. file_upload = users can store a file on the server; webhook_callback = the server calls or fetches an address that a user gives (webhook, import from a URL, link preview); template_preview = the server renders a template or an expression that a user edits; export_render = the server turns content of a user into a document or an image (PDF export, report, screenshot, thumbnail); sso_callback = the application accepts a login from an identity provider (OAuth, OIDC or SAML callback); password_reset = an account can be opened again with a token or a code that is sent out.",
+}

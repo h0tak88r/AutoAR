@@ -320,6 +320,7 @@ func TestGuardIsAskedByAuthMatrixAndTheProbes(t *testing.T) {
 		{ts.verifySQLiTool(), `"param":"q"`},
 		{ts.verifyTimingTool(), `"param":"q","payload":"{delay}","delay_s":1`},
 		{ts.batchProbeTool(), `"param":"q","probes":[{"value":"1"},{"value":"2"}]`},
+		{ts.paramMineTool(), `"candidates":["debug=true"]`},
 	} {
 		out = call(tool.tool, fmt.Sprintf(`{"request":{"url":%q},%s}`, m.shop.URL+"/search?q=5", tool.in))
 		if n := len(m.shop.seen()); n == 0 || n != len(asked) {
@@ -359,6 +360,7 @@ func TestAuthMatrixAndTheProbesSayWhyTheGuardRefused(t *testing.T) {
 		verifySQLiTool:   fmt.Sprintf(`{"request":{"url":%q},"param":"q"}`, m.shop.URL+"/search?q=5"),
 		verifyTimingTool: fmt.Sprintf(`{"request":{"url":%q},"param":"q","payload":"{delay}","delay_s":1}`, m.shop.URL+"/search?q=5"),
 		batchProbeTool:   fmt.Sprintf(`{"request":{"url":%q},"param":"q","probes":[{"value":"1"},{"value":"2"}]}`, m.shop.URL+"/search?q=5"),
+		paramMineTool:    fmt.Sprintf(`{"request":{"url":%q},"candidates":["debug=true"]}`, m.shop.URL+"/search?q=5"),
 		probeBodyContractTool: fmt.Sprintf(`{"request":{"url":%q,"method":"POST","headers":[{"name":"Content-Type","value":"application/json"}],"body":"{\"q\":\"5\"}"},"candidates":["role"],"allow_mutations":true}`,
 			m.shop.URL+"/search"),
 	}
@@ -377,6 +379,76 @@ func TestAuthMatrixAndTheProbesSayWhyTheGuardRefused(t *testing.T) {
 			if n := strings.Count(res.Flatten(), why); refused != (n == 1) {
 				t.Errorf("%s, %d requests let through of %d: the reason is there %d times\n%s", tool.Name(), letThrough, asked, n, res.Flatten())
 			}
+		}
+	}
+}
+
+// RawHTTP signs in again for a session that ended and repeats the request. The guard is asked
+// for each of these requests, and one it refuses is not sent.
+func TestGuardIsAskedForARenewedSession(t *testing.T) {
+	r := newRefreshRun(t)
+	cookie := r.login("alice")
+	policy, err := sandbox.NewEgressPolicy("7", nil, []string{"127.0.0.1/32"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	SetNetworkGuard(&NetworkGuard{Policy: func(context.Context) *sandbox.EgressPolicy { return policy }, Send: func(_ context.Context, method, url string, _ http.Header, _ []byte, _ int) error {
+		request := method + " " + strings.TrimPrefix(url, r.app.URL)
+		again := slices.Contains(asked, request)
+		asked = append(asked, request)
+		if request == "GET /last" && again {
+			return errors.New("REFUSED by the hunt engine")
+		}
+		return nil
+	}})
+	t.Cleanup(func() { SetNetworkGuard(nil) })
+	tool := guardedWire{NewToolSet(nil, "worker").rawHTTPTool()}
+	get := func(path string) refreshAnswer {
+		t.Helper()
+		in, _ := json.Marshal(map[string]any{"url": r.app.URL + path, "headers": []wire.Header{cookie}})
+		res, err := tool.Call(r.ctx, in, &actool.ToolContext{})
+		out := refreshAnswer{text: res.Flatten()}
+		if err != nil || json.Unmarshal([]byte(out.text), &out) != nil {
+			t.Fatalf("GET %s: %v %s", path, err, out.text)
+		}
+		return out
+	}
+
+	r.app.expire()
+	get("/orders")
+	if got := get("/profile"); got.Status != 200 || got.Refresh == nil || got.Refresh.Result != "refreshed" {
+		t.Fatalf("the session was not renewed: %s", got.text)
+	}
+	if want := []string{"GET /orders", "GET /profile", "GET /account", "POST /login", "GET /profile"}; !slices.Equal(asked, want) {
+		t.Errorf("asked for %q, want %q", asked, want)
+	}
+	if n := len(r.app.take()); n != len(asked) {
+		t.Errorf("the target got %d requests, the guard was asked for %d", n, len(asked))
+	}
+
+	r.app.expire()
+	get("/orders")
+	got := get("/last")
+	if got.Status != 401 || got.Refresh == nil || got.Refresh.Next != refreshNextNotSent {
+		t.Errorf("a refused repetition: %s", got.text)
+	}
+	if n := len(slices.DeleteFunc(r.app.take(), func(s string) bool { return !strings.HasPrefix(s, "GET /last") })); n != 1 {
+		t.Errorf("the target got GET /last %d times, want once", n)
+	}
+}
+
+// A path with two slashes is a path, not the name of a server.
+func TestWireRequestWithTwoSlashes(t *testing.T) {
+	for target, want := range map[string]string{
+		"//orders/5?a=1":               "https://app.example.com//orders/5?a=1",
+		"/%2e/orders/5":                "https://app.example.com/%2e/orders/5",
+		"/orders/..;/orders/5":         "https://app.example.com/orders/..;/orders/5",
+		"https://other.example.com/x/": "https://app.example.com/x/",
+	} {
+		r := wireRequest{target: target, header: http.Header{}}
+		if got := r.url("https://app.example.com/start"); got != want {
+			t.Errorf("%s: %s, want %s", target, got, want)
 		}
 	}
 }

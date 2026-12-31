@@ -150,7 +150,7 @@ func (c webhookChannel) Send(ctx context.Context, cfg map[string]any, m Message)
 		normalized["Content-Type"] = ct
 		headers = normalized
 	}
-	if _, err := doJSON(ctx, method, cfgString(cfg, "url"), headers, payload); err != nil {
+	if _, err := doRequest(ctx, sameOriginClient, method, cfgString(cfg, "url"), headers, payload, true); err != nil {
 		return 0, err
 	}
 	// Generic webhooks do not truncate the body (the receiver is the user's own

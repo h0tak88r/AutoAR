@@ -125,13 +125,18 @@ export function formatFactScopeChips(scope: FactObservationScope): string[] {
   return chips;
 }
 
+/** Whole percentage of done/total; 100 only when nothing is left, null when total is 0. */
+export function coveragePct(done: number, total: number): number | null {
+  if (total <= 0) return null;
+  if (done >= total) return 100;
+  return Math.min(99, Math.max(0, Math.round((done / total) * 100)));
+}
+
 /**
  * Returns closed percentage (0..100) for a coverage frontier report, or null when total_count is 0.
  */
 export function frontierProgressPct(report: Pick<CoverageFrontierReport, "open_count" | "total_count">): number | null {
-  if (report.total_count <= 0) return null;
-  const closed = Math.max(0, report.total_count - report.open_count);
-  return Math.min(100, Math.max(0, Math.round((closed / report.total_count) * 100)));
+  return coveragePct(report.total_count - report.open_count, report.total_count);
 }
 
 /**

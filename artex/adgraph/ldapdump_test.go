@@ -782,7 +782,7 @@ func (c ldapEnded) Err() error {
 func TestLDAPDumpPartsEndWithTheContext(t *testing.T) {
 	asked := 0
 	c := NewCollector(Limits{})
-	d := &ldapDump{c: c, j: newJSONReader(&input{ctx: ldapEnded{context.Background(), &asked}, lim: c.lim}, nil)}
+	d := &ldapDump{c: c, j: newJSONReader(&input{ctx: ldapEnded{context.Background(), &asked}, lim: c.lim}, strings.NewReader(""))}
 	e := &ldapEntry{ldapDump: d, attributes: map[string][]json.RawMessage{}}
 	for range 1000 {
 		e.attributes["member"] = append(e.attributes["member"], json.RawMessage(`["CN=a"]`))

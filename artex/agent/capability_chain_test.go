@@ -228,7 +228,7 @@ func TestReportFindingRecordsItsGrants(t *testing.T) {
 	t.Cleanup(func() { SetFindingTrafficBindingEnabled(previous) })
 	// What the planner would see at each wake.
 	var atWake []int
-	e.tsx.SetNotifyFinding(func(int64, string) { atWake = append(atWake, len(heldCapabilities(t, e.s))) })
+	e.tsx.SetNotifyFinding(func(int64, string, bool) { atWake = append(atWake, len(heldCapabilities(t, e.s))) })
 	report := func(extra string) string {
 		res := callGuardTool(t, e.tsx.addFinding(), `{"vulnclass":"lfi","severity":"high","name":"File read","summary":"File read on https://`+pathHost+`/download?file="`+extra+`}`)
 		if res.IsError {

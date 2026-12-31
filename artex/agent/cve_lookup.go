@@ -367,13 +367,17 @@ func cveLookupResult(env dataEnvelope, cveID, record string) actool.Result {
 			return actool.Text(rendered)
 		}
 	}
-	summary, _ := json.Marshal(map[string]any{
+	envelope := map[string]any{
 		"cve_id":           strings.ToUpper(strings.TrimSpace(cveID)),
 		"record_included":  false,
 		"record_byte_size": len(record),
 		"reason":           "record exceeds the safe agent output size",
-	})
-	return actool.Text(render(string(summary)))
+	}
+	if rendered := renderCVESummary(record, envelope, render); rendered != "" {
+		return actool.Text(rendered)
+	}
+	bare, _ := json.Marshal(envelope)
+	return actool.Text(render(string(bare)))
 }
 
 func framedCVELookupError(err error) actool.Result {

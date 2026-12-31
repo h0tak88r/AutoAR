@@ -446,11 +446,19 @@ func TestDecideLateApprovalUsesGateOffRelease(t *testing.T) {
 	ic := New(d)
 	var enabled atomic.Bool
 	enabled.Store(true)
+	var gateChecks atomic.Int32
 	scope := taskScope(t, d, ic, 30*time.Second)
-	scope.Enabled = enabled.Load
+	scope.Enabled = func() bool {
+		on := enabled.Load()
+		gateChecks.Add(1)
+		return on
+	}
 	call := request(context.Background(), ic, scope, nil, target("late-click.example.com", 443, "203.0.113.79"))
 	id := oneOpenRow(t, d, scope)
-	eventually(t, "the target waiter", func() bool { return waiters(ic, id) == 1 })
+	// Wait until awaitTarget finishes its initial gate check (RequestTargets checks
+	// twice before entering awaitTarget, which checks once more before blocking in
+	// select) so enabled.Store(false) cannot race ahead of ic.Decide.
+	eventually(t, "the target waiter", func() bool { return waiters(ic, id) == 1 && gateChecks.Load() >= 3 })
 	probe := ic.pending.add(id)
 	defer ic.pending.remove(id, probe)
 

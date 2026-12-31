@@ -1713,3 +1713,19 @@ func TestAccessExchangeStaysInTheTask(t *testing.T) {
 		}
 	}
 }
+
+func TestBlindResponseSecretsPreservesClassifiedCodeSecrets(t *testing.T) {
+	t.Parallel()
+	htmlBody := []byte(`<form><input type="password" name="code" value="issued12345"></form>`)
+	if got := BlindResponseSecrets(200, []HARHeader{{Name: "Content-Type", Value: "text/html"}}, htmlBody); !slices.Contains(got, "issued12345") {
+		t.Fatalf("HTML password input code not extracted: %v", got)
+	}
+	nestedJSON := []byte(`{"access_token":{"code":"issued12345"}}`)
+	if got := BlindResponseSecrets(200, []HARHeader{{Name: "Content-Type", Value: "application/json"}}, nestedJSON); !slices.Contains(got, "issued12345") {
+		t.Fatalf("nested credential JSON code not extracted: %v", got)
+	}
+	plainErr := []byte(`{"code":"NOT_FOUND","error":"missing"}`)
+	if got := BlindResponseSecrets(404, []HARHeader{{Name: "Content-Type", Value: "application/json"}}, plainErr); slices.Contains(got, "NOT_FOUND") {
+		t.Fatalf("ordinary error code should not be treated as secret: %v", got)
+	}
+}

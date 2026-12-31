@@ -186,6 +186,7 @@ func (d *DB) seedAutoARInterceptRules() error {
 		{"[built-in] Delete critical system directories", deleteCriticalDirsPattern, huntSystemPathPattern, ""},
 		{"[built-in] Overwrite disk device dd", `\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]`, huntDiskWritePattern, ""},
 		{"[built-in] Shutdown / reboot", `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`, huntShutdownPattern, ""},
+		{"[built-in] Shutdown / reboot", shutdownRebootPattern, huntShutdownPattern, ""}, // of a new installation
 		{"[built-in] Destructive system commands", destructiveSystemCommandsPattern, huntDestructivePattern,
 			"Destructive command rejected (mkfs / fork bomb / overwriting disk devices)"},
 		{"[built-in] SQL DROP DATABASE / TABLE / SCHEMA", `(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b`, huntSQLDropPattern, ""},

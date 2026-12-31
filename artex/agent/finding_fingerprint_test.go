@@ -469,8 +469,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 
 	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
 	ts.SetTaskID(task.ID)
-	notified := 0
-	ts.SetNotifyFinding(func(int64, string) { notified++ })
+	var notifyDuplicates []bool
+	ts.SetNotifyFinding(func(_ int64, _ string, duplicate bool) { notifyDuplicates = append(notifyDuplicates, duplicate) })
 
 	// The first report has no traffic: it is recorded, and cannot prove a goal yet.
 	first := `{"vulnclass":"SQLi","severity":"high","name":"Login SQLi","summary":"POST https://target.lab.local/api/login?user=admin vulnerable to boolean SQLi"}`
@@ -478,8 +478,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 		t.Fatalf("first report_finding failed: %s", res.Flatten())
 	}
 	nodes := findingNodes(t, ts)
-	if len(nodes) != 1 || notified != 1 {
-		t.Fatalf("after the first report: %d findings, %d planner wakes, want 1 and 1", len(nodes), notified)
+	if len(nodes) != 1 || len(notifyDuplicates) != 1 || notifyDuplicates[0] {
+		t.Fatalf("after the first report: %d findings, wakes=%v, want 1 and [false]", len(nodes), notifyDuplicates)
 	}
 	origFID := nodes[0].FindingID
 
@@ -497,8 +497,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 	if len(rec.ids) != 1 || rec.tasks[0] != task.ID || rec.ids[0] != origFID || len(rec.refs[0]) != 1 || rec.refs[0][0].TrafficID != "x-1" || rec.refs[0][0].Role != "proof" {
 		t.Fatalf("bind calls: tasks=%v findings=%v refs=%v, want one call for task %d, finding %d and the normalized ref x-1", rec.tasks, rec.ids, rec.refs, task.ID, origFID)
 	}
-	if notified != 2 {
-		t.Fatalf("planner wakes = %d, want 2: the existing finding gained traffic", notified)
+	if len(notifyDuplicates) != 2 || !notifyDuplicates[1] {
+		t.Fatalf("planner wakes = %v, want [false true]: the existing finding gained traffic", notifyDuplicates)
 	}
 
 	// The store refuses (another task's finding, an exchange that is not this
@@ -508,8 +508,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 	if !strings.Contains(text, "duplicate_not_registered") || !strings.Contains(text, `"traffic_refs_status":"not_bound"`) || !strings.Contains(text, "the finding belongs to another task") {
 		t.Fatalf("duplicate with refused traffic: %s", text)
 	}
-	if len(rec.ids) != 2 || notified != 2 {
-		t.Fatalf("after a refused bind: %d bind calls, %d planner wakes, want 2 and 2", len(rec.ids), notified)
+	if len(rec.ids) != 2 || len(notifyDuplicates) != 2 {
+		t.Fatalf("after a refused bind: %d bind calls, %d planner wakes, want 2 and 2", len(rec.ids), len(notifyDuplicates))
 	}
 
 	// A report the fingerprint does not recognise (no URL, so no fingerprint)
@@ -521,8 +521,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 	if !strings.Contains(text, "triage_confidence") || !strings.Contains(text, `"traffic_refs_status":"bound_to_existing_finding"`) {
 		t.Fatalf("triage duplicate with traffic: %s", text)
 	}
-	if len(rec.ids) != 3 || rec.ids[2] != origFID || rec.refs[2][0].TrafficID != "x-4" || notified != 3 {
-		t.Fatalf("after a triage duplicate: bind calls for findings %v, %d planner wakes, want a third call for finding %d and 3 wakes", rec.ids, notified, origFID)
+	if len(rec.ids) != 3 || rec.ids[2] != origFID || rec.refs[2][0].TrafficID != "x-4" || len(notifyDuplicates) != 3 || !notifyDuplicates[2] {
+		t.Fatalf("after a triage duplicate: bind calls for findings %v, planner wakes %v, want a third call for finding %d and 3 wakes with duplicate=true", rec.ids, notifyDuplicates, origFID)
 	}
 	ts.SetTriageClient(nil)
 

@@ -23,10 +23,12 @@ behind its own egress-proxy pod. No container runtime socket is mounted.
   default tag: set `images.tag`, or a tag or digest per image. 0.7.2 is the first release with the
   backend; its four images are on GHCR. Take the chart from the same release or checkout as the
   images: its admission policies admit only the objects that version of the runner builds. The
-  worker filesystem policy (`sandbox.landlock`) and the world model sidecar came after 0.7.2: until
-  a release has them, build the images from this checkout (`Dockerfile`, `Dockerfile.runner`,
-  `Dockerfile.worker`, `Dockerfile.egress-proxy`, and `Dockerfile.jepa` for the sidecar), push them
-  to a registry the nodes can pull from, and set `images.<image>.repository` and the tag.
+  worker filesystem policy (`sandbox.landlock`), shared SELinux MCS level (`sandbox.selinuxLevel`),
+  heavy worker memory profiles, and the world model sidecar (`jepa.enabled`) require 0.7.3 or later
+  (their five images are on GHCR). To run an unreleased checkout instead, build the images from this
+  checkout (`Dockerfile`, `Dockerfile.runner`, `Dockerfile.worker`, `Dockerfile.egress-proxy`, and
+  `Dockerfile.jepa` for the sidecar), push them to a registry the nodes can pull from, and set
+  `images.<image>.repository` and the tag.
 - **Landlock on the nodes that run task pods**, for the worker filesystem policy: Linux 5.13 or
   later with `CONFIG_SECURITY_LANDLOCK` and `landlock` in the LSM list. Truncation is restricted
   only from Linux 6.2. Each worker pod applies the policy on its own node and under its
@@ -122,7 +124,7 @@ the node network, here a k3d docker network):
 
 ```yaml
 images:
-  tag: "0.7.2" # the release of the chart, or the tag of your own build
+  tag: "0.7.3" # the release of the chart, or the tag of your own build
 existingSecret: artex-secrets
 sandbox:
   clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16", "172.18.0.0/16"]

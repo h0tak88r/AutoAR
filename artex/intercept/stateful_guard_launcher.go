@@ -545,7 +545,7 @@ func tmuxSegmentWords(segment string) []callWord {
 	fields := wrapperWords(segment)
 	var words []callWord
 	for i := 0; i < len(fields); {
-		text, _, next := shellWordAt(fields, i)
+		text, _, _, _, next := shellWordAt(fields, i)
 		words = append(words, callWord{Value: text, Literal: true, AssignLike: hasAssignPrefix(text)})
 		i = next
 	}

@@ -33,6 +33,8 @@ func TestRateLimitClassification(t *testing.T) {
 		{"429 rate limit exceeded", errors.New("openai: status 429: rate_limit_exceeded"), true, false},
 		{"HTTP/1.1 429", errors.New("gateway: HTTP/1.1 429 Too Many Requests"), true, false},
 		{"429 rpm quota metric", errors.New("HTTP status 429: quota exceeded for quota metric GenerateRequestsPerMinute"), true, false},
+		{"429 slash requests/minute quota", errors.New("HTTP status 429: quota exceeded: 60 requests/minute"), true, false},
+		{"429 slash tokens/second quota", errors.New("HTTP status 429: quota exceeded: 40000 tokens/second"), true, false},
 		{"529 overloaded", errors.New("anthropic: status 529: overloaded_error"), true, false},
 		{"in-stream overloaded_error", errors.New("anthropic: overloaded_error"), true, false},
 		{"in-stream concurrent requests", errors.New("provider: too many concurrent requests"), true, false},

@@ -45,11 +45,11 @@ const (
 // worker records one as a fact (functional_gadget): it is an observation, no weakness.
 var gadgetKinds = []struct{ kind, meaning string }{
 	{"file_upload", "users can store a file on the server"},
-	{"webhook_callback", "the server calls or fetches an address that a user gives (webhook, import from a URL, link preview)"},
-	{"template_preview", "the server renders a template or an expression that a user edits"},
-	{"export_render", "the server turns content of a user into a document or an image (PDF export, report, screenshot, thumbnail)"},
-	{"sso_callback", "the application accepts a login from an identity provider (OAuth, OIDC or SAML callback)"},
-	{"password_reset", "an account can be opened again with a token or a code that is sent out"},
+	{"webhook_callback", "the server fetches an address a user gives (webhook, URL import, link preview)"},
+	{"template_preview", "the server renders a template a user edits"},
+	{"export_render", "the server turns user content into a document or image (PDF, report, screenshot)"},
+	{"sso_callback", "login through an identity provider (OAuth, OIDC or SAML)"},
+	{"password_reset", "an account is recovered with a token or code sent out"},
 }
 
 func gadgetNames() []string {
@@ -69,7 +69,7 @@ func functionalGadgetSchema() map[string]any {
 	}
 	return map[string]any{
 		"type": "string", "enum": gadgetNames(),
-		"description": "Optional: a function of the application that you saw working on observation_scope.host (else on the host in the summary); with outcome negative, one that this host does not have. An observation, not a weakness; evidence quotes the output line with the exchange id. " + strings.Join(meanings, "; ") + ".",
+		"description": "Optional: a function you saw working on observation_scope.host (else the host in the summary); with outcome negative, one this host lacks. An observation, not a weakness; evidence quotes the output line with the exchange id. " + strings.Join(meanings, "; ") + ".",
 	}
 }
 

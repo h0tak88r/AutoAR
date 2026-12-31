@@ -94,6 +94,7 @@ type storedSession struct {
 	tokens         []SessionToken
 	tokenHeaders   []string
 	secretVariants []string
+	former         []formerCredential // credentials that an update replaced, newest last
 	updatedAt      time.Time
 }
 
@@ -539,6 +540,7 @@ func (v *SessionVault) Upsert(in SessionUpsert) (SessionSummary, error) {
 		secretVariants: variants,
 		updatedAt:      now,
 	}
+	sess.former = formerCredentials(oldSess, sess)
 	v.sessions[label] = sess
 
 	for _, tok := range tokens {

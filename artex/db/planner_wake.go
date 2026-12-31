@@ -35,3 +35,38 @@ AND (n.kind='finding' OR (n.kind='fact' AND COALESCE(n.payload->>'subtype','')<>
 		marks, len(args)-1, len(args)), args...).Scan(&exists)
 	return exists, err
 }
+
+// NewResultSince reports whether the task got a confirmed fact or finding, a goal or a hint
+// after the node afterID. What the planner wrote itself and the platform's own checkpoints
+// are no news to it.
+func (s *ExplorationStore) NewResultSince(afterID int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes
+WHERE exploration_id=$1 AND id>$2 AND COALESCE(origin,'')<>'planner'
+AND (kind IN ('goal','hint') OR (kind IN ('fact','finding') AND state='confirmed' AND COALESCE(payload->>'subtype','')<>$3)))`,
+		s.expID, afterID, FactSubtypeAutoCheckpoint).Scan(&exists)
+	return exists, err
+}
+
+// PlanMark captures what a run or operator can change on a task without a new node:
+// assets that an agent recorded, proof bindings on findings, and a digest of each
+// finding's id and evidence_version so replacing one proof binding with another
+// changes the mark even when the binding count stays the same.
+type PlanMark struct {
+	Assets   int
+	Proofs   int
+	Evidence string
+}
+
+// PlanMark returns the counts and evidence digest of now.
+func (s *ExplorationStore) PlanMark() (PlanMark, error) {
+	var m PlanMark
+	err := s.db.QueryRow(`SELECT
+ (SELECT count(*) FROM task_asset_links l JOIN tasks t ON t.id=l.task_id WHERE t.exploration_id=$1 AND l.source='agent'),
+ (SELECT count(*) FROM finding_traffic_bindings b JOIN findings f ON f.id=b.finding_id JOIN tasks t ON t.id=f.task_id
+  WHERE t.exploration_id=$1 AND b.role IN ('proof','verification')),
+ COALESCE((SELECT encode(sha256(convert_to(string_agg(f.id::text||':'||f.evidence_version::text,',' ORDER BY f.id),'UTF8')),'hex')
+  FROM findings f JOIN tasks t ON t.id=f.task_id
+  WHERE t.exploration_id=$1 AND f.evidence_version>0), '')`, s.expID).Scan(&m.Assets, &m.Proofs, &m.Evidence)
+	return m, err
+}

@@ -349,11 +349,11 @@ func TestFindExecChildren(t *testing.T) {
 			t.Fatalf("findExecChildren(%q) = %v, want %v", tc.cmd, got, tc.want)
 		}
 		for i, child := range got {
-			if cap(child) != len(child) {
-				t.Errorf("findExecChildren(%q)[%d]: cap = %d, want len %d", tc.cmd, i, cap(child), len(child))
+			if cap(child.words) != len(child.words) {
+				t.Errorf("findExecChildren(%q)[%d]: cap = %d, want len %d", tc.cmd, i, cap(child.words), len(child.words))
 			}
-			vals := make([]string, len(child))
-			for k, w := range child {
+			vals := make([]string, len(child.words))
+			for k, w := range child.words {
 				vals[k] = w.Value
 			}
 			if strings.Join(vals, " ") != strings.Join(tc.want[i], " ") {
@@ -495,7 +495,10 @@ func TestParallelOptionOperandIsNotTheCommand(t *testing.T) {
 		{`--maxlines $'\c@x'1`, post, true},
 		{`--max-lines "1$(true)"`, post, true},
 		{"-l 1$X", post, true},
-		{"-l '$x'", post, false},
+		// '$x' is the command, not the -l operand, and without
+		// -q the child shell expands it: an empty x leaves curl
+		// as the command, so the POST counts.
+		{"-l '$x'", post, true},
 		// An optional string operand can be ::: or a lone dash.
 		{`-i ":::"`, post, true},
 		{"--eof :::", post, true},

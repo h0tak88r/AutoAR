@@ -416,6 +416,35 @@ func TestRecordFactBatchTopLevelConflicts(t *testing.T) {
 	}
 }
 
+// A database seeded with the longer default texts gets the current ones on every
+// resolve. A text that an operator wrote stays.
+func TestRepairRecordFactSchemaReplacesLongDefaults(t *testing.T) {
+	t.Parallel()
+	stored := func(text string) map[string]any {
+		schema := recordFactSchema()
+		facts := schema["properties"].(map[string]any)["facts"].(map[string]any)
+		facts["description"] = text
+		for _, p := range facts["items"].(map[string]any)["properties"].(map[string]any) {
+			p.(map[string]any)["description"] = text
+		}
+		return schema
+	}
+	want, _ := json.Marshal(recordFactSchema())
+	for _, text := range recordFactLongDescriptions {
+		if got, _ := json.Marshal(RepairRecordFactSchema(stored(text))); string(got) != string(want) {
+			t.Errorf("an earlier default is still sent: %.60q", text)
+		}
+		if strings.Contains(string(want), text) {
+			t.Errorf("a current default is listed as an earlier one: %.60q", text)
+		}
+		edited := stored(text + " Edited.")
+		got, _ := json.Marshal(RepairRecordFactSchema(edited))
+		if kept, _ := json.Marshal(edited); string(got) != string(kept) {
+			t.Errorf("the text of an operator is lost: %.60q", text)
+		}
+	}
+}
+
 // The published schema holds facts[] and nothing else, and the description
 // names that one shape; the earlier "two shapes" wording is gone.
 func TestRecordFactSchemaIsFactsOnly(t *testing.T) {

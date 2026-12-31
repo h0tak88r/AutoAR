@@ -191,15 +191,16 @@ type pyExecSaid struct {
 // client of py_exec.py writes it as JSON.
 type pyExecStatus struct {
 	pyExecSaid
-	Line    string   `json:"line"`    // the status line, from the client
-	New     bool     `json:"new"`     // the interpreter was started for this call
-	Timeout bool     `json:"timeout"` // this and the next two: the interpreter is gone
-	Stopped bool     `json:"stopped"`
-	Died    bool     `json:"died"`
-	Crowded bool     `json:"crowded"` // too: what the code left fills the container
-	Cut     bool     `json:"cut"`
-	Full    []string `json:"full"`  // no free session: the names in use
-	Error   string   `json:"error"` // the code did not run
+	Line       string   `json:"line"`    // the status line, from the client
+	New        bool     `json:"new"`     // the interpreter was started for this call
+	Timeout    bool     `json:"timeout"` // this and the next two: the interpreter is gone
+	Stopped    bool     `json:"stopped"`
+	Died       bool     `json:"died"`
+	Crowded    bool     `json:"crowded"` // too: what the code left fills the container
+	Cut        bool     `json:"cut"`
+	Full       []string `json:"full"`  // no free session: the names in use
+	Error      string   `json:"error"` // the code did not run
+	sendFailed bool     // local channel write failed before the code ran
 }
 
 func runPyExec(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
@@ -554,6 +555,21 @@ func (s *pySession) runLocal(ctx context.Context, call pyExecCall, tc *actool.To
 	}
 	req.Code = call.code
 	text, st := s.proc.run(ctx, req, out, time.Duration(call.timeoutMS)*time.Millisecond)
+	if !started && st.sendFailed {
+		// The reused interpreter exited between calls before cmd.Wait() closed
+		// p.dead, so the request never reached it. Start a fresh one and run.
+		started = true
+		empty := req
+		empty.Code = ""
+		if err := s.start(ctx, python, cwd, env, empty); err != nil {
+			return "", pyExecStatus{Error: err.Error()}
+		}
+		out, err = newPyOutput()
+		if err != nil {
+			return "", pyExecStatus{Error: err.Error()}
+		}
+		text, st = s.proc.run(ctx, req, out, time.Duration(call.timeoutMS)*time.Millisecond)
+	}
 	st.New = started
 	return text, st
 }
@@ -622,7 +638,14 @@ func (p *pyProc) kill() {
 func (p *pyProc) run(ctx context.Context, req pyExecRequest, out *pyOutput, timeout time.Duration) (string, pyExecStatus) {
 	req.Mark = string(out.mark)
 	line, _ := json.Marshal(req)
-	p.send(append(line, '\n'), out.w)
+	if err := p.send(append(line, '\n'), out.w); err != nil {
+		out.w.Close()
+		p.kill()
+		_ = out.r.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		<-out.done
+		out.keep(len(out.rest))
+		return string(out.head), pyExecStatus{Died: true, Cut: out.cut, sendFailed: true}
+	}
 	out.w.Close()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()

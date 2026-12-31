@@ -143,6 +143,12 @@ func (s *authMatrixSender) askGuard(req *wire.RawHTTPRequest) authMatrixAnswer {
 	return authMatrixAnswer{}
 }
 
+// guardRefuses asks for one more request of a call that guardedWire let through, such as the
+// repetition with a renewed session.
+func guardRefuses(ctx context.Context, req *wire.RawHTTPRequest) bool {
+	return (&authMatrixSender{ctx: ctx, tool: "RawHTTP"}).askGuard(req).Error != ""
+}
+
 // guardedProbe is AuthMatrix or a probe tool with what the guard said about the requests it
 // refused: the tool itself answers "refused_by_guard" alone, and an agent has to know
 // whether to read the object first, to wait or to leave the host.
@@ -268,6 +274,9 @@ func (r wireRequest) url(origin string) string {
 		return origin
 	}
 	t, err := url.Parse(r.target)
+	if strings.HasPrefix(r.target, "//") {
+		t, err = url.ParseRequestURI(r.target) // a path with two slashes, no other server
+	}
 	switch {
 	case err != nil:
 		t = &url.URL{Path: r.target}

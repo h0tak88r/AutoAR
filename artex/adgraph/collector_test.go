@@ -610,3 +610,11 @@ func FuzzRestore(f *testing.F) {
 		}
 	})
 }
+
+func TestJSONReaderNilReaderDoesNotPanic(t *testing.T) {
+	j := newJSONReader(&input{ctx: context.Background(), lim: Limits{}.withDefaults()}, nil)
+	_, err := j.token()
+	if err == nil || err.Error() != "it ends early" {
+		t.Fatalf("nil reader token error = %v, want %q", err, "it ends early")
+	}
+}

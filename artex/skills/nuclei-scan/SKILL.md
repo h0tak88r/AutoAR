@@ -5,9 +5,16 @@ description: "Invoke this skill to run nuclei template scans on an authorized, i
 
 # nuclei-scan: template detection under program-policy gates
 
+> **Worker image availability**: `nuclei` and `/opt/nuclei-templates` are baked
+> into the panel image (`Dockerfile`, pinned **v3.11.1** at
+> `/usr/local/bin/nuclei`), **not** into isolated worker containers
+> (`Dockerfile.worker`). Always check `command -v nuclei` first. If `nuclei` is
+> unavailable in the worker container, do not attempt to download or install it;
+> fall back to targeted checks with `RawHTTP`, `ffuf`, `curl`, or `python3`.
+
 nuclei (projectdiscovery/nuclei, pinned **v3.11.1** at `/usr/local/bin/nuclei`) matches a
 target against a large library of YAML templates and emits one structured JSON object per
-match. The community templates are **baked into the image** at `/opt/nuclei-templates`
+match. The community templates are **baked into the panel image** at `/opt/nuclei-templates`
 (pinned, pointed to by `NUCLEI_TEMPLATES_DIR`); nuclei does **not** fetch them at runtime.
 
 Use nuclei for **breadth** over known issues — a wide sweep that says "these template

@@ -117,7 +117,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	defer func() { p.noteReassessment(ctx, err) }()
 	// Here rather than in planOnce: the retry below shares the limits.
-	hooks = newPlannerRoleHooks(hooks, ts.WorkerWorkStarted)
+	role := newPlannerRoleHooks(hooks, ts.WorkerWorkStarted)
+	hooks = role
 	budgetRound := budgetRoundFrom(ctx)
 	if budgetRound.Meter != nil {
 		defer budgetRound.Meter.Finish()
@@ -146,6 +147,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	var reason string
 	for attempt := 0; attempt < 2; attempt++ {
+		role.newSession()
 		var met bool
 		met, reason, err = p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
 		if parentCtx.Err() != nil {

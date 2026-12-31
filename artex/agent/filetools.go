@@ -144,8 +144,12 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 	if tc != nil {
 		dir = tc.WorkingDir
 	}
-	if shared, input, ok := sharedDirCall(t.base, dir, in); ok {
+	if shared, input, ok := sharedDirCallForTool(t.base, dir, t.Name(), in); ok {
 		dir, in = shared, input
+	} else if uploads, input, ok := uploadsDirCall(t.base, dir, t.Name(), in); ok {
+		dir, in = uploads, input
+	} else if input, ok := sandboxOwnWorkDirCall(t.base, dir, t.Name(), in); ok {
+		in = input
 	} else if spill, ok := spillDirCall(ctx, t.base, t.Name(), in); ok {
 		dir = spill
 	}

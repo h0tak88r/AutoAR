@@ -15,15 +15,16 @@ import (
 // sessionServer is a Streamable HTTP MCP server that accepts only the session of
 // its last initialize and answers 404 to any other, as the spec requires.
 type sessionServer struct {
-	mu          sync.Mutex
-	inits       int
-	calls       int
-	live        string
-	initCode    int // status of the next initialize requests, 0 = accept
-	notifyCode  int // status of notifications/initialized, 0 = accept
-	deletedSIDs []string
-	stuck       bool
-	problems    []string
+	mu              sync.Mutex
+	inits           int
+	calls           int
+	live            string
+	initCode        int // status of the next initialize requests, 0 = accept
+	notifyCode      int // status of notifications/initialized, 0 = accept
+	deletedSIDs     []string
+	deletedVersions []string
+	stuck           bool
+	problems        []string
 }
 
 func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -31,6 +32,7 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if r.Method == http.MethodDelete {
 		s.deletedSIDs = append(s.deletedSIDs, r.Header.Get("Mcp-Session-Id"))
+		s.deletedVersions = append(s.deletedVersions, r.Header.Get("MCP-Protocol-Version"))
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -202,4 +204,75 @@ func TestFailedRenewalReleasesAllocatedSession(t *testing.T) {
 	if sid != "s1" {
 		t.Fatalf("client sessionID = %q, want s1", sid)
 	}
+}
+
+// If initial New() allocates a session but notifications/initialized fails,
+// the abandoned session is released with DELETE before New returns.
+func TestFailedInitReleasesAllocatedSession(t *testing.T) {
+	t.Run("notify failure deletes allocated session", func(t *testing.T) {
+		s := &sessionServer{notifyCode: http.StatusServiceUnavailable}
+		srv := newLocalMCPServer(t, s)
+		if _, err := New(context.Background(), "t", srv.URL, nil, false, 0); err == nil || !strings.Contains(err.Error(), "503") {
+			t.Fatalf("err = %v, want 503", err)
+		}
+		s.set(func() {
+			if len(s.deletedSIDs) != 1 || s.deletedSIDs[0] != "s1" {
+				t.Fatalf("deletedSIDs = %v, want [s1]", s.deletedSIDs)
+			}
+			if len(s.deletedVersions) != 1 || s.deletedVersions[0] != "2025-06-18" {
+				t.Fatalf("deletedVersions = %v, want [2025-06-18]", s.deletedVersions)
+			}
+		})
+	})
+
+	t.Run("init failure without session sends no DELETE", func(t *testing.T) {
+		s := &sessionServer{initCode: http.StatusServiceUnavailable}
+		srv := newLocalMCPServer(t, s)
+		if _, err := New(context.Background(), "t", srv.URL, nil, false, 0); err == nil || !strings.Contains(err.Error(), "503") {
+			t.Fatalf("err = %v, want 503", err)
+		}
+		s.set(func() {
+			if len(s.deletedSIDs) != 0 {
+				t.Fatalf("deletedSIDs = %v, want empty", s.deletedSIDs)
+			}
+		})
+	})
+
+	t.Run("canceled context during notify still releases allocated session", func(t *testing.T) {
+		deleted := make(chan string, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete {
+				select {
+				case deleted <- r.Header.Get("Mcp-Session-Id"):
+				default:
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			var q rpcRequest
+			_ = json.NewDecoder(r.Body).Decode(&q)
+			w.Header().Set("Content-Type", "application/json")
+			switch q.Method {
+			case "initialize":
+				w.Header().Set("Mcp-Session-Id", "s-cancel")
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}`, q.ID)
+			case "notifications/initialized":
+				cancel()
+				<-r.Context().Done()
+			}
+		}))
+		if _, err := New(ctx, "t", srv.URL, nil, false, 0); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		select {
+		case got := <-deleted:
+			if got != "s-cancel" {
+				t.Fatalf("deleted session = %q, want s-cancel", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for async DELETE of allocated session")
+		}
+	})
 }

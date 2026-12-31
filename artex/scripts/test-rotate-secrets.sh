@@ -67,6 +67,23 @@ if [ "$(cat "$D2/secret.key")" != "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
   echo "FAIL: secret.key overwritten after failed DB rotation" >&2
   exit 1
 fi
+# A failed rotation must say so plainly (keys unchanged, nothing rotated) and
+# point at the executable/schema compatibility prerequisite, preserving the
+# rotation command's exit status.
+if [ "$status" -ne 2 ]; then
+  echo "FAIL: expected the rotation command's exit status 2 to be preserved, got $status" >&2
+  exit 1
+fi
+if ! grep -q "key files were NOT replaced" "$TMP_ROOT/d2.log"; then
+  echo "FAIL: failed DB rotation did not report that the key files were not replaced" >&2
+  cat "$TMP_ROOT/d2.log" >&2
+  exit 1
+fi
+if ! grep -q "predates the database schema" "$TMP_ROOT/d2.log"; then
+  echo "FAIL: failed DB rotation did not name the executable/schema compatibility prerequisite" >&2
+  cat "$TMP_ROOT/d2.log" >&2
+  exit 1
+fi
 
 # 3. Succeeding component PG env rotation replaces both keys.
 D3="$TMP_ROOT/d3"
@@ -145,4 +162,19 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 
-echo "PASS: rotate-secrets.sh fail-closed, component-env, --files-only, and relative-path checks"
+# 7. --help states the executable/database compatibility prerequisite in both
+# directions: an older executable fails closed on a newer database, and a
+# newer executable turns rotation of an older database into a schema upgrade.
+bash scripts/rotate-secrets.sh --help > "$TMP_ROOT/help.log" 2>&1
+if ! grep -q "Compatibility: the selected executable must understand the database schema" "$TMP_ROOT/help.log"; then
+  echo "FAIL: --help does not state the executable/database compatibility prerequisite" >&2
+  cat "$TMP_ROOT/help.log" >&2
+  exit 1
+fi
+if ! grep -q "also a schema upgrade" "$TMP_ROOT/help.log"; then
+  echo "FAIL: --help does not state that a newer executable upgrades an older database" >&2
+  cat "$TMP_ROOT/help.log" >&2
+  exit 1
+fi
+
+echo "PASS: rotate-secrets.sh fail-closed, component-env, --files-only, relative-path, and compatibility-guidance checks"

@@ -252,7 +252,7 @@ func TestReportFindingImpactCheck(t *testing.T) {
 	ts.SetTaskID(task.ID)
 	ts.SetFindingRecorder(evidence.New(d, tr, t.TempDir()))
 	woken := 0
-	ts.SetNotifyFinding(func(int64, string) { woken++ })
+	ts.SetNotifyFinding(func(int64, string, bool) { woken++ })
 	report := func(class, path, refs string) actool.Result {
 		t.Helper()
 		return callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":%q,"name":"%s on %s","severity":"high","summary":"GET https://app.test%s","counterevidence":"tried two encodings"%s}`, class, class, path, path, refs))

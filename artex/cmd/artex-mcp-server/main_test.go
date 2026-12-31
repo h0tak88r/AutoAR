@@ -161,6 +161,10 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 			_, _ = w.Write([]byte(`{"task_mode":"coverage","open_count":2,"total_count":5}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings":
 			_, _ = w.Write([]byte(`{"findings":[{"id":9,"severity":"high"}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/9":
+			_, _ = w.Write([]byte(`{"id":"9","finding_id":"9","severity":"high","status":"pending"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/9/poc-bundle":
+			_, _ = w.Write([]byte(`{"bundle":{"schema":"artex.poc_bundle.v1","finding_id":9,"completeness":"narrative_only"},"repro_py":"# py","repro_sh":"# sh"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/9/retests":
 			_, _ = w.Write([]byte(`{"retests":[{"id":4,"finding_id":9,"status":"completed","verdict":"fixed"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/exploration/findings/retests/active":
@@ -213,12 +217,14 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		`{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"artex_create_task","arguments":{"description":"target https://app.test","goal":"audit api","company_ids":[1.5]}}}`,
 		`{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"artex_get_task_frontier","arguments":{"task_id":"12","limit":25}}}`,
 		`{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"artex_list_findings","arguments":{"task_id":"12"}}}`,
-		`{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
-		`{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"artex_list_finding_retests","arguments":{"finding_id":"9"}}}`,
-		`{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"artex_list_active_retests","arguments":{}}}`,
-		`{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"artex_set_finding_status","arguments":{"finding_id":"9","status":"risk_accepted"}}}`,
-		`{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
-		`{"jsonrpc":"2.0","id":28,"method":"unknown/method"}`,
+		`{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"artex_get_finding","arguments":{"finding_id":"9"}}}`,
+		`{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"artex_get_finding_poc_bundle","arguments":{"finding_id":"9"}}}`,
+		`{"jsonrpc":"2.0","id":25,"method":"tools/call","params":{"name":"artex_start_finding_retest","arguments":{"finding_id":"9","notes":"verify fix"}}}`,
+		`{"jsonrpc":"2.0","id":26,"method":"tools/call","params":{"name":"artex_list_finding_retests","arguments":{"finding_id":"9"}}}`,
+		`{"jsonrpc":"2.0","id":27,"method":"tools/call","params":{"name":"artex_list_active_retests","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"artex_set_finding_status","arguments":{"finding_id":"9","status":"risk_accepted"}}}`,
+		`{"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"artex_get_task","arguments":{"task_id":"../etc/passwd"}}}`,
+		`{"jsonrpc":"2.0","id":30,"method":"unknown/method"}`,
 		`{not-valid-json`,
 	}, "\n") + "\n"
 
@@ -228,9 +234,9 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	// 30 input lines minus 1 notification = 29 responses.
-	if len(lines) != 29 {
-		t.Fatalf("got %d responses, want 29:\n%s", len(lines), out.String())
+	// 32 input lines minus 1 notification = 31 responses.
+	if len(lines) != 31 {
+		t.Fatalf("got %d responses, want 31:\n%s", len(lines), out.String())
 	}
 
 	// Verify initialize.
@@ -240,6 +246,8 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 	// Verify tools/list exposes read/operator tools, exposes turbo defaulting to false, omits raw-length maxItems on company_ids, and never exposes approval bypass.
 	if !strings.Contains(lines[2], `"artex_get_task_frontier"`) ||
 		!strings.Contains(lines[2], `"artex_list_companies"`) ||
+		!strings.Contains(lines[2], `"artex_get_finding"`) ||
+		!strings.Contains(lines[2], `"artex_get_finding_poc_bundle"`) ||
 		!strings.Contains(lines[2], `"artex_list_finding_retests"`) ||
 		!strings.Contains(lines[2], `"artex_list_active_retests"`) ||
 		!strings.Contains(lines[2], `"artex_set_finding_status"`) ||
@@ -279,27 +287,34 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 			t.Errorf("expected invalid argument error at response %d, got %s", idx, lines[idx])
 		}
 	}
-	// Verify retest list responses return expected JSON without error.
-	if strings.Contains(lines[23], `"isError":true`) || !strings.Contains(lines[23], `\"verdict\":\"fixed\"`) {
-		t.Errorf("unexpected artex_list_finding_retests response: %s", lines[23])
+	// Verify artex_get_finding and artex_get_finding_poc_bundle returned expected JSON without error.
+	if strings.Contains(lines[22], `"isError":true`) || !strings.Contains(lines[22], `\"finding_id\":\"9\"`) {
+		t.Errorf("unexpected artex_get_finding response: %s", lines[22])
 	}
-	if strings.Contains(lines[24], `"isError":true`) || !strings.Contains(lines[24], `\"conversation_id\":12`) {
-		t.Errorf("unexpected artex_list_active_retests response: %s", lines[24])
+	if strings.Contains(lines[23], `"isError":true`) || !strings.Contains(lines[23], `\"artex.poc_bundle.v1\"`) {
+		t.Errorf("unexpected artex_get_finding_poc_bundle response: %s", lines[23])
+	}
+	// Verify retest list responses return expected JSON without error.
+	if strings.Contains(lines[25], `"isError":true`) || !strings.Contains(lines[25], `\"verdict\":\"fixed\"`) {
+		t.Errorf("unexpected artex_list_finding_retests response: %s", lines[25])
+	}
+	if strings.Contains(lines[26], `"isError":true`) || !strings.Contains(lines[26], `\"conversation_id\":12`) {
+		t.Errorf("unexpected artex_list_active_retests response: %s", lines[26])
 	}
 	// Verify artex_set_finding_status returned updated finding JSON without error.
-	if strings.Contains(lines[25], `"isError":true`) || !strings.Contains(lines[25], `\"risk_accepted\"`) {
-		t.Errorf("unexpected artex_set_finding_status response: %s", lines[25])
+	if strings.Contains(lines[27], `"isError":true`) || !strings.Contains(lines[27], `\"risk_accepted\"`) {
+		t.Errorf("unexpected artex_set_finding_status response: %s", lines[27])
 	}
 	// Verify path traversal task_id was rejected with isError:true and never hit HTTP server.
-	if !strings.Contains(lines[26], `"isError":true`) || !strings.Contains(lines[26], "positive integer") {
-		t.Errorf("expected invalid task_id error, got %s", lines[26])
+	if !strings.Contains(lines[28], `"isError":true`) || !strings.Contains(lines[28], "positive integer") {
+		t.Errorf("expected invalid task_id error, got %s", lines[28])
 	}
 	// Verify unknown method (-32601) and parse error (-32700).
-	if !strings.Contains(lines[27], `-32601`) {
-		t.Errorf("expected -32601, got %s", lines[27])
+	if !strings.Contains(lines[29], `-32601`) {
+		t.Errorf("expected -32601, got %s", lines[29])
 	}
-	if !strings.Contains(lines[28], `-32700`) {
-		t.Errorf("expected -32700, got %s", lines[28])
+	if !strings.Contains(lines[30], `-32700`) {
+		t.Errorf("expected -32700, got %s", lines[30])
 	}
 
 	mu.Lock()
@@ -345,6 +360,8 @@ func TestMCPStdioServeFullProtocolAndTools(t *testing.T) {
 		"POST /api/tasks",
 		"GET /api/tasks/12/coverage/frontier?limit=25",
 		"GET /api/exploration/findings?task=12",
+		"GET /api/exploration/findings/9",
+		"GET /api/exploration/findings/9/poc-bundle?format=json",
 		"POST /api/exploration/findings/9/retests",
 		"GET /api/exploration/findings/9/retests",
 		"GET /api/exploration/findings/retests/active",
@@ -1403,6 +1420,287 @@ func TestSetFindingStatusToolSchemaAndValidation(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[REDACTED]") {
 			t.Fatalf("Bearer token must be redacted with [REDACTED]: %q", err.Error())
+		}
+	})
+}
+
+func TestFindingGetAndPoCBundleToolSchemaAndValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("schemas and read-only annotations", func(t *testing.T) {
+		t.Parallel()
+		client, err := newAPIClient("http://127.0.0.1:8787", "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+		byName := make(map[string]mcpTool, len(srv.tools))
+		for _, tool := range srv.tools {
+			byName[tool.Name] = tool
+		}
+
+		getTool, ok := byName["artex_get_finding"]
+		if !ok {
+			t.Fatal("artex_get_finding missing from tools list")
+		}
+		if !getTool.Annotations.ReadOnlyHint || getTool.Annotations.DestructiveHint {
+			t.Fatalf("artex_get_finding annotations = %+v, want readOnly=true destructive=false", getTool.Annotations)
+		}
+		if addl, ok := getTool.InputSchema["additionalProperties"].(bool); !ok || addl {
+			t.Fatalf("artex_get_finding additionalProperties = %#v, want false", getTool.InputSchema["additionalProperties"])
+		}
+		getProps, _ := getTool.InputSchema["properties"].(map[string]any)
+		if len(getProps) != 2 {
+			t.Fatalf("artex_get_finding properties = %#v, want 2 keys", getProps)
+		}
+		if p, _ := getProps["finding_id"].(map[string]any); p["type"] != "string" {
+			t.Fatalf("artex_get_finding finding_id = %#v, want string", p)
+		}
+		if p, _ := getProps["context_task"].(map[string]any); p["type"] != "string" {
+			t.Fatalf("artex_get_finding context_task = %#v, want string", p)
+		}
+		if req, _ := getTool.InputSchema["required"].([]string); !slices.Equal(req, []string{"finding_id"}) {
+			t.Fatalf("artex_get_finding required = %#v, want [finding_id]", req)
+		}
+
+		pocTool, ok := byName["artex_get_finding_poc_bundle"]
+		if !ok {
+			t.Fatal("artex_get_finding_poc_bundle missing from tools list")
+		}
+		if !pocTool.Annotations.ReadOnlyHint || pocTool.Annotations.DestructiveHint {
+			t.Fatalf("artex_get_finding_poc_bundle annotations = %+v, want readOnly=true destructive=false", pocTool.Annotations)
+		}
+		if addl, ok := pocTool.InputSchema["additionalProperties"].(bool); !ok || addl {
+			t.Fatalf("artex_get_finding_poc_bundle additionalProperties = %#v, want false", pocTool.InputSchema["additionalProperties"])
+		}
+		pocProps, _ := pocTool.InputSchema["properties"].(map[string]any)
+		if len(pocProps) != 3 {
+			t.Fatalf("artex_get_finding_poc_bundle properties = %#v, want 3 keys", pocProps)
+		}
+		fmtProp, _ := pocProps["format"].(map[string]any)
+		if fmtProp["type"] != "string" {
+			t.Fatalf("artex_get_finding_poc_bundle format = %#v, want string", fmtProp)
+		}
+		enumVals, _ := fmtProp["enum"].([]string)
+		if !slices.Equal(enumVals, validPoCBundleFormats) || slices.Contains(enumVals, "zip") {
+			t.Fatalf("artex_get_finding_poc_bundle format enum = %#v, want %#v without zip", enumVals, validPoCBundleFormats)
+		}
+		if req, _ := pocTool.InputSchema["required"].([]string); !slices.Equal(req, []string{"finding_id"}) {
+			t.Fatalf("artex_get_finding_poc_bundle required = %#v, want [finding_id]", req)
+		}
+	})
+
+	t.Run("happy paths construct canonical requests", func(t *testing.T) {
+		t.Parallel()
+		var (
+			mu       sync.Mutex
+			requests []string
+		)
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			requests = append(requests, r.Method+" "+r.URL.RequestURI())
+			mu.Unlock()
+			switch r.URL.Query().Get("format") {
+			case "python":
+				w.Header().Set("Content-Type", "text/x-python; charset=utf-8")
+				_, _ = w.Write([]byte("#!/usr/bin/env python3\nprint('ok')\n"))
+			case "shell":
+				w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+				_, _ = w.Write([]byte("#!/usr/bin/env sh\necho ok\n"))
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			}
+		}))
+		defer ts.Close()
+
+		client, err := newAPIClient(ts.URL, "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+
+		cases := []struct {
+			tool string
+			args string
+			want string
+		}{
+			{tool: "artex_get_finding", args: `{"finding_id":" 42 "}`, want: "GET /api/exploration/findings/42"},
+			{tool: "artex_get_finding", args: `{"finding_id":"42","context_task":" 7 "}`, want: "GET /api/exploration/findings/42?context_task=7"},
+			{tool: "artex_get_finding_poc_bundle", args: `{"finding_id":"42"}`, want: "GET /api/exploration/findings/42/poc-bundle?format=json"},
+			{tool: "artex_get_finding_poc_bundle", args: `{"finding_id":"42","format":"json"}`, want: "GET /api/exploration/findings/42/poc-bundle?format=json"},
+			{tool: "artex_get_finding_poc_bundle", args: `{"finding_id":"42","format":"python","context_task":"7"}`, want: "GET /api/exploration/findings/42/poc-bundle?context_task=7&format=python"},
+			{tool: "artex_get_finding_poc_bundle", args: `{"finding_id":"42","format":"shell"}`, want: "GET /api/exploration/findings/42/poc-bundle?format=shell"},
+		}
+		for _, tc := range cases {
+			if _, err := srv.callTool(context.Background(), tc.tool, json.RawMessage(tc.args)); err != nil {
+				t.Fatalf("%s(%s) unexpected error: %v", tc.tool, tc.args, err)
+			}
+		}
+
+		mu.Lock()
+		got := slices.Clone(requests)
+		mu.Unlock()
+		want := make([]string, len(cases))
+		for i, tc := range cases {
+			want[i] = tc.want
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("requests = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("invalid arguments rejected client-side without hitting API", func(t *testing.T) {
+		t.Parallel()
+		var calls atomic.Int32
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer ts.Close()
+
+		client, err := newAPIClient(ts.URL, "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+
+		badCases := []struct {
+			name    string
+			tool    string
+			args    json.RawMessage
+			wantErr string
+		}{
+			// artex_get_finding
+			{name: "get_nil_args", tool: "artex_get_finding", args: nil, wantErr: "invalid finding_id"},
+			{name: "get_empty_obj", tool: "artex_get_finding", args: json.RawMessage(`{}`), wantErr: "invalid finding_id"},
+			{name: "get_null_args", tool: "artex_get_finding", args: json.RawMessage(`null`), wantErr: "expected JSON object"},
+			{name: "get_array_args", tool: "artex_get_finding", args: json.RawMessage(`[]`), wantErr: "expected JSON object"},
+			{name: "get_scalar_args", tool: "artex_get_finding", args: json.RawMessage(`"42"`), wantErr: "expected JSON object"},
+			{name: "get_null_finding_id", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":null}`), wantErr: "invalid finding_id"},
+			{name: "get_zero_finding_id", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":"0"}`), wantErr: "positive integer"},
+			{name: "get_traversal_finding_id", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":"../9"}`), wantErr: "positive integer"},
+			{name: "get_numeric_finding_id", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":9}`), wantErr: "invalid arguments"},
+			{name: "get_null_context_task", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":"9","context_task":null}`), wantErr: "invalid context_task"},
+			{name: "get_blank_context_task", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":"9","context_task":"   "}`), wantErr: "invalid context_task"},
+			{name: "get_query_context_task", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":"9","context_task":"7&x=1"}`), wantErr: "invalid context_task"},
+			{name: "get_numeric_context_task", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":"9","context_task":7}`), wantErr: "invalid arguments"},
+			{name: "get_case_variant_key", tool: "artex_get_finding", args: json.RawMessage(`{"Finding_ID":"9"}`), wantErr: "unknown field"},
+			{name: "get_duplicate_key", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":"9","finding_id":"10"}`), wantErr: "duplicate field"},
+			{name: "get_unknown_field", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":"9","extra":"x"}`), wantErr: "unknown field"},
+			{name: "get_trailing_json", tool: "artex_get_finding", args: json.RawMessage(`{"finding_id":"9"}{}`), wantErr: "trailing JSON"},
+
+			// artex_get_finding_poc_bundle
+			{name: "poc_nil_args", tool: "artex_get_finding_poc_bundle", args: nil, wantErr: "invalid finding_id"},
+			{name: "poc_null_args", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`null`), wantErr: "expected JSON object"},
+			{name: "poc_array_args", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`[]`), wantErr: "expected JSON object"},
+			{name: "poc_null_finding_id", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":null}`), wantErr: "invalid finding_id"},
+			{name: "poc_path_finding_id", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9/poc-bundle"}`), wantErr: "positive integer"},
+			{name: "poc_null_format", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","format":null}`), wantErr: "invalid format"},
+			{name: "poc_empty_format", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","format":""}`), wantErr: "invalid format"},
+			{name: "poc_padded_format", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","format":" json "}`), wantErr: "invalid format"},
+			{name: "poc_uppercase_format", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","format":"JSON"}`), wantErr: "invalid format"},
+			{name: "poc_zip_format", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","format":"zip"}`), wantErr: "invalid format"},
+			{name: "poc_unknown_format", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","format":"yaml"}`), wantErr: "invalid format"},
+			{name: "poc_numeric_format", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","format":1}`), wantErr: "invalid arguments"},
+			{name: "poc_null_context_task", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","context_task":null}`), wantErr: "invalid context_task"},
+			{name: "poc_zero_context_task", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","context_task":"0"}`), wantErr: "invalid context_task"},
+			{name: "poc_case_variant_format_key", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","Format":"json"}`), wantErr: "unknown field"},
+			{name: "poc_unicode_duplicate_key", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","\u0066ormat":"json","format":"python"}`), wantErr: "duplicate field"},
+			{name: "poc_unknown_field", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9","include_zip":true}`), wantErr: "unknown field"},
+			{name: "poc_trailing_json", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{"finding_id":"9"} null`), wantErr: "trailing JSON"},
+			{name: "poc_malformed_json", tool: "artex_get_finding_poc_bundle", args: json.RawMessage(`{`), wantErr: "invalid arguments"},
+		}
+		for _, tc := range badCases {
+			_, err := srv.callTool(context.Background(), tc.tool, tc.args)
+			if err == nil {
+				t.Errorf("%s: %s(%s) succeeded, want error containing %q", tc.name, tc.tool, string(tc.args), tc.wantErr)
+				continue
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("%s: err = %q, want substring %q", tc.name, err.Error(), tc.wantErr)
+			}
+		}
+
+		for _, tc := range []struct {
+			name    string
+			reqLine string
+			wantSub string
+		}{
+			{
+				name:    "serve_get_finding_null_context_task",
+				reqLine: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"artex_get_finding","arguments":{"finding_id":"9","context_task":null}}}`,
+				wantSub: "invalid context_task",
+			},
+			{
+				name:    "serve_poc_bundle_zip_rejected",
+				reqLine: `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"artex_get_finding_poc_bundle","arguments":{"finding_id":"9","format":"zip"}}}`,
+				wantSub: "invalid format",
+			},
+		} {
+			var out bytes.Buffer
+			if err := srv.serve(context.Background(), strings.NewReader(tc.reqLine+"\n"), &out); err != nil {
+				t.Fatalf("%s: serve failed: %v", tc.name, err)
+			}
+			if !strings.Contains(out.String(), `"isError":true`) || !strings.Contains(out.String(), tc.wantSub) {
+				t.Fatalf("%s: got %s, want isError=true containing %q", tc.name, out.String(), tc.wantSub)
+			}
+		}
+
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("HTTP server received %d calls for invalid inputs, want 0", got)
+		}
+	})
+
+	t.Run("512 KiB truncation fails closed and 404/500 redacts token", func(t *testing.T) {
+		t.Parallel()
+		const secret = "artex-poc-secret-token-777"
+		makePayload := func(totalLen int) []byte {
+			prefix := `{"id":"9","data":"`
+			suffix := `"}`
+			return []byte(prefix + strings.Repeat("a", totalLen-len(prefix)-len(suffix)) + suffix)
+		}
+		exactPayload := makePayload(maxHTTPBodyBytes)
+		overPayload := makePayload(maxHTTPBodyBytes + 1)
+
+		var mode atomic.Int32 // 0=exact, 1=over, 2=404
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch mode.Load() {
+			case 1:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(overPayload)
+			case 2:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"missing ` + secret + `"}`))
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(exactPayload)
+			}
+		}))
+		defer ts.Close()
+
+		client, err := newAPIClient(ts.URL, secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := newMCPServer(client)
+
+		for _, tool := range []string{"artex_get_finding", "artex_get_finding_poc_bundle"} {
+			mode.Store(0)
+			out, err := srv.callTool(context.Background(), tool, json.RawMessage(`{"finding_id":"9"}`))
+			if err != nil || len(out) != maxHTTPBodyBytes {
+				t.Fatalf("%s exact 512 KiB: len=%d err=%v", tool, len(out), err)
+			}
+			mode.Store(1)
+			_, err = srv.callTool(context.Background(), tool, json.RawMessage(`{"finding_id":"9"}`))
+			if err == nil || !strings.Contains(err.Error(), "truncated") {
+				t.Fatalf("%s >512 KiB err = %v, want truncated error", tool, err)
+			}
+			mode.Store(2)
+			_, err = srv.callTool(context.Background(), tool, json.RawMessage(`{"finding_id":"9"}`))
+			if err == nil || !strings.Contains(err.Error(), "HTTP 404") || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[REDACTED]") {
+				t.Fatalf("%s 404 err = %v, want HTTP 404 with redacted token", tool, err)
+			}
 		}
 	})
 }

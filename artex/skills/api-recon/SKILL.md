@@ -60,6 +60,13 @@ This skill **only performs API / parameter-surface reconnaissance**; it is not t
 | **coverage** | browser + `preload.js` | Clicking tabs/modals/tables for deeper feature coverage |
 | **both** | depth then coverage | Most complete, most time-consuming |
 
+> **Worker image availability**: Static Phase 1 (`harvest_static.py`) runs with
+> Python 3 inside isolated worker containers (`Dockerfile.worker`), whereas
+> Node/Puppeteer (`runtime_harvest.js`) is not shipped in `Dockerfile.worker`.
+> Check `command -v node` before starting the Node runtime harness; when absent,
+> run Phase 1 static harvest plus Shared Browser or recorded traffic inspection
+> instead of installing Node packages in the worker.
+
 **Parameter methodology** (no universal script): paths via harvest/regex; parameters via **anchor window expansion + UI binding chains + multi-sample diff + error-driven inference** (grep recipes in [reference.md](reference.md) section J).
 
 ---

@@ -40,6 +40,43 @@ requires opting in to content capture. Exporting model reasoning also requires
 `ARTEX_OTEL_CAPTURE_REASONING=true`. The LLM call spans omit prompt text. See the
 [OpenTelemetry settings](OPS.md#2-configuration-precedence).
 
+## Optional side-question expiry
+
+By default, ARTEX keeps side-question sessions indefinitely. Read
+`side_question_retention_days` with `GET /api/settings`. To expire inactive
+sessions after 30 days, send `{"side_question_retention_days":30}` to
+`PUT /api/settings`. The API accepts whole numbers from 0 to 36500.
+Set it to 0 to stop expiry. Missing, unreadable or invalid settings also
+disable expiry.
+
+The server checks at startup and hourly, in batches of up to 50 sessions
+and at most 40 batches per sweep. Each batch reads the current setting.
+A session expires only when its last activity and every request are **older**
+than the window (24 hours per day). The server skips sessions with running
+requests or checkpoints waiting to be saved in that server process. If a
+checkpoint arrives before the final check, the server rolls back the batch
+and retries within the same 40-batch limit. Once a session passes that check,
+a new checkpoint for it waits for the transaction to finish. After a successful
+deletion, the new checkpoint starts a fresh session without the old history.
+New parent checkpoints, replay summaries, request updates and
+clearing history count as activity. Opening the panel, paging through history,
+submitting a question or connecting to its event stream also refreshes the
+session. The server records access at most once every five minutes. To give
+even an unrecorded access the full retention window, cleanup allows five
+extra minutes after the recorded session timestamp. Background history
+preloads and polling do not refresh it. Legacy rows without timestamps get
+a full window from their first inspection by an enabled sweep.
+
+Expiry deletes the session, including its context snapshot and replay
+summaries, and cascades to all its question and answer rows. The parent
+chat or task remains. Run the main agent again to create a new checkpoint
+before asking another side question. Expiry leaves model-call records,
+usage, transcripts, backups and existing task archives intact. Save any
+request IDs needed to locate model-call records before enabling expiry.
+Restoring a task archive starts a fresh window for its side questions.
+A database backup can restore old timestamps and the saved setting, so
+check both before restarting the server after a database restore.
+
 ## Deleting and retaining records
 
 The model-call tables have no built-in age-based expiry. Stop the relevant task
@@ -69,7 +106,11 @@ records or files.
 - **Side questions.** Deleting the parent task or standalone chat removes its
   side-question session and request rows. **Clear history** in the side-question
   panel removes the question and answer rows and resets the replay summaries.
-  The latest parent context snapshot stays in the session row.
+  The latest parent context snapshot stays in the session row. The panel
+  sends the last question ID it displayed as `latest`. If history changed
+  to a different last question, the server returns 409 and leaves the new
+  history and any active answer alone. Older clients that omit `latest`
+  still clear the entire history.
 - **Side-question model-call records.** When recording is enabled, task side
   questions are included in the task's `llm_records` rows. For standalone chats,
   the side-question calls use `exp0-btw-<request-id>` as the `session_id` and

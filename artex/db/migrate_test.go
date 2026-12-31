@@ -384,6 +384,41 @@ func openScratchMigratedDB(t *testing.T, suffix string) *DB {
 	return d
 }
 
+// validateTestDSNDatabase returns the database pgx will actually connect to
+// and rejects query overrides (including whitespace-padded keys) that can
+// redirect scratch plumbing at a shared database.
+func validateTestDSNDatabase(dsn string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil || strings.Trim(u.Path, "/") == "" {
+		return "", fmt.Errorf("invalid PostgreSQL test DSN URL")
+	}
+	for key := range u.Query() {
+		if k := strings.ToLower(strings.TrimSpace(key)); k == "dbname" || k == "database" {
+			return "", fmt.Errorf("PostgreSQL test DSN must not use dbname/database query overrides")
+		}
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return "", fmt.Errorf("invalid PostgreSQL test DSN")
+	}
+	want := strings.TrimPrefix(u.Path, "/")
+	if cfg.Database != want {
+		return "", fmt.Errorf("PostgreSQL test DSN database selection does not match its URL path")
+	}
+	return want, nil
+}
+
+func assertDSNDatabase(t *testing.T, dsn, want string) {
+	t.Helper()
+	got, err := validateTestDSNDatabase(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("test DSN selects database %q, want %q", got, want)
+	}
+}
+
 // openScratchMigratedDBWithDSN is like openScratchMigratedDB and also returns
 // the cloned database's DSN for tests that open additional connections to it.
 func openScratchMigratedDBWithDSN(t *testing.T, suffix string) (string, *DB) {
@@ -391,14 +426,23 @@ func openScratchMigratedDBWithDSN(t *testing.T, suffix string) (string, *DB) {
 	if !validScratchSuffixRE.MatchString(suffix) {
 		t.Fatalf("invalid scratch database suffix %q", suffix)
 	}
-	u, err := url.Parse(testDSN(t))
+	baseDSN := testDSN(t)
+	u, err := url.Parse(baseDSN)
 	if err != nil || strings.Trim(u.Path, "/") == "" {
 		t.Skipf("DSN has no database name — skipping")
 	}
+	baseName, err := validateTestDSNDatabase(baseDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := uniqueScratchDBName(baseName, suffix)
+	targetURL := *u
+	targetURL.Path = "/" + name
+	dsn := targetURL.String()
+	assertDSNDatabase(t, dsn, name)
 	// Acquire the concurrency slot before registering DB cleanups so LIFO
 	// t.Cleanup closes pools and drops the database before releasing the slot.
 	scratchTestSlots.acquire(t)
-	name := uniqueScratchDBName(strings.TrimPrefix(u.Path, "/"), suffix)
 	admin, err := cloneScratchMigratedDB(u, name)
 	if err != nil {
 		var skipErr *scratchSkipError
@@ -415,9 +459,6 @@ func openScratchMigratedDBWithDSN(t *testing.T, suffix string) (string, *DB) {
 		_ = admin.Close()
 	})
 
-	targetURL := *u
-	targetURL.Path = "/" + name
-	dsn := targetURL.String()
 	startupDSN := withConnectTimeout(dsn, StartupConnectTimeout())
 	sqlDB, err := sql.Open("pgx", startupDSN)
 	if err != nil {
@@ -433,6 +474,10 @@ func openScratchMigratedDBWithDSN(t *testing.T, suffix string) (string, *DB) {
 	}
 	d := &DB{DB: sqlDB}
 	t.Cleanup(func() { _ = d.Close() })
+	var actual string
+	if err := d.QueryRow(`SELECT current_database()`).Scan(&actual); err != nil || actual != name {
+		t.Fatalf("scratch database isolation: connected to %q, want %q: %v", actual, name, err)
+	}
 	return dsn, d
 }
 
@@ -443,17 +488,28 @@ func scratchDSN(t *testing.T, suffix string) string {
 	if !validScratchSuffixRE.MatchString(suffix) {
 		t.Fatalf("invalid scratch database suffix %q", suffix)
 	}
-	u, err := url.Parse(testDSN(t))
+	baseDSN := testDSN(t)
+	u, err := url.Parse(baseDSN)
 	if err != nil || strings.Trim(u.Path, "/") == "" {
 		t.Skipf("DSN has no database name — skipping")
 	}
+	baseName, err := validateTestDSNDatabase(baseDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := uniqueScratchDBName(baseName, suffix)
+	targetURL := *u
+	targetURL.Path = "/" + name
+	targetDSN := targetURL.String()
+	assertDSNDatabase(t, targetDSN, name)
+	admin := *u
+	admin.Path = "/postgres"
+	adminDSN := admin.String()
+	assertDSNDatabase(t, adminDSN, "postgres")
 	// Acquire the concurrency slot before registering DB cleanups so LIFO
 	// t.Cleanup closes pools and drops the database before releasing the slot.
 	scratchTestSlots.acquire(t)
-	name := uniqueScratchDBName(strings.TrimPrefix(u.Path, "/"), suffix)
-	admin := *u
-	admin.Path = "/postgres"
-	conn, err := sql.Open("pgx", withConnectTimeout(admin.String(), StartupConnectTimeout()))
+	conn, err := sql.Open("pgx", withConnectTimeout(adminDSN, StartupConnectTimeout()))
 	if err != nil {
 		SkipPGUnavailable(t, err)
 	}
@@ -478,7 +534,8 @@ func scratchDSN(t *testing.T, suffix string) string {
 		conn.Close()
 	})
 	u.Path = "/" + name
-	return u.String()
+	assertDSNDatabase(t, u.String(), name)
+	return targetDSN
 }
 
 // withEmbedded returns the embedded migrations plus extra files.

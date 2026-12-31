@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
 import { ArrowUpIcon, MessageCircleQuestionIcon, SquareIcon, Trash2Icon, XIcon } from "lucide-react";
 
@@ -16,6 +16,7 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -59,7 +60,6 @@ function SidePanel({
   composerLayout: ComposerLayout;
 }) {
   const inlineComposer = composerLayout === "inline";
-  const [confirm, setConfirm] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const getViewport = useCallback(() => viewport.current, []);
@@ -92,15 +92,33 @@ function SidePanel({
           </p>
           <p className="truncate text-muted-foreground text-xs">{label}</p>
         </div>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={() => setConfirm(true)}
-          disabled={!side.items.length || side.busy}
-          aria-label={t("Clear side-question history")}
-        >
-          <Trash2Icon />
-        </Button>
+        {/* Expiry or another tab can replace the history while the dialog is open. */}
+        <AlertDialog key={tail?.id}>
+          <AlertDialogTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={!side.items.length || side.busy}
+              aria-label={t("Clear side-question history")}
+            >
+              <Trash2Icon />
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("Clear side-question history?")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {t(
+                  "Deletes this agent's side Q&A and stops any answer still being generated. The main session and context snapshot are kept.",
+                )}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
+              <AlertDialogAction onClick={() => void side.clear()}>{t("Clear history")}</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
         <Button
           variant="ghost"
           size="icon-sm"
@@ -239,22 +257,6 @@ function SidePanel({
           {t("Standalone Q&A · No tool execution")}
         </div>
       )}
-      <AlertDialog open={confirm} onOpenChange={setConfirm}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("Clear side-question history?")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(
-                "Deletes this agent's side Q&A and stops any answer still being generated. The main session and context snapshot are kept.",
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void side.clear()}>{t("Clear history")}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </section>
   );
 }

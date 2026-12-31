@@ -80,6 +80,7 @@ type elfSpec struct {
 
 	interp   string
 	needed   []string
+	rpath    *string
 	runpath  *string
 	soname   string
 	imports  []string
@@ -203,6 +204,9 @@ func (s elfSpec) build() []byte {
 		tag := func(t elf.DynTag, v uint64) { d.ptr(uint64(t), v) }
 		for _, lib := range s.needed {
 			tag(elf.DT_NEEDED, uint64(strs.add(lib)))
+		}
+		if s.rpath != nil {
+			tag(elf.DT_RPATH, uint64(strs.add(*s.rpath)))
 		}
 		if s.runpath != nil {
 			tag(elf.DT_RUNPATH, uint64(strs.add(*s.runpath)))

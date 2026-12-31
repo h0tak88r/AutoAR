@@ -317,6 +317,9 @@ func TestRawHTTPWAFDifferentialRejectsNestedCalibrationModes(t *testing.T) {
 	}
 }
 
+// Every worker prompt carries the block.
+const maxTrafficBlockBytes = 5000
+
 func TestWAFDifferentialSchemaAndWorkerGuidance(t *testing.T) {
 	t.Parallel()
 	schema := wafDifferentialSchema()
@@ -342,6 +345,16 @@ func TestWAFDifferentialSchemaAndWorkerGuidance(t *testing.T) {
 	block := workerTrafficBlock(true)
 	if !strings.Contains(block, "waf_differential") || !strings.Contains(block, "403/406") || !strings.Contains(block, "curl") {
 		t.Fatalf("worker traffic block missing WAF guidance: %q", block)
+	}
+	_, acl, ok := strings.Cut(block, "Also for 403/ACL: ")
+	acl, _, _ = strings.Cut(acl, "\n")
+	for _, name := range []string{"X-Original-URL", "X-Rewrite-URL", "X-Forwarded-For", "..;/", "%2e"} {
+		if !ok || !strings.Contains(acl, name) {
+			t.Errorf("the WAF bullet does not name %s: %q", name, acl)
+		}
+	}
+	if n := len(block); n > maxTrafficBlockBytes {
+		t.Errorf("the worker traffic block has %d bytes, more than %d", n, maxTrafficBlockBytes)
 	}
 	if workerTrafficBlock(false) != "" {
 		t.Fatal("worker traffic block must stay empty when recording is off")

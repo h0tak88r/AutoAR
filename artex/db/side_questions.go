@@ -13,6 +13,7 @@ import (
 )
 
 var ErrSideBusy = errors.New("the current session already has a side question being answered")
+var ErrSideHistoryChanged = errors.New("side-question history changed, please review it before clearing")
 var ErrSideParentGone = errors.New("the side question's parent session has been deleted or archived")
 
 // Lock the real parent before the side session, also covering soft task/intent
@@ -198,13 +199,43 @@ WHERE r.id=$1 AND r.status='running' AND r.sequence<$5 AND EXISTS(SELECT 1 FROM 
 }
 
 func (d *DB) ClearSideHistory(ctx context.Context, key string) error {
+	return d.ClearSideHistoryIfLatest(ctx, key, "")
+}
+
+// ClearSideHistoryIfLatest protects a confirmation made before history was
+// replaced. Older clients omit latest and keep unconditional clear semantics.
+func (d *DB) ClearSideHistoryIfLatest(ctx context.Context, key, latest string) error {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE side_question_sessions SET generation=generation+1,memory='{}' WHERE session_key=$1`, key); err != nil {
+	result, err := tx.ExecContext(ctx, `UPDATE side_question_sessions SET generation=generation+1,memory='{}' WHERE session_key=$1`, key)
+	if err != nil {
 		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		if latest != "" {
+			return ErrSideHistoryChanged
+		}
+		return nil
+	}
+	// Read after taking the same session lock as StartSideRequest. A mismatch
+	// rolls back the generation, memory and activity timestamp together.
+	if latest != "" {
+		var id string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM side_question_requests
+WHERE session_key=$1 ORDER BY ordinal DESC LIMIT 1`, key).Scan(&id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if id != latest {
+			return ErrSideHistoryChanged
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM side_question_requests WHERE session_key=$1`, key); err != nil {
 		return err

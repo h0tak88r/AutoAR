@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BuildingIcon,
   ChevronLeftIcon,
@@ -19,6 +20,8 @@ import {
 import { toast } from "sonner";
 
 import { AssetDslSearch } from "@/components/asset-dsl-search";
+import { ChangedElsewhereNotice } from "@/components/changed-elsewhere-notice";
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { ScopeTextEditor } from "@/components/scope-text-editor";
 import {
   AlertDialog,
@@ -59,10 +62,14 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
+import { useSyncedText } from "@/hooks/use-synced-text";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { httpHref } from "@/lib/http-href";
+import { refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
+import { useFreshRead } from "@/lib/query/use-fresh-read";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -121,21 +128,14 @@ export default function AssetsPage() {
   const tab = urlTab;
   const { query } = state.filters;
   const { page, size } = state.pagination;
-  const { items: rows, total, loading, loaded } = state.list;
-  const { rowsTab, dslError, refreshKey } = state.listInfo;
-  const { companies, counts } = state.meta;
-  const assetsRequestRef = React.useRef(0);
+  const queryClient = useQueryClient();
 
   // asset selection & delete
   const selected = state.selection;
-  const { ids: deleteIds, open: deleteOpen, deleting } = state.assetDelete;
+  const { ids: deleteIds, open: deleteOpen } = state.assetDelete;
 
   // company delete
-  const {
-    target: companyDeleteTarget,
-    deleteAssets: companyDeleteAssets,
-    deleting: companyDeleting,
-  } = state.companyDelete;
+  const { target: companyDeleteTarget, deleteAssets: companyDeleteAssets } = state.companyDelete;
 
   // Stable callbacks with the setter signatures the children expect.
   const setQuery = React.useCallback((q: string) => dispatch({ type: "queryChanged", query: q }), []);
@@ -149,106 +149,104 @@ export default function AssetsPage() {
   );
 
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
-  const loadMeta = React.useCallback(() => {
-    api
-      .companies()
-      .then((c) => dispatch({ type: "companiesLoaded", companies: c }))
-      .catch(() => {
-        /* Keep the last successful company snapshot on a transient failure. */
-      });
-    api
-      .assetCounts()
-      .then((c) => dispatch({ type: "countsLoaded", counts: c }))
-      .catch(() => {
-        /* Keep the last successful counters on a transient failure. */
-      });
-  }, []);
+  const companiesQuery = useQuery({ queryKey: queryKeys.companies(), queryFn: api.companies });
+  const companies = companiesQuery.data ?? [];
+  const companiesFresh = useFreshRead(queryKeys.companies(), { silent: true });
+  const companiesReady = companiesFresh && !companiesQuery.isFetching;
+  const companiesNotice = companiesQuery.isError && (
+    <ReadErrorNotice error={companiesQuery.error} onRetry={() => void companiesQuery.refetch()} />
+  );
+  const counts = useQuery({ queryKey: queryKeys.assetCounts(), queryFn: () => api.assetCounts() }).data ?? {};
 
   // Manual refresh: reload counts/companies and re-fetch the current page.
   const refresh = React.useCallback(() => {
-    loadMeta();
-    dispatch({ type: "refreshRequested" });
-  }, [loadMeta]);
+    void refreshQueries(queryClient, { queryKey: queryKeys.companies() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.assetCounts() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.assetsAll() });
+    void refreshQueries(queryClient, { queryKey: queryKeys.searchAssetsAll() });
+    dispatch({ type: "selection/cleared" });
+  }, [queryClient]);
 
-  const confirmDelete = async () => {
-    dispatch({ type: "assetDeleteStarted" });
-    try {
-      const res = await api.deleteAssets(deleteIds);
+  const assetDeletion = useMutation({
+    mutationFn: (ids: number[]) => api.deleteAssets(ids),
+    onSuccess: (res) => {
       toast.success(t("Deleted {count} assets", { count: res.deleted }));
       dispatch({ type: "selection/cleared" });
       refresh();
-    } catch (e) {
-      toast.error(t("Delete failed: {error}", { error: String((e as Error)?.message ?? e) }));
-    } finally {
-      dispatch({ type: "assetDeleteFinished" });
-    }
-  };
+    },
+    onError: (e) => toast.error(t("Delete failed: {error}", { error: String(e?.message ?? e) })),
+    onSettled: () => dispatch({ type: "assetDeleteChanged", patch: { open: false } }),
+  });
+  const deleting = assetDeletion.isPending;
 
-  const confirmDeleteCompany = async () => {
-    if (!companyDeleteTarget) return;
-    dispatch({ type: "companyDeleteStarted" });
-    try {
-      const res = await api.deleteCompany(companyDeleteTarget.id, companyDeleteAssets);
+  const companyDeletion = useMutation({
+    mutationFn: ({ company, deleteAssets }: { company: Company; deleteAssets: boolean }) =>
+      api.deleteCompany(company.id, deleteAssets),
+    onSuccess: (res, { deleteAssets }) => {
       const msg =
-        companyDeleteAssets && res.assets_deleted > 0
+        deleteAssets && res.assets_deleted > 0
           ? t("Company deleted, along with {count} assets", { count: res.assets_deleted })
           : t("Company deleted");
       toast.success(msg);
       refresh();
-    } catch (e) {
-      toast.error(t("Delete failed: {error}", { error: String((e as Error)?.message ?? e) }));
-    } finally {
-      dispatch({ type: "companyDeleteFinished" });
-    }
-  };
+    },
+    onError: (e) => toast.error(t("Delete failed: {error}", { error: String(e?.message ?? e) })),
+    onSettled: () => dispatch({ type: "companyDeleteDismissed" }),
+  });
+  const companyDeleting = companyDeletion.isPending;
 
-  React.useEffect(() => {
-    loadMeta();
-  }, [loadMeta]);
-
-  // Switching tabs resets query + page + selection, and tab, size and query changes reset the page,
-  // inside the reducer. The company switcher lives outside it, so its page reset stays here.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a company change intentionally resets server pagination.
-  React.useEffect(() => dispatch({ type: "pagination/pageChanged", page: 0 }), [companyId]);
+  const [shownCompany, setShownCompany] = React.useState(companyId);
+  if (shownCompany !== companyId) {
+    setShownCompany(companyId);
+    dispatch({ type: "companyChanged" });
+  }
 
   const dslMode = query.trim() !== "";
 
   // Server-side paginated page loader for the active data tab (company tab excluded).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey is an explicit manual-reload trigger.
+  const params = { tab, size, offset: page * size, companyId, dsl: query.trim() };
+  const paramsKey = JSON.stringify(params);
+  const [requested, setRequested] = React.useState(params);
   React.useEffect(() => {
-    if (tab === "company") return;
-    const request = ++assetsRequestRef.current;
-    const dsl = query.trim();
-    dispatch({ type: "list/loadStarted" });
-    const offset = page * size;
-    const run = async () => {
-      try {
-        const r = dsl
-          ? await api.searchAssets(dsl, tab, size, offset, companyId)
-          : await api.assets(tab, size, offset, companyId);
-        if (assetsRequestRef.current !== request) return;
-        dispatch({ type: "listLoaded", tab, rows: r.assets, total: r.total });
-      } catch (e) {
-        if (assetsRequestRef.current !== request) return;
-        dispatch({ type: "listLoadFailed", tab, error: String((e as Error)?.message ?? e) });
-      } finally {
-        if (assetsRequestRef.current === request) {
-          dispatch({ type: "list/loadFinished" });
-        }
-      }
-    };
-    const tid = setTimeout(run, dsl ? 400 : 0);
-    return () => {
-      clearTimeout(tid);
-      if (assetsRequestRef.current === request) assetsRequestRef.current++;
-    };
-  }, [tab, page, size, query, refreshKey, companyId]);
+    const next: typeof requested = JSON.parse(paramsKey);
+    const tid = setTimeout(() => setRequested(next), next.dsl ? 400 : 0);
+    return () => clearTimeout(tid);
+  }, [paramsKey]);
+  const settled = JSON.stringify(requested) === paramsKey;
+  const listKey = requested.dsl
+    ? queryKeys.searchAssets(requested.dsl, requested.tab, requested.size, requested.offset, requested.companyId)
+    : queryKeys.assets(requested.tab, requested.size, requested.offset, requested.companyId);
+  const listQuery = useQuery({
+    queryKey: listKey,
+    queryFn: () =>
+      requested.dsl
+        ? api.searchAssets(requested.dsl, requested.tab, requested.size, requested.offset, requested.companyId)
+        : api.assets(requested.tab, requested.size, requested.offset, requested.companyId),
+    enabled: requested.tab !== "company",
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === requested.tab && previousQuery.queryKey[4] === requested.companyId
+        ? previous
+        : undefined,
+  });
+  const inScope = requested.tab === tab && requested.companyId === companyId;
+  const shown = inScope && !listQuery.isError ? listQuery.data : undefined;
+  const rows = shown?.assets ?? [];
+  const total = shown?.total ?? 0;
+  const listError = settled && listQuery.isError ? listQuery.error : null;
+  const dslError = listError ? String(listError.message ?? listError) : "";
+  const listReadFresh = useFreshRead(listKey, { silent: true });
+  const listFresh = settled && listReadFresh && !listQuery.isPlaceholderData && !listQuery.isFetching;
+  const loading = tab !== "company" && (!settled || listQuery.isFetching);
+  const loaded = settled && !listQuery.isPending;
+  const retryList = () => void (settled && listQuery.refetch());
+  const rowsTab = shown ? tab : "";
 
+  const totalSettled = settled && listQuery.isSuccess && !listQuery.isPlaceholderData && !listQuery.isFetching;
   React.useEffect(() => {
-    if (tab === "company") return;
+    if (tab === "company" || !totalSettled) return;
     const lastPage = Math.max(0, Math.ceil(total / size) - 1);
     if (page > lastPage) setPage(lastPage);
-  }, [page, size, tab, total, setPage]);
+  }, [page, size, tab, total, totalSettled, setPage]);
 
   const companyById = React.useMemo(() => {
     const m = new Map<number, string>();
@@ -258,7 +256,10 @@ export default function AssetsPage() {
 
   const companyName = (id?: number) => (id ? (companyById.get(id) ?? "") : "");
 
-  const tabCounts: Record<string, number> = { ...counts, company: companies.length };
+  const tabCounts: Record<string, number | undefined> = {
+    ...counts,
+    company: companiesQuery.data ? companies.length : undefined,
+  };
   const totalAssets = Object.values(counts).reduce((a, b) => a + b, 0);
 
   // rows are already the current server-side page.
@@ -291,6 +292,7 @@ export default function AssetsPage() {
               variant="destructive"
               size="sm"
               onClick={() =>
+                listFresh &&
                 dispatch({ type: "assetDeleteChanged", patch: { ids: Array.from(selected) as number[], open: true } })
               }
             >
@@ -303,6 +305,7 @@ export default function AssetsPage() {
           <CompanyDialog onSaved={refresh} />
         </div>
       </div>
+      {companiesNotice}
 
       <Tabs
         value={tab}
@@ -362,12 +365,18 @@ export default function AssetsPage() {
                       </TableCell>
                       <TableCell className="text-end">
                         <div className="flex items-center justify-end gap-1.5">
-                          <EditScopeDialog company={c} onSaved={refresh} />
+                          <EditScopeDialog
+                            company={c}
+                            ready={companiesReady}
+                            notice={companiesNotice}
+                            onSaved={refresh}
+                          />
                           <AppendScopeDialog company={c} onSaved={refresh} />
                           <Button
                             variant="ghost"
                             size="icon"
                             className="size-7 text-muted-foreground hover:text-destructive"
+                            disabled={!companiesReady}
                             onClick={() => {
                               dispatch({ type: "companyDeleteRequested", company: c });
                             }}
@@ -379,7 +388,14 @@ export default function AssetsPage() {
                       </TableCell>
                     </TableRow>
                   ))}
-                  {companies.length === 0 && (
+                  {companiesQuery.isPending && (
+                    <TableRow>
+                      <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
+                        {t("Loading…")}
+                      </TableCell>
+                    </TableRow>
+                  )}
+                  {companiesQuery.data && companies.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
                         {t(
@@ -400,6 +416,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "Domain", "ICP filing", "Company", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -407,14 +425,14 @@ export default function AssetsPage() {
             onPage={setPage}
             rows={currentRows}
             selected={selected}
-            onToggleAll={(ids) => dispatch({ type: "pageRowsToggled", ids })}
+            onToggleAll={(ids) => listFresh && dispatch({ type: "pageRowsToggled", ids })}
           >
             {slice(tabData("root_domain")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
                 <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
-                    onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
+                    onCheckedChange={() => listFresh && dispatch({ type: "selection/toggled", id: a.id })}
                   />
                 </TableCell>
                 <TableCell className="font-mono text-xs font-medium">{a.domain}</TableCell>
@@ -427,7 +445,9 @@ export default function AssetsPage() {
                     variant="ghost"
                     size="icon"
                     className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })}
+                    onClick={() =>
+                      listFresh && dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })
+                    }
                     aria-label={t("Delete asset {name}", { name: a.domain || a.id })}
                   >
                     <Trash2Icon className="size-3.5" />
@@ -444,6 +464,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "IP", "C-segment", "Bound domains", "Open ports", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -451,14 +473,14 @@ export default function AssetsPage() {
             onPage={setPage}
             rows={currentRows}
             selected={selected}
-            onToggleAll={(ids) => dispatch({ type: "pageRowsToggled", ids })}
+            onToggleAll={(ids) => listFresh && dispatch({ type: "pageRowsToggled", ids })}
           >
             {slice(tabData("ip")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
                 <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
-                    onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
+                    onCheckedChange={() => listFresh && dispatch({ type: "selection/toggled", id: a.id })}
                   />
                 </TableCell>
                 <TableCell className="font-mono text-xs font-medium">{a.ip}</TableCell>
@@ -477,7 +499,9 @@ export default function AssetsPage() {
                     variant="ghost"
                     size="icon"
                     className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })}
+                    onClick={() =>
+                      listFresh && dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })
+                    }
                     aria-label={t("Delete asset {name}", { name: a.ip || a.id })}
                   >
                     <Trash2Icon className="size-3.5" />
@@ -494,6 +518,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "Domain", "Root domain", "Record type", "Record value", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -501,14 +527,14 @@ export default function AssetsPage() {
             onPage={setPage}
             rows={currentRows}
             selected={selected}
-            onToggleAll={(ids) => dispatch({ type: "pageRowsToggled", ids })}
+            onToggleAll={(ids) => listFresh && dispatch({ type: "pageRowsToggled", ids })}
           >
             {slice(tabData("subdomain")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
                 <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
-                    onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
+                    onCheckedChange={() => listFresh && dispatch({ type: "selection/toggled", id: a.id })}
                   />
                 </TableCell>
                 <TableCell className="font-mono text-xs font-medium">{a.domain}</TableCell>
@@ -522,7 +548,9 @@ export default function AssetsPage() {
                     variant="ghost"
                     size="icon"
                     className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })}
+                    onClick={() =>
+                      listFresh && dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })
+                    }
                     aria-label={t("Delete asset {name}", { name: a.domain || a.id })}
                   >
                     <Trash2Icon className="size-3.5" />
@@ -539,6 +567,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "App name", "Bundle ID", "Category", "ICP filing", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -546,14 +576,14 @@ export default function AssetsPage() {
             onPage={setPage}
             rows={currentRows}
             selected={selected}
-            onToggleAll={(ids) => dispatch({ type: "pageRowsToggled", ids })}
+            onToggleAll={(ids) => listFresh && dispatch({ type: "pageRowsToggled", ids })}
           >
             {slice(tabData("app")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
                 <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
-                    onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
+                    onCheckedChange={() => listFresh && dispatch({ type: "selection/toggled", id: a.id })}
                   />
                 </TableCell>
                 <TableCell className="text-xs font-medium">{a.app_name || "—"}</TableCell>
@@ -565,7 +595,9 @@ export default function AssetsPage() {
                     variant="ghost"
                     size="icon"
                     className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })}
+                    onClick={() =>
+                      listFresh && dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })
+                    }
                     aria-label={t("Delete asset {name}", { name: a.app_name || a.id })}
                   >
                     <Trash2Icon className="size-3.5" />
@@ -582,6 +614,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "Service", "Domain", "IP", "Port", "Status", "Title", "Fingerprint", "Auth", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -589,7 +623,7 @@ export default function AssetsPage() {
             onPage={setPage}
             rows={currentRows}
             selected={selected}
-            onToggleAll={(ids) => dispatch({ type: "pageRowsToggled", ids })}
+            onToggleAll={(ids) => listFresh && dispatch({ type: "pageRowsToggled", ids })}
           >
             {slice(tabData("service")).map((a) => {
               const isHttp = a.service_type === "http";
@@ -615,7 +649,7 @@ export default function AssetsPage() {
                   <TableCell className="w-8 pe-0">
                     <Checkbox
                       checked={selected.has(a.id)}
-                      onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
+                      onCheckedChange={() => listFresh && dispatch({ type: "selection/toggled", id: a.id })}
                     />
                   </TableCell>
                   <TableCell className="text-xs">
@@ -666,7 +700,9 @@ export default function AssetsPage() {
                       variant="ghost"
                       size="icon"
                       className="size-7 text-muted-foreground hover:text-destructive"
-                      onClick={() => dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })}
+                      onClick={() =>
+                        listFresh && dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })
+                      }
                       aria-label={t("Delete asset {name}", { name: a.url || a.id })}
                     >
                       <Trash2Icon className="size-3.5" />
@@ -684,6 +720,8 @@ export default function AssetsPage() {
           <AssetCard
             cols={["", "Method", "Full URL", "Params", ""]}
             loaded={loaded}
+            error={listError}
+            onRetry={retryList}
             total={total}
             page={page}
             size={size}
@@ -691,14 +729,14 @@ export default function AssetsPage() {
             onPage={setPage}
             rows={currentRows}
             selected={selected}
-            onToggleAll={(ids) => dispatch({ type: "pageRowsToggled", ids })}
+            onToggleAll={(ids) => listFresh && dispatch({ type: "pageRowsToggled", ids })}
           >
             {slice(tabData("endpoint")).map((a) => (
               <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>
                 <TableCell className="w-8 pe-0">
                   <Checkbox
                     checked={selected.has(a.id)}
-                    onCheckedChange={() => dispatch({ type: "selection/toggled", id: a.id })}
+                    onCheckedChange={() => listFresh && dispatch({ type: "selection/toggled", id: a.id })}
                   />
                 </TableCell>
                 <TableCell className="w-16">
@@ -721,7 +759,9 @@ export default function AssetsPage() {
                     variant="ghost"
                     size="icon"
                     className="size-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })}
+                    onClick={() =>
+                      listFresh && dispatch({ type: "assetDeleteChanged", patch: { ids: [a.id], open: true } })
+                    }
                     aria-label={t("Delete asset {name}", { name: a.url || a.id })}
                   >
                     <Trash2Icon className="size-3.5" />
@@ -743,14 +783,15 @@ export default function AssetsPage() {
               })}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {listError && <ReadErrorNotice error={listError} onRetry={retryList} />}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                void confirmDelete();
+                assetDeletion.mutate(deleteIds);
               }}
-              disabled={deleting}
+              disabled={deleting || !listFresh}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {deleting ? t("Deleting…") : t("Confirm delete")}
@@ -798,14 +839,16 @@ export default function AssetsPage() {
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {companiesNotice}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={companyDeleting}>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
-                void confirmDeleteCompany();
+                if (companyDeleteTarget)
+                  companyDeletion.mutate({ company: companyDeleteTarget, deleteAssets: companyDeleteAssets });
               }}
-              disabled={companyDeleting}
+              disabled={companyDeleting || !companiesReady}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {companyDeleting ? t("Deleting…") : t("Confirm delete")}
@@ -820,6 +863,8 @@ export default function AssetsPage() {
 function AssetCard({
   cols,
   loaded,
+  error,
+  onRetry,
   total,
   page,
   size,
@@ -832,6 +877,8 @@ function AssetCard({
 }: {
   cols: string[];
   loaded: boolean;
+  error: Error | null;
+  onRetry: () => void;
   total: number;
   page: number;
   size: number;
@@ -877,7 +924,7 @@ function AssetCard({
             ) : (
               <TableRow>
                 <TableCell colSpan={cols.length} className="py-12 text-center text-sm text-muted-foreground">
-                  {loaded ? t("No data.") : t("Loading…")}
+                  {error ? <ReadErrorNotice error={error} onRetry={onRetry} /> : loaded ? t("No data.") : t("Loading…")}
                 </TableCell>
               </TableRow>
             )}
@@ -1070,24 +1117,43 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
 }
 
 // Edit (overwrite) asset scope dialog
-function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () => void }) {
+function EditScopeDialog({
+  company,
+  ready,
+  notice,
+  onSaved,
+}: {
+  company: Company;
+  ready: boolean;
+  notice: React.ReactNode;
+  onSaved: () => void;
+}) {
   const [open, setOpen] = React.useState(false);
-  const [scopeText, setScopeText] = React.useState("");
   const [reason, setReason] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const preservedScopeRules = React.useMemo(() => savedScopeRules(company), [company]);
+  const {
+    text: scopeText,
+    setText: setScopeText,
+    conflict: scopeConflict,
+    reset: resetScopeText,
+  } = useSyncedText(savedScopeText(company), { version: JSON.stringify(preservedScopeRules) });
   const parsedScope = React.useMemo(
     () => parseCompanyScopeText(scopeText, { preservedRules: preservedScopeRules }),
     [preservedScopeRules, scopeText],
   );
 
-  React.useEffect(() => {
-    if (!open) return;
-    setScopeText(savedScopeText(company));
-    setReason("");
-  }, [open, company]);
+  const changeOpen = (next: boolean) => {
+    if (busy || (next && !ready)) return;
+    if (next) {
+      resetScopeText();
+      setReason("");
+    }
+    setOpen(next);
+  };
 
   const submit = async () => {
+    if (!ready) return;
     if (parsedScope.errors.length > 0) {
       toast.error(t("Please fix the invalid asset scope"));
       return;
@@ -1109,9 +1175,9 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm" className="h-7">
+        <Button variant="outline" size="sm" className="h-7" disabled={!ready}>
           {t("Edit")}
         </Button>
       </DialogTrigger>
@@ -1141,11 +1207,20 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
             />
           </Field>
         </FieldGroup>
+        {scopeConflict && (
+          <ChangedElsewhereNotice
+            message={t("The saved scope was changed elsewhere. Saving this draft overwrites it.")}
+            action={t("Use the saved scope")}
+            onAction={resetScopeText}
+            disabled={busy}
+          />
+        )}
+        {notice}
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
             {t("Cancel")}
           </Button>
-          <Button onClick={submit} disabled={busy || parsedScope.errors.length > 0}>
+          <Button onClick={submit} disabled={busy || !ready || parsedScope.errors.length > 0}>
             {busy ? t("Saving…") : t("Overwrite save")}
           </Button>
         </DialogFooter>
@@ -1194,7 +1269,7 @@ function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: ()
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
       <DialogTrigger asChild>
         <Button variant="outline" size="sm" className="h-7">
           {t("Append")}

@@ -42,24 +42,23 @@ type FactObservationScope struct {
 
 func factObservationScopeSchema() map[string]any {
 	schema := obj(map[string]any{
-		"host":   str("Target host or authority tested (e.g. api.example.com)."),
-		"path":   str("Endpoint path or route tested (e.g. /api/v1/admin)."),
-		"method": str("HTTP method or protocol operation tested (e.g. GET, POST, PUT)."),
-		"actor":  str("Identity, role, or auth state used (e.g. anon, user_a, admin)."),
+		"host":   map[string]any{"type": "string"},
+		"path":   map[string]any{"type": "string"},
+		"method": str("HTTP method or operation."),
+		"actor":  str("Identity or role used (e.g. anon, user_a, admin)."),
 		"status_code": map[string]any{
-			"type":        "integer",
-			"minimum":     100,
-			"maximum":     599,
-			"description": "HTTP status code observed under these conditions (100-599).",
+			"type":    "integer",
+			"minimum": 100,
+			"maximum": 599,
 		},
 		"untested_dimensions": map[string]any{
 			"type":        "array",
 			"maxItems":    factScopeMaxDimensions,
 			"items":       map[string]any{"type": "string"},
-			"description": "Dimensions not yet tested under this observation (e.g. other_roles, POST_method, alternate_headers).",
+			"description": "Not yet tested here (e.g. other_roles, POST_method, alternate_headers).",
 		},
 	})
-	schema["description"] = "Optional tested conditions for this fact (strongly recommended when outcome=negative). Records the exact host, path, method, actor, status_code, and untested_dimensions so other actors/methods are not prematurely pruned."
+	schema["description"] = "Optional: exact conditions tested (strongly recommended when outcome=negative), so other actors or methods are not pruned too early."
 	schema["additionalProperties"] = false
 	return schema
 }

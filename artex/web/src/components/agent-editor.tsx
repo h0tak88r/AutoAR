@@ -492,6 +492,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
             className="font-mono text-xs"
             rows={16}
             readOnly={!admin}
+            aria-label={t("Config & Prompt")}
             value={prompt}
             placeholder={t("Leave empty to use the built-in default prompt")}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { prompt: e.target.value } })}
@@ -689,7 +690,9 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
             )}
           </p>
           <div className="flex items-center gap-2">
-            <Label className="text-xs">{t("Wrap-up prompt body")}</Label>
+            <Label htmlFor="wrapup-prompt" className="text-xs">
+              {t("Wrap-up prompt body")}
+            </Label>
             {wrapup.trim() ? (
               <Badge variant="secondary" className="px-1.5 py-0">
                 {t("Custom")}
@@ -701,6 +704,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
             )}
           </div>
           <Textarea
+            id="wrapup-prompt"
             className="font-mono text-xs"
             rows={10}
             readOnly={!admin}
@@ -759,7 +763,9 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 )}
               </p>
               <div className="flex items-center gap-2">
-                <Label className="text-xs">{t("AutoAi run timeout wrap-up prompt body")}</Label>
+                <Label htmlFor="tt-wrapup-prompt" className="text-xs">
+                  {t("AutoAi run timeout wrap-up prompt body")}
+                </Label>
                 {ttWrapup.trim() ? (
                   <Badge variant="secondary" className="px-1.5 py-0">
                     {t("Custom")}
@@ -771,6 +777,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 )}
               </div>
               <Textarea
+                id="tt-wrapup-prompt"
                 className="font-mono text-xs"
                 rows={10}
                 readOnly={!admin}
