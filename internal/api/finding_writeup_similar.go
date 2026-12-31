@@ -2,10 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
-	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,19 +22,19 @@ func findSimilar(ctx context.Context, f *db.Finding, in writeup.Input, hide func
 	var out writeup.Dedup
 	var others []writeup.Similar
 	looked := func(where string, list []writeup.Similar, err error) {
+		others = append(others, list...)
 		if err != nil {
 			out.Failed = append(out.Failed, where+" ("+clipRunes(err.Error(), 120)+")")
 			return
 		}
 		out.Looked = append(out.Looked, where)
-		others = append(others, list...)
 	}
 	platform := accounts.Canonical(f.Platform)
 	if f.Program != "" {
 		list, err := ownReports(f, platform)
 		looked("own reports", list, err)
 		if platform == "h1" {
-			list, err = h1Disclosed(ctx, f.Program)
+			list, err = h1DisclosedSimilar(ctx, f, others)
 			looked("disclosed reports on HackerOne", list, err)
 		}
 	}
@@ -169,18 +166,14 @@ var (
 )
 
 type h1DisclosedEntry struct {
-	list []writeup.Similar
+	list []h1Disclosure
 	at   time.Time
 }
 
-func h1Header(a accounts.Account) http.Header {
-	h := http.Header{}
-	h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(a.Username+":"+a.Token)))
-	return h
-}
-
-// h1Disclosed are the program's disclosed reports, the newest 200.
-func h1Disclosed(ctx context.Context, handle string) ([]writeup.Similar, error) {
+// h1Disclosed are the program's disclosed reports, up to 200 for each account. A private
+// program shows them only to the accounts it invited, so all are asked. An answer that
+// lacks an account comes with an h1PartlyError and is not kept.
+func h1Disclosed(ctx context.Context, handle string) ([]h1Disclosure, error) {
 	if !validProgramHandle(handle) {
 		return nil, fmt.Errorf("unknown program")
 	}
@@ -191,49 +184,33 @@ func h1Disclosed(ctx context.Context, handle string) ([]writeup.Similar, error) 
 	if ok && time.Since(kept.at) < 6*time.Hour {
 		return kept.list, nil
 	}
-	err := fmt.Errorf("no HackerOne account is connected")
-	for _, a := range submissionsAccounts("h1") {
-		if a.Username == "" || a.Token == "" {
+	list, err := h1DisclosedToUs(ctx, `team_handle:"`+handle+`"`, 200)
+	if err != nil && !isH1Partly(err) {
+		return nil, err
+	}
+	// The search goes by the words of a handle, so that of acme finds acme-vdp too.
+	list = slices.DeleteFunc(list, func(d h1Disclosure) bool { return !strings.EqualFold(d.Program, handle) })
+	if err == nil {
+		h1DisclosedMu.Lock()
+		h1DisclosedCache[key] = h1DisclosedEntry{list, time.Now()}
+		h1DisclosedMu.Unlock()
+	}
+	return list, err
+}
+
+// h1DisclosedSimilar is h1Disclosed for the search for the same root cause: without the
+// finding's own report and those that are among the own ones already.
+func h1DisclosedSimilar(ctx context.Context, f *db.Finding, own []writeup.Similar) ([]writeup.Similar, error) {
+	list, err := h1Disclosed(ctx, f.Program)
+	var out []writeup.Similar
+	for _, d := range list {
+		ref := "h1 " + d.ID
+		if isReportOf(f, d.ID, d.URL) || slices.ContainsFunc(own, func(o writeup.Similar) bool { return o.Ref == ref }) {
 			continue
 		}
-		var list []writeup.Similar
-		for page := 1; page <= 2; page++ {
-			q := url.Values{"queryString": {"team:" + handle + " AND disclosed:true"}, "page[size]": {"100"}, "page[number]": {strconv.Itoa(page)}}
-			var doc struct {
-				Data []struct {
-					ID         any            `json:"id"`
-					Attributes map[string]any `json:"attributes"`
-				} `json:"data"`
-			}
-			if err = submissionsGetJSON(submissionsH1Base+"/v1/hackers/hacktivity?"+q.Encode(), h1Header(a), &doc); err != nil {
-				break
-			}
-			for _, r := range doc.Data {
-				str := func(k string) string { s, _ := r.Attributes[k].(string); return s }
-				if title := str("title"); title != "" {
-					id := strings.TrimSuffix(fmt.Sprintf("%.0f", toFloat(r.ID)), ".0")
-					if s, isText := r.ID.(string); isText {
-						id = s
-					}
-					list = append(list, writeup.Similar{Ref: "h1 " + id, Title: title, State: firstNonEmptyStr(str("substate"), "disclosed"), From: "disclosed report", Filed: true,
-						URL: firstNonEmptyStr(str("url"), "https://hackerone.com/reports/"+url.PathEscape(id)), Text: str("cwe")})
-				}
-			}
-			if len(doc.Data) < 100 {
-				break
-			}
-		}
-		if err == nil {
-			h1DisclosedMu.Lock()
-			h1DisclosedCache[key] = h1DisclosedEntry{list, time.Now()}
-			h1DisclosedMu.Unlock()
-			return list, nil
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+		out = append(out, writeup.Similar{Ref: ref, Title: d.Title, State: firstNonEmptyStr(d.State, "disclosed"), From: "disclosed report", Filed: true, URL: d.URL, Text: d.Weakness})
 	}
-	return nil, err
+	return out, err
 }
 
 func toFloat(v any) float64 { f, _ := v.(float64); return f }
@@ -244,14 +221,14 @@ func h1ReportText(ctx context.Context, s writeup.Similar) string {
 	if _, err := strconv.ParseInt(id, 10, 64); !ok || err != nil {
 		return ""
 	}
-	for _, a := range submissionsAccounts("h1") {
-		if a.Username == "" || a.Token == "" || ctx.Err() != nil {
-			continue
+	for _, a := range h1Accounts() {
+		if ctx.Err() != nil {
+			break
 		}
 		var doc struct {
 			Data h1ReportDoc `json:"data"`
 		}
-		if submissionsGetJSON(submissionsH1Base+"/v1/hackers/reports/"+id, h1Header(a), &doc) == nil {
+		if a.get("/v1/hackers/reports/"+id, &doc) == nil {
 			if text := h1Str(doc.Data.Attributes, "vulnerability_information"); text != "" {
 				return clipRunes(text, 900)
 			}

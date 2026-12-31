@@ -436,7 +436,7 @@ the tool `autoar_records`, which looks into AutoAR while the hunt runs:
 - `leads`: the scripts in which the newest client-side scan of a host saw a candidate for DOM XSS, postMessage, open redirect or
   prototype pollution, with the place. Those with a source and a sink come first.
 - `changes`: what the monitors saw change in the last 30 days.
-- `reports`: the titles of your reports to the program and, on HackerOne, of the disclosed ones.
+- `reports`: the titles of your reports to the program and, on HackerOne, of the disclosed ones, also those that a private program shows only to its hunters.
 - `accounts`: the test accounts for the program that this hunt was not given, by login and host.
 
 They hold only what belongs to the hunt's program and the hosts it may test. Notes, decisions and reports come without amounts of money; the policy

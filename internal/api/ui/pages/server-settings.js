@@ -18,11 +18,14 @@
   const pick = (el, label, value, options) => `<div class="st-field"><label for="${el}">${label}</label><div class="st-in"><select id="${el}" class="form-control premium-input">${
     options.map(([v, text]) => `<option value="${v}" ${v === value ? 'selected' : ''}>${text}</option>`).join('')}</select></div></div>`;
 
+  const WATCHED = { private: 'Private programs', reported: 'Private ones and those you reported to', all: 'Every program on HackerOne' };
+
   // One setting in an editor: [name, label, kind, none]. An empty field shows what counts without it.
   function input([name, label, kind, none = '']) {
     const v = data.values[name] || {}, own = v.from === 'saved' ? v.value : '';
     if (kind === 'check') return parts().checkBox(id(name), label, v.value === 'on');
     if (kind === 'severity') return pick(id(name), label, own, [['', `Default (${esc(v.under)})`], ...['info', 'low', 'medium', 'high', 'critical'].map((s) => [s, s])]);
+    if (kind === 'watched') return pick(id(name), label, own, [['', `Default (${esc((WATCHED[v.under] || v.under).toLowerCase())})`], ...Object.entries(WATCHED)]);
     return parts().field({ id: id(name), label, value: own, hint: v.under || none, type: kind });
   }
 
@@ -42,6 +45,8 @@
   const WATCHERS = [
     { key: 'programs', sw: 'PROGRAM_MONITOR', name: 'Programs', about: () => `Tells of new programs and scope every ${esc(now('PROGRAM_WATCH_INTERVAL'))}, ${now('PROGRAM_MONITOR_PLATFORMS') ? `on ${esc(now('PROGRAM_MONITOR_PLATFORMS').replace(/,/g, ', '))}` : 'on every platform'}.`,
       edit: [['PROGRAM_MONITOR_PLATFORMS', 'Platforms: h1, bc, it, ywh, ha, sa', 'text', 'all'], ['PROGRAM_WATCH_INTERVAL', 'Time between two looks, such as 5m']] },
+    { key: 'disclosures', sw: 'DISCLOSURE_WATCH', name: 'Disclosed reports', about: () => `Tells of reports that were disclosed on HackerOne, every ${esc(now('DISCLOSURE_WATCH_INTERVAL'))}. ${esc(WATCHED[now('DISCLOSURE_WATCH_PROGRAMS')] || '')}.`,
+      edit: [['DISCLOSURE_WATCH_PROGRAMS', 'Programs', 'watched'], ['DISCLOSURE_WATCH_INTERVAL', 'Time between two looks, such as 1h']] },
     { key: 'h1', sw: 'H1_SCOPE_WATCH', name: 'HackerOne scopes', about: () => 'Reads the scope of every HackerOne program in turn.', server: true },
     { key: 'templates', sw: 'NUCLEI_TEMPLATE_WATCH', name: 'Nuclei templates', about: () => `Looks for new templates every ${plural(now('NUCLEI_TEMPLATE_WATCH_INTERVAL_MINUTES'), 'minute')}.`, server: true },
     { key: 'bridge', sw: 'POC_SCAN_BRIDGE', name: 'PoC-day upkeep', about: () => 'Starts the approved runs that wait, and looks again for missing templates.' },

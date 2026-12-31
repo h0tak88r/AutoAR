@@ -93,7 +93,7 @@ const LATER = ['acct-h1-label', 'acct-h1-username', 'acct-h1-email', 'acct-h1-pa
   'backup-bucket-input', 'backup-autorestore-input', 'backup-save-btn', 'gmail-redirect', 'gmail-client-id', 'gmail-client-secret',
   'discord-bot-token', 'discord-findings-webhook', 'discord-default-webhook', 'srv-rescan-hours', 'srv-rescan-parallel', 'srv-rescan-type', 'srv-rescan-new', 'srv-digest-hours',
   ...['CVE_RADAR_INTERVAL_MINUTES', 'CVE_RADAR_CRITICAL_MIN', 'CVE_RADAR_HIGH_MIN', 'CVE_RADAR_EXTRA_KEYWORDS', 'POCDAY_HOST_CAP', 'POCDAY_FETCH_HOSTS', 'NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY', 'NUCLEI_TEMPLATE_AUTORUN_DRAFTS',
-    'PROGRAM_MONITOR_PLATFORMS', 'PROGRAM_WATCH_INTERVAL', 'AUTOAR_HUNT_ALLOW_HOSTS', 'AUTOAR_PUBLIC_URL', 'MENU_PICTURE', 'ARTEX_TASK_BUDGET_TOKENS', 'ARTEX_TASK_BUDGET_TURNS', 'ARTEX_TASK_BUDGET_COST', 'ARTEX_INTENT_BUDGET_TOKENS',
+    'PROGRAM_MONITOR_PLATFORMS', 'PROGRAM_WATCH_INTERVAL', 'DISCLOSURE_WATCH_PROGRAMS', 'DISCLOSURE_WATCH_INTERVAL', 'AUTOAR_HUNT_ALLOW_HOSTS', 'AUTOAR_PUBLIC_URL', 'MENU_PICTURE', 'ARTEX_TASK_BUDGET_TOKENS', 'ARTEX_TASK_BUDGET_TURNS', 'ARTEX_TASK_BUDGET_COST', 'ARTEX_INTENT_BUDGET_TOKENS',
     'ARTEX_INTENT_BUDGET_TURNS', 'ARTEX_INTENT_BUDGET_COST'].map((name) => `srv-${name}`)];
 const CALLS = ['addAccount', 'saveEditAccount', 'toggleAccount', 'checkAccount', 'checkAllAccounts', 'deleteAccount', 'copyAccountField', 'copyAccountTOTP', 'setAccountMoneyShare', 'copyEnvSecret', 'savePDKeys', 'testPDKeys', 'clearPDKeys',
   'saveShodanKeys', 'clearShodanKeys', 'saveHackAdvisorCreds', 'saveDockerHub', 'addSubfinderKey', 'setSubfinderKey', 'clearSubfinderKey', 'checkSubfinderEnvs', 'saveBinanceKeys', 'saveBybitKeys', 'saveTimeoutSettings', 'saveBBHunterID', 'showProxyForm', 'testProxyItem', 'editProxyItem', 'deleteProxyItem', 'changeMyPassword', 'refreshHealth', 'saveR2Settings', 'rotateMCP', 'copyMCPToken',
@@ -111,7 +111,7 @@ test('every setting is on the page, in its section', async () => {
   }
   for (const what of ['data-user-action="role"', 'data-user-action="reset"', 'data-user-action="toggle"', 'data-user-action="delete"', 'data-user-action="add"', 'data-mcp-revoke="m1"', 'data-restore-key="b/1"', 'data-h1s-save="7"', 'data-ai-test="deepseek"',
     'data-ai-remove-key="deepseek"', 'data-ai-save-fallback', 'data-discord="test"', 'data-discord-channel="findings"', 'data-discord-switch="all"',
-    ...['CVE_RADAR', 'CVE_RADAR_AI_REVIEW', 'RACE_PASS', 'POCDAY', 'NUCLEI_TEMPLATE_AUTORUN', 'PROGRAM_MONITOR', 'POC_SCAN_BRIDGE', 'autopilot', 'rescan', 'digest'].map((name) => `data-srv-switch="${name}"`)]) assert.ok(html.includes(what), what);
+    ...['CVE_RADAR', 'CVE_RADAR_AI_REVIEW', 'RACE_PASS', 'POCDAY', 'NUCLEI_TEMPLATE_AUTORUN', 'PROGRAM_MONITOR', 'DISCLOSURE_WATCH', 'POC_SCAN_BRIDGE', 'autopilot', 'rescan', 'digest'].map((name) => `data-srv-switch="${name}"`)]) assert.ok(html.includes(what), what);
 });
 
 test('Hunts leads to the settings of the hunt engine and says what each is for', async () => {

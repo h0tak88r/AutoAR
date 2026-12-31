@@ -74,6 +74,8 @@ func callPageAction(role, name string, args map[string]any) (answer map[string]a
 		return read(apiCatalogStatus, nil)
 	case "scope_watch_status":
 		return read(apiProgramWatchStatus, nil)
+	case "disclosed_reports":
+		return read(apiDisclosures, query("platform", "handle"))
 	case "scope_watch_test":
 		return send(apiProgramWatchTest, map[string]any{})
 	case "program_test_accounts":
