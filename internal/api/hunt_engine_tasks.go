@@ -58,6 +58,8 @@ type huntTaskInput struct {
 	Blind          bool             `json:"blind"`                    // the agents are not told which findings and tests AutoAR already has
 	Signups        bool             `json:"signups"`                  // the hunt may sign up with the connected Gmail
 	SignupAddress  string           `json:"signup_address,omitempty"` // of the researcher addresses; "" = the first
+	// TargetsOnly makes the targets all that the hunt has to cover (focusGrants).
+	TargetsOnly bool `json:"-"`
 	// Limits are what the agents must not do, one per entry. nil = huntLimits.
 	Limits []string `json:"limits"`
 }
@@ -218,6 +220,9 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	rules, grants, words := p.engineScope()
 	rules = append(rules, p.patternHostRules(rules, targets)...)
+	if in.TargetsOnly {
+		grants = p.focusGrants(grants, targets)
+	}
 	if len(grants) > huntGrantsMax {
 		// The rest is still allowed, the operator approves its first request.
 		grants = grants[:huntGrantsMax]

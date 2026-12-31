@@ -58,7 +58,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Creating a task** (`server/autoar_create.go`): `POST /api/tasks` also takes `constraints`, `scope`, `credentials`, `identity` and
   `signup_grant` and stores them before the first agent starts. `first_check` is a check that runs before anything else is planned: AutoAR
   sends one to a hunt that needs test accounts (`internal/api/hunt_accounts_first.go`). With `scope`, a host that only the goal names is not opened, and the
-  first asset is read from the goal alone. The form has one more field, the program, with the date its scope was read, and a task
+  first asset is read from the goal alone. An entry of `scope` can have a `use` (`db/autoar_scope_reach.go`): `reach` opens it and leaves it out of the coverage
+  (`source` auto, approved, and `opened_at_start` of migration `0066_scope_opened_at_start.sql`, by which the scope guard knows it from a row that Turbo approved),
+  and `count` counts it and opens nothing. AutoAR's quick hunts cover one address of a program with it. The form has one more field, the program, with the date its scope was read, and a task
   template keeps it. With a program the form has no CTF mode, which AutoAR refuses there: it turns off the pacing for live targets.
 - **Import of test accounts** (`web/src/app/(main)/function/tasks/_components/account-file.tsx`): beside **Add**, a button for a `.txt` or `.csv`
   file. AutoAR reads and saves it (`internal/api/hunt_accounts_file.go`, `hunt_accounts_import.go`); the page shows what was read and ticks what
@@ -370,5 +372,5 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 
 ## Database
 
-Our migrations are 0037 to 0043, 0050, 0058 to 0062, and 0065; those of the original from 0037 on follow as 0044 to 0049, 0051 to 0057, 0063 and
+Our migrations are 0037 to 0043, 0050, 0058 to 0062, 0065 and 0066; those of the original from 0037 on follow as 0044 to 0049, 0051 to 0057, 0063 and
 0064 (`db/migrations/README.md`). The history of the coverage results keeps whether each was proven (`db/coverage_ledger.go`), for AutoAR.
