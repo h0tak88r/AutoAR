@@ -15,13 +15,13 @@ func (s *AssetStore) AddReachScope(taskID int64, kind, value, reason string) err
 		return err
 	}
 	scoped := &AssetStore{db: s.db, company: s.company, tx: tx}
-	ts, err := scoped.addScopeInternal(taskID, kind, value, reason, "auto", true, false)
+	ts, err := scoped.addScopeInternal(taskID, kind, value, 0, reason, "auto", true, false)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE task_scope SET opened_at_start=TRUE
 WHERE task_id=$1 AND kind=$2 AND COALESCE(domain,'')=$3 AND COALESCE(net::text,'')=COALESCE(NULLIF($4,'')::cidr::text,'')
-  AND COALESCE(value,'')=$5 AND source='auto' AND approved_by_operator`, taskID, ts.Kind, ts.Domain, ts.Net, ts.Value); err != nil {
+  AND COALESCE(value,'')=$5 AND COALESCE(port,0)=$6 AND source='auto' AND approved_by_operator`, taskID, ts.Kind, ts.Domain, ts.Net, ts.Value, ts.Port); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -188,8 +188,11 @@ regexes = [
 description = "Made-up tokens that ARTEX's tests must hide in a proof and in compared requests"
 condition = "AND"
 targetRules = ["jwt", "stripe-access-token"]
-paths = [ '''^artex/traffic/state_twin(_v2)?_test\.go$''', '''^artex/evidence/poc_bundle_test\.go$''' ]
+paths = [ '''^artex/traffic/state_twin(_v2)?_test\.go$''', '''^artex/evidence/poc_bundle_test\.go$''', '''^artex/agent/session_refresh_test\.go$''' ]
 regexes = [
+  '''^eyJhbGciOiJub25lIn0\.eyJzdWIiOiJhbGljZSJ9\.$''',
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJhbGljZSJ9\.c2lnbmF0dXJlLWE$''',
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJib2IifQ\.c2lnbmF0dXJlLWI$''',
   '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c$''',
   '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NSJ9\.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c$''',
   '''^eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiJhbGljZSJ9\.aliceSigSecret123456$''',

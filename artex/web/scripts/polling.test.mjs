@@ -372,6 +372,7 @@ function sideHookHarness(...responses) {
     "@/i18n": { t: (key) => key },
     "@/lib/api": api,
     "@/lib/polling": polling,
+    "@/lib/random-id": { randomId: () => crypto.randomUUID() },
   };
   const globals = { require: (key) => imports[key] };
   imports["@/lib/side-questions"] = moduleFor("side-questions", globals);
