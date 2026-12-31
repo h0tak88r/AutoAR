@@ -272,7 +272,7 @@ func TestDeferredBuiltinSchemaByteReduction(t *testing.T) {
 	}
 	coreDailyDrivers := []string{
 		"Bash", "RawHTTP", "RaceHTTP", "WebFetch", "Read", "Write", "Edit", "LS", "Grep",
-		"browser_sessions",
+		// AutoAR: without browser_sessions, which is not offered (withWireTools).
 		"record_fact", "report_finding", "insert_assets", "record_coverage",
 		"traffic_signals", "traffic_search", "traffic_get",
 	}
