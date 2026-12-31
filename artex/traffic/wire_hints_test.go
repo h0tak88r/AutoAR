@@ -63,6 +63,7 @@ func (r *hintRunner) lastID() string {
 }
 
 func TestHintWAF(t *testing.T) {
+	t.Parallel()
 	r := newHintRunner(t)
 	payloads := func(path string, from, to int) func() {
 		return func() {
@@ -114,6 +115,7 @@ func TestHintWAF(t *testing.T) {
 
 // The normal request may come from RawHTTP.
 func TestHintWAFKnowsWireExchanges(t *testing.T) {
+	t.Parallel()
 	r := newHintRunner(t)
 	id, err := r.tr.RecordWireExchange(WireExchange{TaskID: "7", Method: "GET", URL: "http://app.test/search?q=lamp", Status: 200,
 		RequestHead: []byte("GET /search?q=lamp HTTP/1.1\r\nHost: app.test\r\n\r\n"), ResponseHead: []byte("HTTP/1.1 200 OK\r\n\r\n")})
@@ -132,6 +134,7 @@ func TestHintWAFKnowsWireExchanges(t *testing.T) {
 
 // A 403 that is a missing right, a dead route or a rate limit is no WAF.
 func TestHintWAFSparesOtherRefusals(t *testing.T) {
+	t.Parallel()
 	r := newHintRunner(t)
 	for name, requests := range map[string]func(n int){
 		"object ids": func(n int) {
@@ -171,6 +174,7 @@ func TestHintWAFSparesOtherRefusals(t *testing.T) {
 }
 
 func TestHintRace(t *testing.T) {
+	t.Parallel()
 	const threads = "python3 - <<'E'\nfrom concurrent.futures import ThreadPoolExecutor\nE"
 	r := newHintRunner(t)
 	twice := func() {
@@ -250,6 +254,7 @@ func TestHintRace(t *testing.T) {
 }
 
 func TestHintRaceRoutes(t *testing.T) {
+	t.Parallel()
 	for path, want := range map[string]bool{
 		"/api/redeem": true, "/cart/applyCoupon": true, "/vouchers/7": true, "/transfer": true, "/account/withdrawals": true,
 		"/checkout": true, "/wallet/balance": true, "/claimReward": true, "/polls/3/vote": true, "/post/upvote": true, "/rewards/claims": true,
@@ -262,6 +267,7 @@ func TestHintRaceRoutes(t *testing.T) {
 }
 
 func TestHintDesync(t *testing.T) {
+	t.Parallel()
 	r := newHintRunner(t)
 	const get = `printf 'GET / HTTP/1.1\r\nHost: app.test\r\n\r\n' | nc app.test 80`
 	for name, c := range map[string]struct {
@@ -319,6 +325,7 @@ func TestHintDesync(t *testing.T) {
 
 // The examples of the hints are valid JSON, and the tools take their fields.
 func TestHintTextsAreShortAndValid(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{raceHintAdvice, desyncHintAdvice} {
 		_, example, _ := strings.Cut(text, "Minimal call: ")
 		if err := json.NewDecoder(strings.NewReader(example)).Decode(&map[string]any{}); err != nil {
@@ -333,6 +340,7 @@ func TestHintTextsAreShortAndValid(t *testing.T) {
 }
 
 func TestHintsWithoutAnIntent(t *testing.T) {
+	t.Parallel()
 	r := newHintRunner(t)
 	r.intent = 0
 	text := r.bash("nc -H 'Transfer-Encoding: x' 'Content-Length: 1' && xargs -P 5", func() {
@@ -349,6 +357,7 @@ func TestHintsWithoutAnIntent(t *testing.T) {
 
 // A hint that no result carried is given by the next command.
 func TestHintOfAnEndedCallIsNotLost(t *testing.T) {
+	t.Parallel()
 	r := newHintRunner(t)
 	h := r.tr.hints
 	state := h.runLocked("7", 1)
@@ -359,6 +368,7 @@ func TestHintOfAnEndedCallIsNotLost(t *testing.T) {
 }
 
 func TestHintMemoryIsBounded(t *testing.T) {
+	t.Parallel()
 	m := map[int]int{}
 	for n := range 50 {
 		makeRoom(m, n, 10)
@@ -371,9 +381,15 @@ func TestHintMemoryIsBounded(t *testing.T) {
 }
 
 func TestSignalNextSteps(t *testing.T) {
+	t.Parallel()
 	steps := signalNextSteps([]PassiveSignal{{Kind: "PROXY_STACK"}, {Kind: "cors"}, {Kind: "PROXY_STACK"}, {Kind: "DIRTY_STATE_MUTATION"}})
 	if len(steps) != 2 || !strings.Contains(steps[0], "RaceHTTP") || !strings.Contains(steps[1], "desync_probe") {
 		t.Fatalf("%q", steps)
+	}
+	for _, kind := range []string{"js_chunk_manifest", "browser_only_routes", "postmessage_no_origin_check", "postmessage_wildcard_target"} {
+		if steps := signalNextSteps([]PassiveSignal{{Kind: kind}, {Kind: kind}}); len(steps) != 1 || !strings.HasPrefix(steps[0], kind+": ") {
+			t.Errorf("%s: %q", kind, steps)
+		}
 	}
 	r := newHintRunner(t)
 	for name, header := range map[string][]string{"with": {"Server", "nginx", "Via", "1.1 varnish"}, "without": nil} {

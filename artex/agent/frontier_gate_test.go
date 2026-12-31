@@ -13,6 +13,7 @@ import (
 )
 
 func TestDebriefFalsifiedClaimsPropagateVerifiedScopesWithoutSecrets(t *testing.T) {
+	t.Parallel()
 	// Case A: curl/MITM exchange cited in FALSIFIED_CLAIMS resolved via
 	// TaskTrafficScopeLookup + VerifiedScopeFromCapturedExchange (no raw secret leak).
 	reqHead := "POST /reset/SuperSecretResetToken99 HTTP/1.1\r\n" +
@@ -155,6 +156,7 @@ func TestDebriefFalsifiedClaimsIntentCorrelationPG(t *testing.T) {
 }
 
 func TestComputeUncoveredBlindSpotsCategoriesAndExclusions(t *testing.T) {
+	t.Parallel()
 	st403 := 403
 	st200 := 200
 	spots := ComputeUncoveredBlindSpots(FrontierGateInput{

@@ -14,7 +14,7 @@ export type ChatViewRequest = "send" | "stop" | "upload";
 export type ChatTranscript = {
   messages: Activity[];
   running: boolean;
-  historyLoaded: boolean;
+  initialHistory: "pending" | "loaded" | "failed";
   hasMore: boolean;
 };
 
@@ -50,7 +50,7 @@ export type ChatViewAction =
 
 export function initChatViewState(initial: ChatViewInitial): ChatViewState {
   return {
-    transcript: { messages: [], running: false, historyLoaded: false, hasMore: false },
+    transcript: { messages: [], running: false, initialHistory: "pending", hasMore: false },
     composer: { input: initial?.input ?? "", attachments: initial?.attachments ?? [] },
     requests: createRequests<ChatViewRequest>(["send", "stop", "upload"]),
   };
@@ -66,9 +66,9 @@ export function chatViewReducer(state: ChatViewState, action: ChatViewAction): C
   }
   switch (action.type) {
     case "conversationReset": {
-      const { messages, running, historyLoaded, hasMore } = state.transcript;
-      if (!messages.length && !running && !historyLoaded && !hasMore) return state;
-      return patchTranscript(state, { messages: [], running: false, historyLoaded: false, hasMore: false });
+      const { messages, running, initialHistory, hasMore } = state.transcript;
+      if (!messages.length && !running && initialHistory === "pending" && !hasMore) return state;
+      return patchTranscript(state, { messages: [], running: false, initialHistory: "pending", hasMore: false });
     }
     case "latestHistoryLoaded":
       // Live messages polled meanwhile win over the history page; a turn seen running stays running.
@@ -76,11 +76,11 @@ export function chatViewReducer(state: ChatViewState, action: ChatViewAction): C
         messages: mergeActivities(action.items, state.transcript.messages),
         hasMore: action.hasMore,
         running: state.transcript.running || action.running,
-        historyLoaded: true,
+        initialHistory: "loaded",
       });
     case "latestHistoryFailed":
-      if (state.transcript.historyLoaded) return state;
-      return patchTranscript(state, { historyLoaded: true });
+      if (state.transcript.initialHistory !== "pending") return state;
+      return patchTranscript(state, { initialHistory: "failed" });
     case "olderHistoryMerged":
       if (!action.items.length && action.hasMore === state.transcript.hasMore) return state;
       return patchTranscript(state, {

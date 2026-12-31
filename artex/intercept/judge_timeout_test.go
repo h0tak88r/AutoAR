@@ -9,6 +9,7 @@ import (
 // A judge callback that ignores its deadline and returns a valid allow after
 // the deadline must not be accepted in either judge mode.
 func TestJudgeDeadlineRejectsLateAllow(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		complete := func(ctx context.Context, id int64, _, _ string) (string, int64, error) {
 			<-ctx.Done()
@@ -32,6 +33,7 @@ func TestJudgeDeadlineRejectsLateAllow(t *testing.T) {
 }
 
 func TestJudgeParentCancellationPreservesDeny(t *testing.T) {
+	t.Parallel()
 	cfg := JudgeConfig{Enabled: true, Mode: JudgeModeFreeform, TimeoutSeconds: 5, FailAction: "allow"}
 	for _, action := range []string{"deny", "allow"} {
 		ctx, cancel := context.WithCancel(t.Context())

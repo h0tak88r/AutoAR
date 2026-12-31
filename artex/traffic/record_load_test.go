@@ -56,6 +56,7 @@ func loadBody(i int) []byte {
 // bodies, as soon as the client has its response or the caller its id. In the
 // end none is missing, and the index holds each kept exchange once.
 func TestRecordingUnderLoad(t *testing.T) {
+	t.Parallel()
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var i int
 		fmt.Sscanf(r.URL.Path, "/item/%d", &i)
@@ -63,8 +64,8 @@ func TestRecordingUnderLoad(t *testing.T) {
 		w.Write(loadBody(i))
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
-	client := proxyClient(t, tr, proxyURL)
+	tr, _, _ := startProxy(t)
+	client := proxyClient(t, tr, tr.PanelProxyURL())
 	defer client.CloseIdleConnections()
 
 	readBack := func(id string, want []byte) error {

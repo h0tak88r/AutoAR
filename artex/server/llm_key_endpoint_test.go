@@ -14,6 +14,7 @@ import (
 )
 
 func TestSameLLMEndpoint(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		provA, baseA, provB, baseB string
 		want                       bool
@@ -61,6 +62,7 @@ func postJSON(t *testing.T, h http.HandlerFunc, path string, body map[string]any
 
 // The global key must not follow a base_url typed into the test form.
 func TestLLMTestGlobalKeyOnlyForGlobalEndpoint(t *testing.T) {
+	t.Parallel()
 	saved, savedHits, savedKey := keyRecorder(t)
 	other, otherHits, _ := keyRecorder(t)
 	s := &Server{allowLoopbackModels: true} // the fake endpoints listen on loopback (test-only guard seam)
@@ -85,6 +87,7 @@ func TestLLMTestGlobalKeyOnlyForGlobalEndpoint(t *testing.T) {
 // value with a control character is a 400 before any request leaves, and a
 // printable value reaches the wire exactly as given.
 func TestLLMTestValidatesUserAgent(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	var gotUA atomic.Value
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

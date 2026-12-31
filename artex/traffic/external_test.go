@@ -7,6 +7,7 @@ import (
 )
 
 func TestRecordExternalContentTypeHeaderIsCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		key  string
@@ -17,6 +18,7 @@ func TestRecordExternalContentTypeHeaderIsCaseInsensitive(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			tr, _ := openTraffic(t)
 			body := strings.Repeat("%PDF-body", maxInlineBody/9+1)
 			if err := tr.RecordExternal(ExternalExchange{
@@ -56,6 +58,7 @@ func TestRecordExternalContentTypeHeaderIsCaseInsensitive(t *testing.T) {
 	}
 
 	t.Run("conflicting casing prefers exact lowercase", func(t *testing.T) {
+		t.Parallel()
 		tr, _ := openTraffic(t)
 		body := strings.Repeat("plain", maxInlineBody/5+1)
 		headers := map[string]string{
@@ -98,6 +101,7 @@ func TestRecordExternalContentTypeHeaderIsCaseInsensitive(t *testing.T) {
 	})
 
 	t.Run("conflicting casing otherwise uses first sorted key", func(t *testing.T) {
+		t.Parallel()
 		tr, _ := openTraffic(t)
 		body := strings.Repeat("plain", maxInlineBody/5+1)
 		headers := map[string]string{
@@ -141,6 +145,7 @@ func TestRecordExternalContentTypeHeaderIsCaseInsensitive(t *testing.T) {
 }
 
 func TestRecordExternalPreservesCapturedHeaderName(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if err := tr.RecordExternal(ExternalExchange{
 		Method:          "GET",
@@ -171,6 +176,7 @@ func TestRecordExternalPreservesCapturedHeaderName(t *testing.T) {
 }
 
 func TestRecordExternalStoresLikeProxyTraffic(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 
 	big := strings.Repeat("A", 2<<20) // spills to the blob store
@@ -228,6 +234,7 @@ func TestRecordExternalStoresLikeProxyTraffic(t *testing.T) {
 }
 
 func TestRecordExternalRejectsBadInput(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	cases := []ExternalExchange{
 		{Method: "GET", URL: "not a url"},

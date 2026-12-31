@@ -8,7 +8,7 @@ func TestInstallFromATargetAsksWithAnyOptions(t *testing.T) {
 	i := New(targetTestDB(t))
 	asks := func(cmd string) bool {
 		t.Helper()
-		d, ok := i.Match("Bash", toolInput(t, map[string]string{"command": cmd}))
+		d, ok := i.Match("Bash", commandCall(t, map[string]string{"command": cmd}))
 		return ok && d.Action != "allow"
 	}
 	for _, cmd := range []string{

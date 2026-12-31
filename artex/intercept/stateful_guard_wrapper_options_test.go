@@ -13,6 +13,7 @@ import (
 // lists, so a wrapper or option missing there hid the client and the request
 // was classified read-only.
 func TestStatefulGuardWrapperOptions(t *testing.T) {
+	t.Parallel()
 	const post = `curl -X POST https://target.lab.local/api`
 	cases := []struct {
 		name    string
@@ -137,6 +138,7 @@ func TestStatefulGuardWrapperOptions(t *testing.T) {
 // the host of a skipped preview and the host of a mutation: only the second one
 // is charged, whichever wrapper the assignments are in.
 func TestStatefulGuardSplitStringAssignments(t *testing.T) {
+	t.Parallel()
 	const payload = `sh -c "http --offline \$PREVIEW; curl -X POST \$TARGET"`
 	for _, cmd := range []string{
 		`env -S 'PREVIEW=https://preview.lab.local TARGET=https://target.lab.local/api ` + payload + `'`,
@@ -162,6 +164,7 @@ func TestStatefulGuardSplitStringAssignments(t *testing.T) {
 // payload also has a skipped local-only request: the host the mutation reads from
 // an assignment inside the string must still be charged.
 func TestStatefulGuardSplitStringKeepsPayloadHosts(t *testing.T) {
+	t.Parallel()
 	cmd := `env -S '-i URL=https://target.lab.local/api sh -c "http --offline https://preview.lab.local; curl -X POST \$URL"'`
 	input, err := json.Marshal(map[string]string{"command": cmd})
 	if err != nil {

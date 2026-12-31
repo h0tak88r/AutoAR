@@ -32,6 +32,7 @@ func taskAliveFunc(alive map[int64]bool) func(int64) (bool, error) {
 }
 
 func TestRecoverTaskFileStagesRemovesStagingOfDeletedTask(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	stages := leaveTaskFileStage(t, dataDir)
 	if err := recoverTaskFileStages(dataDir, taskAliveFunc(nil)); err != nil {
@@ -46,6 +47,7 @@ func TestRecoverTaskFileStagesRemovesStagingOfDeletedTask(t *testing.T) {
 }
 
 func TestRecoverTaskFileStagesRestoresLiveTask(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	stages := leaveTaskFileStage(t, dataDir)
 	if err := recoverTaskFileStages(dataDir, taskAliveFunc(map[int64]bool{78: true})); err != nil {
@@ -112,6 +114,7 @@ func TestRecoverTaskFileStagesKeepsConflictUnsharedAsRoot(t *testing.T) {
 // Only .delete-staging-<canonical task ID>-<digits> directories are recovered.
 // Other names, symlinks and files are left alone, whatever the database says.
 func TestRecoverTaskFileStagesIgnoresOtherNames(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	tasks := filepath.Join(dataDir, "tasks")
 	outside := t.TempDir()
@@ -156,6 +159,7 @@ func TestRecoverTaskFileStagesIgnoresOtherNames(t *testing.T) {
 // An unexpected entry inside a staging directory is never moved into the parent,
 // and a failed task lookup leaves the staging untouched.
 func TestRecoverTaskFileStagesKeepsUnexpectedEntriesAndLookupErrors(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	tasks := filepath.Join(dataDir, "tasks")
 	writeStageFixture(t, filepath.Join(tasks, ".delete-staging-78-1", "79", "keep"), "other task")

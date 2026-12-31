@@ -26,6 +26,7 @@ func dreamerUpgradeTask(t *testing.T, dsn string, through int) (*DB, *Task) {
 }
 
 func TestDreamerMigrationUpgradeReplayAndReopen(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "dreamer_upgrade")
 	d, task := dreamerUpgradeTask(t, dsn, 31)
 	d.Close()

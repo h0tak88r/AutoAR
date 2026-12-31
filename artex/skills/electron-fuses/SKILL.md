@@ -5,7 +5,7 @@ description: "Offline, read-only Electron binary fuse wire and ASAR header harde
 
 # Electron Fuses & ASAR Hardening Check
 
-Inspect a packaged Electron desktop binary, `app.asar`, or installation directory offline to report its V1 fuse wire posture, embedded Electron version, ASAR header bounds, and sibling `app/` fallback risk.
+Inspect a packaged Electron desktop binary, `app.asar`, or installation directory offline to report its V1 fuse wire posture, embedded Electron version, ASAR header bounds, sibling `app/` fallback risk, and PE/Mach-O code-signature headers.
 
 ## Guardrails
 
@@ -32,3 +32,7 @@ Output is deterministic JSON marked `"offline_static_analysis": true`.
 - Presence of an unpacked `app/` sibling directory beside `resources/app.asar` (reported even when it is a symlink or when ASAR header parsing fails).
 - macOS Electron versions below the CVE-2026-70597 fixed releases (`39.8.8`, `40.9.0`, `41.2.1`, and `42.x` stable; matches complete `X.Y.Z` release tokens only and leaves prerelease suffixes unclassified).
 - Safe ASAR pickle header inspection (bounds-checked JSON size, nesting depth, entry count, path-traversal segments, and `package.json` `main` entry if readable inside archive bounds).
+- Offline PE32/PE32+ `IMAGE_DIRECTORY_ENTRY_SECURITY` (`WIN_CERTIFICATE`) Authenticode header presence (`signing.unsigned`).
+- Offline macOS thin/Fat/Fat64 Mach-O `LC_CODE_SIGNATURE` inspection: `CS_ADHOC` (`signing.adhoc`), `CS_RUNTIME` Hardened Runtime (`signing.no_hardened_runtime`), Team ID / Signing ID, and the 5 injection entitlements (`signing.injection_entitlements`: `allow-jit`, `allow-unsigned-executable-memory`, `disable-library-validation`, `allow-dyld-environment-variables`, `get-task-allow`).
+- Nested macOS Helper `.app` signing parity inside `.app/Contents/Frameworks/*.app/Contents/MacOS/*` (`signing.helper_weaker`) without expanding heavy fuse-wire scanning to every helper.
+- Code-signature checks inspect binary headers and XML entitlement flags only; they do not verify certificate chains, notarization, or revocation status offline.

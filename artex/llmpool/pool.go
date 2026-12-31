@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"iter"
 	"log/slog"
+	"math/rand/v2"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/llmpolicy"
@@ -42,6 +44,16 @@ const RankActive = int(^uint(0)>>1) - 1
 // ErrExhausted is returned when every member of the chain failed.
 var ErrExhausted = errors.New("LLM failover: all profiles unavailable")
 
+const (
+	// singleMemberRateLimitRetries caps quick jittered retries when only one
+	// usable profile is available and it hits a transient 429/529 before output
+	// reaches the caller.
+	singleMemberRateLimitRetries   = 1
+	rateLimitRetryBaseDelay        = 250 * time.Millisecond
+	rateLimitRetryJitterSpan       = 500 * time.Millisecond // total base+jitter in [250ms, 750ms)
+	maxSingleMemberRetryAfterDelay = 5 * time.Second
+)
+
 // Pool is an llm.Provider that fails over across an ordered chain of members.
 // It is safe for concurrent use: members are immutable after construction and
 // all mutable state lives in the shared Registry.
@@ -49,6 +61,40 @@ type Pool struct {
 	members []*Member // in chain order (active first, then priority DESC)
 	health  *Registry
 	rr      atomic.Uint64 // rotates the starting point within an equal-priority group
+	sleep   func(context.Context, time.Duration) error
+}
+
+func (p *Pool) sleepCtx(ctx context.Context, d time.Duration) error {
+	if p != nil && p.sleep != nil {
+		return p.sleep(ctx, d)
+	}
+	return defaultSleepCtx(ctx, d)
+}
+
+func defaultSleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func rateLimitRetryDelay(err error) time.Duration {
+	jitter := time.Duration(rand.Int64N(int64(rateLimitRetryJitterSpan)))
+	d := rateLimitRetryBaseDelay + jitter
+	if ra := parseRetryAfter(err); ra > 0 {
+		ra = min(ra, maxSingleMemberRetryAfterDelay)
+		if ra > d {
+			d = min(ra+jitter/2, maxSingleMemberRetryAfterDelay)
+		}
+	}
+	return d
 }
 
 // New builds a Pool over members (already in chain order). Returns nil when the
@@ -88,51 +134,94 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 	return func(yield func(llm.StreamEvent, error) bool) {
 		var lastErr error
 		for i, m := range order {
-			emitted := false
-			var held []llm.StreamEvent // message_start events not yet passed on
-			var failed error
-			for ev, err := range m.Prov.Stream(ctx, req) {
-				if err != nil && !emitted && tryNext(ctx, lastErr, err) {
-					failed = err
-					break // safe window: nothing reached the caller yet
+			rateLimitRetries := 0
+			for {
+				emitted := false
+				var held []llm.StreamEvent // message_start events not yet passed on
+				var failed error
+				var refusedReason string // failover-eligible refusal still being drained
+				var refusalSeen bool     // a refusal stop reason arrived on this attempt
+				for ev, err := range m.Prov.Stream(ctx, req) {
+					if refusedReason != "" {
+						// Drain the refused turn so the per-profile recorder still sees
+						// message_stop and records the attempt before the chain moves on.
+						continue
+					}
+					if err != nil && !emitted && tryNext(ctx, lastErr, err) {
+						failed = err
+						break // safe window: nothing reached the caller yet
+					}
+					if err == nil && !emitted && ev.Type == llm.SEMessageStart {
+						held = append(held, ev)
+						continue
+					}
+					if err == nil && ev.Type == llm.SEMessageDelta && llmpolicy.IsRefusalStop(ev.StopReason) {
+						refusalSeen = true
+						if !emitted && i+1 < len(order) {
+							// A provider refusal on HTTP 200 is the same situation as a
+							// content-policy 400 error: another model may accept the
+							// request. Only fail over before any output reaches the caller.
+							refusedReason = ev.StopReason
+							continue
+						}
+					}
+					emitted = true
+					for _, h := range held {
+						if !yield(h, nil) {
+							return
+						}
+					}
+					held = nil
+					if !yield(ev, err) {
+						return // caller stopped consuming (cancel / early exit)
+					}
+					if err != nil {
+						return // terminal error already handed to the caller
+					}
 				}
-				if err == nil && !emitted && ev.Type == llm.SEMessageStart {
-					held = append(held, ev)
+				if refusedReason != "" {
+					// The provider is healthy and declined the request, so leave its
+					// breaker state untouched (neither trip nor clear).
+					n := order[i+1]
+					slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+						"to_profile", n.Name, "to_model", n.Model, "reason", refusalReason(refusedReason))
+					break
+				}
+				if failed == nil {
+					for _, h := range held {
+						if !yield(h, nil) {
+							return
+						}
+					}
+					if !refusalSeen {
+						p.health.RecordCall(ctx, m.ID, true, false, nil) // completed: Pass
+					}
+					return
+				}
+				if len(order) == 1 && rateLimitRetries < singleMemberRateLimitRetries &&
+					isRateLimitFailure(failed) && !isContextErr(ctx, failed) && !p.health.IsOpen(m.ID) {
+					rateLimitRetries++
+					delay := rateLimitRetryDelay(failed)
+					slog.Warn("[llmpool] single-profile rate limit, retrying with jittered backoff",
+						"profile", m.Name, "model", m.Model, "delay", delay, "reason", logReason(failed))
+					if err := p.sleepCtx(ctx, delay); err != nil {
+						yield(llm.StreamEvent{}, err)
+						return
+					}
 					continue
 				}
-				emitted = true
-				for _, h := range held {
-					if !yield(h, nil) {
-						return
-					}
+				if !tooLarge(lastErr) {
+					lastErr = failed
 				}
-				held = nil
-				if !yield(ev, err) {
-					return // caller stopped consuming (cancel / early exit)
+				if tripped, msg := p.health.RecordCall(ctx, m.ID, true, false, failed); tripped {
+					slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
 				}
-				if err != nil {
-					return // terminal error already handed to the caller
+				if i+1 < len(order) {
+					n := order[i+1]
+					slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+						"to_profile", n.Name, "to_model", n.Model, "reason", logReason(failed))
 				}
-			}
-			if failed == nil {
-				for _, h := range held {
-					if !yield(h, nil) {
-						return
-					}
-				}
-				p.health.RecordCall(ctx, m.ID, true, false, nil) // completed: Pass
-				return
-			}
-			if !tooLarge(lastErr) {
-				lastErr = failed
-			}
-			if tripped, msg := p.health.RecordCall(ctx, m.ID, true, false, failed); tripped {
-				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
-			}
-			if i+1 < len(order) {
-				n := order[i+1]
-				slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
-					"to_profile", n.Name, "to_model", n.Model, "reason", logReason(failed))
+				break
 			}
 		}
 		if lastErr == nil {
@@ -144,7 +233,7 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 }
 
 // Complete implements llm.Provider with failover for non-streaming calls. A
-// non-streaming request is atomic — it never delivers partial output — so every
+// non-streaming request is atomic (it never delivers partial output), so every
 // failover-eligible failure lands in the safe window and the next member can be
 // tried without risk of duplicated output. Mirrors Stream's health-tripping and
 // chain-exhaustion behavior.
@@ -153,49 +242,76 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 	var total llm.Usage
 	var lastErr error
 	for i, m := range order {
-		// Each member starts from the caller's original request: a between_tools
-		// compatibility correction is retried on the same member only and must
-		// not leak to the next member on failover.
-		memberReq := req
-		compatTried := false
-		msg, sr, usage, err := m.Prov.Complete(ctx, memberReq)
-		total.Add(usage)
-		if err != nil && ctx.Err() == nil && memberReq.Thinking != "between_tools" &&
-			!llmpolicy.IsThinkingCompatibilityRetried(err) && llmpolicy.IsThinkingBetweenToolsError(err) {
-			compatTried = true
-			compatReq := memberReq
-			compatReq.Thinking = "between_tools"
-			msg, sr, usage, err = m.Prov.Complete(ctx, compatReq)
+		rateLimitRetries := 0
+		for {
+			// Each member starts from the caller's original request: a between_tools
+			// compatibility correction is retried on the same member only and must
+			// not leak to the next member on failover.
+			memberReq := req
+			compatTried := false
+			msg, sr, usage, err := m.Prov.Complete(ctx, memberReq)
 			total.Add(usage)
-		}
-		if err != nil && (compatTried || memberReq.Thinking == "between_tools") && llmpolicy.IsThinkingBetweenToolsError(err) {
-			// The pool already retried this compatibility rejection (or the
-			// caller requested between_tools itself): mark it so an outer layer
-			// does not retry it again and failover does not treat it as a
-			// provider outage.
-			err = llmpolicy.MarkThinkingCompatibilityRetried(err)
-		}
-		if err == nil {
-			p.health.RecordCall(ctx, m.ID, false, false, nil) // Pass
-			return msg, sr, total, nil
-		}
-		if !tryNext(ctx, lastErr, err) {
-			// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
-			// without tripping health. RecordCall clears state on provider 4xx
-			// responses while leaving breaker state untouched on ctx cancellation.
-			p.health.RecordCall(ctx, m.ID, false, false, err)
-			return llm.Message{}, "", total, err
-		}
-		if !tooLarge(lastErr) {
-			lastErr = err
-		}
-		if tripped, msg := p.health.RecordCall(ctx, m.ID, false, false, err); tripped {
-			slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
-		}
-		if i+1 < len(order) {
-			n := order[i+1]
-			slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
-				"to_profile", n.Name, "to_model", n.Model, "reason", logReason(err))
+			if err != nil && ctx.Err() == nil && memberReq.Thinking != "between_tools" &&
+				!llmpolicy.IsThinkingCompatibilityRetried(err) && llmpolicy.IsThinkingBetweenToolsError(err) {
+				compatTried = true
+				compatReq := memberReq
+				compatReq.Thinking = "between_tools"
+				msg, sr, usage, err = m.Prov.Complete(ctx, compatReq)
+				total.Add(usage)
+			}
+			if err != nil && (compatTried || memberReq.Thinking == "between_tools") && llmpolicy.IsThinkingBetweenToolsError(err) {
+				// The pool already retried this compatibility rejection (or the
+				// caller requested between_tools itself): mark it so an outer layer
+				// does not retry it again and failover does not treat it as a
+				// provider outage.
+				err = llmpolicy.MarkThinkingCompatibilityRetried(err)
+			}
+			if err == nil {
+				if llmpolicy.IsRefusalStop(sr) {
+					// A provider refusal on HTTP 200 is the provider's policy, not an
+					// outage: do not touch breaker health. Retry on the next member
+					// when there is one; otherwise surface the refusal unchanged.
+					if i+1 < len(order) {
+						n := order[i+1]
+						slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+							"to_profile", n.Name, "to_model", n.Model, "reason", refusalReason(sr))
+						break
+					}
+					return msg, sr, total, nil
+				}
+				p.health.RecordCall(ctx, m.ID, false, false, nil) // Pass
+				return msg, sr, total, nil
+			}
+			if !tryNext(ctx, lastErr, err) {
+				// Non-failover error (e.g. ctx cancel, deterministic 4xx): surface as-is
+				// without tripping health. RecordCall clears state on provider 4xx
+				// responses while leaving breaker state untouched on ctx cancellation.
+				p.health.RecordCall(ctx, m.ID, false, false, err)
+				return llm.Message{}, "", total, err
+			}
+			if len(order) == 1 && rateLimitRetries < singleMemberRateLimitRetries &&
+				isRateLimitFailure(err) && !isContextErr(ctx, err) && !p.health.IsOpen(m.ID) {
+				rateLimitRetries++
+				delay := rateLimitRetryDelay(err)
+				slog.Warn("[llmpool] single-profile rate limit, retrying with jittered backoff",
+					"profile", m.Name, "model", m.Model, "delay", delay, "reason", logReason(err))
+				if sleepErr := p.sleepCtx(ctx, delay); sleepErr != nil {
+					return llm.Message{}, "", total, sleepErr
+				}
+				continue
+			}
+			if !tooLarge(lastErr) {
+				lastErr = err
+			}
+			if tripped, msg := p.health.RecordCall(ctx, m.ID, false, false, err); tripped {
+				slog.Warn("[llmpool] profile breaker tripped", "profile", m.Name, "model", m.Model, "reason", msg)
+			}
+			if i+1 < len(order) {
+				n := order[i+1]
+				slog.Warn("[llmpool] LLM failover", "from_profile", m.Name, "from_model", m.Model,
+					"to_profile", n.Name, "to_model", n.Model, "reason", logReason(err))
+			}
+			break
 		}
 	}
 	if lastErr == nil {
@@ -365,6 +481,9 @@ func isContentPolicyRefusal(err error) bool {
 // keep failing until a human fixes it) rather than transient. Hard failures open
 // the breaker on the first occurrence.
 func isHardFailure(err error) bool {
+	if err == nil {
+		return false
+	}
 	// Gateways sometimes report exhausted credit/quota as HTTP 400 rather than
 	// 402; it is still a deterministic failure that opens the breaker at once.
 	if llmpolicy.IsQuotaExhaustedMessage(err.Error()) {
@@ -375,6 +494,12 @@ func isHardFailure(err error) bool {
 		return true
 	}
 	return false
+}
+
+// refusalReason describes a provider refusal stop reason for failover logs.
+// IsRefusalStop only matches fixed provider values, so no request text is quoted.
+func refusalReason(stopReason string) string {
+	return "provider refused (stop_reason=" + stopReason + ")"
 }
 
 // logReason is trimErr for the logs of the chain, without the provider's text when

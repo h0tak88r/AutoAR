@@ -9,11 +9,13 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// deferredBuiltinEnv: "1"/"true"/"on"/"yes" enables; anything else (incl. unset) = off.
+// deferredBuiltinEnv: on by default for workers when unset/empty (unless
+// ARTEX_TOOL_RAG is explicitly enabled); "0"/"false"/"off"/"no" disables,
+// "1"/"true"/"on"/"yes" forces on even when ARTEX_TOOL_RAG is enabled.
 const deferredBuiltinEnv = "ARTEX_DEFERRED_BUILTIN_TOOLS"
 
 // Norma's own text beside the names tells the model to prefer its core tools.
-const deferredBuiltinNote = "\n\n**Specialised built-in tools**: the built-in tools named in <available-deferred-tools> belong to your normal toolset. When the work fits one (a scanner output file, an APK or a source tree, a native binary, recorded traffic to compare, a CVE or CWE id), use it instead of doing the same by hand: load what you need once with SearchExtraTools (query \"select:NAME_A,NAME_B\"), then call it with ExecuteExtraTool."
+const deferredBuiltinNote = "\n\n**Specialised built-in tools**: the built-in tools named in <available-deferred-tools> belong to your normal toolset. When the work fits one (a scanner output file, an APK/source tree/codegraph, a native binary, an OpenAPI spec, an export of a directory, a cloud or a cluster, GraphQL/JWT-OIDC/SQLi/timing/body-contract/batch/hidden-parameter/access-control verification, recorded traffic to compare, or a CVE/CWE id), use it instead of doing the same by hand: load what you need once with SearchExtraTools (query \"select:NAME_A,NAME_B\"), then call it with ExecuteExtraTool."
 
 // deferBuiltinTools withholds the schemas of the specialised built-in tools from
 // the worker's tool list. It runs on the bound list, so a disabled tool is never
@@ -25,9 +27,16 @@ func deferBuiltinTools(agentKey string, tools []actool.CoreTool, def *DeferredIn
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(deferredBuiltinEnv))) {
-	case "1", "true", "on", "yes":
-	default:
+	case "0", "false", "off", "no":
 		return false
+	case "1", "true", "on", "yes":
+		// Explicitly forced on even when ARTEX_TOOL_RAG is also enabled.
+	default:
+		// On by default, but yield when the operator explicitly enabled
+		// ARTEX_TOOL_RAG without forcing deferred built-in tools.
+		if toolRAGEnabled() {
+			return false
+		}
 	}
 	var names []string
 	for _, t := range tools {

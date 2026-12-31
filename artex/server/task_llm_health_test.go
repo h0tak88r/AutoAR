@@ -102,6 +102,7 @@ func TestTaskLLMRecordsCommittedFailureAsNoHealthEvent(t *testing.T) {
 // recorded.
 func TestTaskLLMRecordsNoHealthWithoutProfile(t *testing.T) {
 	resetLLMFailStreaksForTest()
+	defer withZeroRetryBackoff()()
 	reg := llmpool.NewRegistry(nil, nil)
 	p := &scriptedLLMProvider{err: fmt.Errorf("openai: status 500: down")}
 	runLogicalCall(context.Background(), true, "health-none", healthHooks(reg, p, 0))
@@ -113,6 +114,7 @@ func TestTaskLLMRecordsNoHealthWithoutProfile(t *testing.T) {
 // healthIDFor keys the registry only for a provider that does not record by
 // itself: a Pool already updates every member attempt.
 func TestHealthIDForSkipsPooledProviders(t *testing.T) {
+	t.Parallel()
 	bare := &scriptedLLMProvider{}
 	pool := llmpool.New([]*llmpool.Member{{ID: 9, Prov: bare}}, nil)
 	if pool == nil {
@@ -131,6 +133,7 @@ func TestHealthIDForSkipsPooledProviders(t *testing.T) {
 
 // The production hook closure records under the given profile and no-ops on 0.
 func TestStreamHooksRecordBreakerHealth(t *testing.T) {
+	t.Parallel()
 	reg := llmpool.NewRegistry(nil, nil)
 	r := &taskLLMRuntime{s: &Server{llmHealth: reg}}
 	h := r.streamHooks()

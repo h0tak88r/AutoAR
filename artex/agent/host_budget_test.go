@@ -29,6 +29,7 @@ func pressures(b *HostBudget, keep func(string) bool) map[string]float64 {
 }
 
 func TestHostPressure(t *testing.T) {
+	t.Parallel()
 	const wall, open = "waf.example.test:443", "app.example.test:443"
 	type run struct {
 		host   string
@@ -79,6 +80,7 @@ func TestHostPressure(t *testing.T) {
 
 // The old spend of a host stops counting once later runs give something there.
 func TestHostPressureForgets(t *testing.T) {
+	t.Parallel()
 	b := &HostBudget{}
 	id := int64(0)
 	add := func(n int, host string, w WriteCounts) {
@@ -100,6 +102,7 @@ func TestHostPressureForgets(t *testing.T) {
 }
 
 func TestHostBudgetCharges(t *testing.T) {
+	t.Parallel()
 	b := &HostBudget{}
 	send := func(id int64, host string, n int) {
 		for range n {
@@ -143,6 +146,7 @@ func TestHostBudgetCharges(t *testing.T) {
 
 // The cost decides when every run has one: cheap tokens are not a reason to leave.
 func TestHostPressureUsesTheCost(t *testing.T) {
+	t.Parallel()
 	b := &HostBudget{}
 	for i := int64(1); i <= 4; i++ {
 		b.run(i, "cheap:443", Spend{Tokens: 1e6, Turns: 5, CostMicros: 10}, WriteCounts{})
@@ -158,6 +162,7 @@ func TestHostPressureUsesTheCost(t *testing.T) {
 }
 
 func TestHostPressureKeepsOnlyTheHostsInPlay(t *testing.T) {
+	t.Parallel()
 	b := &HostBudget{}
 	for i := int64(1); i <= 4; i++ {
 		b.run(i, "wall:443", tokens(1e6), WriteCounts{})
@@ -173,6 +178,7 @@ func TestHostPressureKeepsOnlyTheHostsInPlay(t *testing.T) {
 }
 
 func TestHostBudgetIsBounded(t *testing.T) {
+	t.Parallel()
 	b := &HostBudget{}
 	for i := range 2 * maxHostBudget {
 		b.Request(int64(i+1), "a:443")
@@ -190,6 +196,7 @@ func TestHostBudgetIsBounded(t *testing.T) {
 }
 
 func TestHostBudgetIgnoresLateRequestsAndSupportsRerun(t *testing.T) {
+	t.Parallel()
 	b := &HostBudget{}
 	b.Start(10)
 	b.Request(10, "a:443")
@@ -232,6 +239,7 @@ func TestHostBudgetIgnoresLateRequestsAndSupportsRerun(t *testing.T) {
 }
 
 func TestHostBudgetReconcilesLateCost(t *testing.T) {
+	t.Parallel()
 	b := &HostBudget{}
 	b.Start(1)
 	b.Request(1, "a:443")
@@ -274,6 +282,7 @@ func TestHostBudgetReconcilesLateCost(t *testing.T) {
 }
 
 func TestHostBudgetConcurrentUse(t *testing.T) {
+	t.Parallel()
 	b := &HostBudget{}
 	var wg sync.WaitGroup
 	for w := range int64(8) {
@@ -322,6 +331,7 @@ func TestSpendMeterCountsCalls(t *testing.T) {
 }
 
 func TestPlannerSeesHostSignals(t *testing.T) {
+	t.Parallel()
 	overview := map[string]any{"task": "x"}
 	addHostSignals(context.Background(), overview)
 	if len(overview) != 1 {

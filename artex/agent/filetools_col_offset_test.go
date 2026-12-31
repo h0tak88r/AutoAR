@@ -35,6 +35,7 @@ func readWindow(t *testing.T, f *confinedFixture, name string, line, col, size i
 
 // Windows read one after the other join to the line, byte for byte.
 func TestReadColOffsetJoinsLongLines(t *testing.T) {
+	t.Parallel()
 	var js strings.Builder
 	for i := 0; js.Len() < 10000; i++ {
 		fmt.Fprintf(&js, "function f%d(a){return a+%d};", i, i)
@@ -79,6 +80,7 @@ func TestReadColOffsetJoinsLongLines(t *testing.T) {
 }
 
 func TestReadColOffset(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	long := strings.Repeat("a", 3000) + "\u20ac" + strings.Repeat("b", 500) // the euro sign is at 3000 to 3002
 	f.write(t, "a.js", "short\n"+long+"\nafter\n")
@@ -123,6 +125,7 @@ func TestReadColOffset(t *testing.T) {
 // The harness captures a result over the output limit again, which would cut off the
 // notice that says where to go on. Read stays within the limit, notice included.
 func TestReadStaysWithinOutputLimit(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.tc.OutputDir = t.TempDir()
 	for _, size := range []int{30, 1999, 5000} {
@@ -160,6 +163,7 @@ func TestSourceExposureIgnoresWindows(t *testing.T) {
 
 // The column Grep reports for a long line is the col_offset that shows the match.
 func TestGrepColumnFitsRead(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, at := range []int{0, 495, 3000, grepBlockSize - 3, grepBlockSize + 700, 5 * grepBlockSize} {
 		// The line before has a match too, and the match in a later block must not win.

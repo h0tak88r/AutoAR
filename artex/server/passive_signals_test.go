@@ -13,6 +13,7 @@ import (
 )
 
 func TestExtractDeclaredSignalTargetsExcludesAutoScopeAndWideCIDRs(t *testing.T) {
+	t.Parallel()
 	grants := []db.ScopeEgress{
 		{Kind: "domain", Value: "Api.Example.Test."},
 		{Kind: "cidr", Value: "203.0.113.7/32"},

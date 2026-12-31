@@ -22,7 +22,7 @@ type Listener struct {
 	done  chan struct{}
 }
 
-// Start binds addr and serves OOB callbacks until Close.
+// Start binds addr and serves OOB HTTP callbacks until Close.
 func Start(store *Store, addr string) (*Listener, error) {
 	if store == nil {
 		return nil, errors.New("oob listener requires a store")
@@ -51,12 +51,12 @@ func Start(store *Store, addr string) (*Listener, error) {
 	return l, nil
 }
 
-// StartFromEnv starts the listener only when ConfigFromEnv reports enabled.
-// Disabled or absent configuration returns (nil, cfg, false, nil) and opens
-// no port.
+// StartFromEnv starts the HTTP listener only when ConfigFromEnv reports an
+// enabled HTTP configuration. Disabled or absent configuration returns
+// (nil, cfg, false, nil) and opens no port.
 func StartFromEnv(store *Store) (*Listener, Config, bool, error) {
 	cfg, enabled, err := ConfigFromEnv()
-	if err != nil || !enabled {
+	if err != nil || !enabled || !cfg.HTTPEnabled() {
 		return nil, cfg, false, err
 	}
 	l, err := Start(store, cfg.Addr)
@@ -109,27 +109,19 @@ func extractCallbackToken(r *http.Request) string {
 		return ""
 	}
 	for _, seg := range strings.Split(strings.Trim(r.URL.Path, "/"), "/") {
-		if isCallbackToken(seg) {
-			return seg
+		if canon, ok := CanonicalToken(seg); ok {
+			return canon
 		}
 	}
 	for _, v := range r.URL.Query()["token"] {
-		if isCallbackToken(v) {
-			return v
+		if canon, ok := CanonicalToken(v); ok {
+			return canon
 		}
 	}
 	return ""
 }
 
 func isCallbackToken(s string) bool {
-	if len(s) != len(tokenPrefix)+tokenHexLength || !strings.HasPrefix(s, tokenPrefix) {
-		return false
-	}
-	for i := len(tokenPrefix); i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	_, ok := CanonicalToken(s)
+	return ok
 }

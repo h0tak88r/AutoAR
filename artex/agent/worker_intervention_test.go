@@ -7,12 +7,14 @@ import (
 )
 
 func TestWorkerSessionIDIsStablePerIntent(t *testing.T) {
+	t.Parallel()
 	if got := WorkerSessionID(12, 34); got != "exp12-worker-i34" {
 		t.Fatalf("session id = %q, want exp12-worker-i34", got)
 	}
 }
 
 func TestWorkerChatMarkerOnlyMatchesItsNormalUserTurn(t *testing.T) {
+	t.Parallel()
 	requestID := "worker-message-123"
 	messages := []llm.Message{
 		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(workerChatMarker(requestID))}},

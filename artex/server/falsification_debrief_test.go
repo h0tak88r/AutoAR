@@ -56,6 +56,7 @@ func (f *fakePromptReseedStore) ResetPromptToDefault(agentID int64, tmpl string)
 }
 
 func TestReseedPromptDefaultRefreshesChangedPromptsOnce(t *testing.T) {
+	t.Parallel()
 	seeds := agent.BuiltinPromptSeeds()
 	for _, tc := range []struct {
 		key  string
@@ -97,6 +98,7 @@ func TestReseedPromptDefaultRefreshesChangedPromptsOnce(t *testing.T) {
 }
 
 func TestReseedPromptDefaultSkipsFreshEqualOrMissingAndSetsFlag(t *testing.T) {
+	t.Parallel()
 	store := &fakePromptReseedStore{
 		settings: map[string]string{},
 		agent:    &db.Agent{ID: 3, Key: "worker"},

@@ -14,10 +14,21 @@ edits the host firewall, so read this before enabling it.
 2. Names matching a suffix in `lists/base-domains.txt` or `lists/scope-domains.txt`
    have their resolved IPs added to the `artex_allow` ipset (they expire 6 h after
    the last query).
-3. In the `DOCKER-USER` chain, new outbound connections from the ARTEX network are
-   allowed only if the destination is in `artex_allow` or in `lists/scope-cidrs.txt`.
-   Everything else is logged (`ARTEX-EGRESS-*` in the kernel log) and, in
-   `enforce`, rejected.
+3. In the `DOCKER-USER` chain, outbound traffic from the ARTEX network and its
+   bridge interface (`br-artex` by default, auto-discovered from `ARTEX_GATEWAY`
+   or overridden via `ARTEX_BRIDGE`) is first checked against anti-spoofing drop
+   rules (`! -s $ARTEX_SUBNET` in `DOCKER-USER` and `INPUT`) and the `artex_never`
+   hard-deny ipset (loopback, unspecified, link-local/IMDS, CGNAT, and cloud
+   metadata endpoints), and is then allowed only if the destination is in
+   `artex_allow` or in `lists/scope-cidrs.txt`. Everything else is logged
+   (`ARTEX-EGRESS-*` in the kernel log) and, in `enforce`, rejected.
+4. `dnsmasq` runs with `stop-dns-rebind` enabled by default so allowed domains
+   cannot resolve to RFC1918/private/loopback/link-local addresses and populate
+   `artex_allow`. Use `lists/scope-cidrs.txt` for intentional internal targets,
+   or set `EGRESS_REBIND_DOMAINS` (comma-separated) to emit `rebind-domain-ok`
+   only for operator-trusted internal domains. Setting `EGRESS_ALLOW_DNS_REBIND=1`
+   disables `stop-dns-rebind` (not recommended; `artex_never` still blocks
+   loopback, link-local, CGNAT, and cloud metadata).
 
 ## Modes (`EGRESS_MODE` in `.env`)
 | Mode | Effect |
@@ -72,10 +83,18 @@ docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress
   lists are generated.
 - **Not live.** The guard reads the lists at startup. Re-run the export and
   restart the guard after approving or revoking scope, and when a task starts or
-  finishes; the restart also flushes the IPs allowed for a revoked domain.
-- **IPv4 only.** IPv6 scope entries are reported and skipped (see Known gaps). A
-  domain is allowed for whatever it resolves to, including a private address the
-  proxy would refuse.
+  finishes; restarting in `enforce` mode flushes `artex_allow`, flushes active
+  conntrack flows sourced from `ARTEX_SUBNET` (and `ARTEX_SUBNET6`), and enforces
+  the new allowlist immediately (only reply-direction `ESTABLISHED,RELATED`
+  packets for inbound connections such as published UI ports return early;
+  container-originated flows have no `ESTABLISHED,RELATED` shortcut ahead of the
+  ipsets).
+- **IPv4 only & DNS rebinding protection.** IPv6 scope entries are reported and
+  skipped (see Known gaps). By default `dnsmasq` runs with `stop-dns-rebind` and
+  `ARTEX-EGRESS` blocks `artex_never` (loopback, unspecified, link-local/IMDS,
+  CGNAT, and cloud metadata) ahead of `artex_allow` and `artex_scope`. For
+  intentional internal RFC1918 targets, add their CIDRs to `lists/scope-cidrs.txt`
+  or list trusted internal domain names in `EGRESS_REBIND_DOMAINS`.
 - The script runs `docker compose exec -T artex /app/artex -export-egress-guard-scope`.
   Pass another command after `--` for a different compose invocation or a
   binary outside the container (with `ARTEX_PG_DSN` set). The command opens the
@@ -83,17 +102,28 @@ docker compose -f docker-compose.yml -f docker-compose.egress.yml restart egress
   that binary must be the same version as the running server.
 
 ## Known gaps
-- **IPv6 is not filtered.** The allowlist is IPv4-only (ipset `hash:ip`/`hash:net`).
-  Keep the ARTEX network IPv4-only (do not set `enable_ipv6` on it) — then the
-  container has no IPv6 address and the gap is latent. If you do enable IPv6, set
-  `ARTEX_SUBNET6` so `enforce` installs an `ip6tables` deny for it; the guard logs
-  a warning when IPv6 is left unfiltered.
+- **IPv6 is not filtered by allowlist.** The allowlist is IPv4-only (ipset
+  `hash:ip`/`hash:net`). Keep the ARTEX network IPv4-only (do not set
+  `enable_ipv6` on it) — `enforce` also drops IPv6 traffic arriving on the
+  ARTEX bridge when `ARTEX_SUBNET6` is unset, or drops `ARTEX_SUBNET6` (and
+  spoofed IPv6 sources on the bridge) when set.
+- **Bridge anti-spoofing and `rp_filter`.** In `enforce` mode the guard discovers
+  the ARTEX bridge interface (or uses `ARTEX_BRIDGE`, failing closed if no bridge
+  matches `ARTEX_GATEWAY`) and drops packets arriving on that bridge with a
+  source outside `ARTEX_SUBNET` in both `DOCKER-USER` and `INPUT`. Enabling
+  strict reverse-path filtering (`net.ipv4.conf.<bridge>.rp_filter=1`) on the
+  host is still recommended as defense in depth.
 - **Traffic to the host/gateway bypasses the filter.** Container→gateway traffic
   goes through the host `INPUT` chain, not `DOCKER-USER` (`FORWARD`), so a proxy
   bound on the gateway IP is reachable. Don't run a forward proxy on the gateway,
   or set `EGRESS_FILTER_GATEWAY=1` to have `enforce` add an `INPUT` rule that drops
-  everything from the subnet to the gateway except DNS (off by default — it edits
-  the host `INPUT` chain).
+  everything from the subnet/bridge to the gateway except DNS (off by default —
+  it edits the host `INPUT` chain).
+- **DNS rebinding to non-private IPs or opt-in rebind domains.** `stop-dns-rebind`
+  and `artex_never` block RFC1918/loopback/link-local/CGNAT/cloud-metadata
+  rebinding by default; any domain explicitly listed in `EGRESS_REBIND_DOMAINS`
+  (or any run with `EGRESS_ALLOW_DNS_REBIND=1`) can still resolve to RFC1918
+  addresses outside `artex_never`.
 - Exfiltration through an allowed destination (a GitHub gist, OAST servers, an
   in-scope host the attacker controls).
 - Data hidden in DNS queries (slow; visible in `logs/dnsmasq.log`).

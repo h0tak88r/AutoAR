@@ -4,11 +4,57 @@ import (
 	"database/sql"
 	"log"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
+
+var (
+	agentTestCAOnce sync.Once
+	agentTestCAPEM  []byte
+	agentTestCAErr  error
+)
+
+// openTestTraffic opens an isolated traffic.Traffic instance in dir using a
+// per-process cached 2048-bit RSA CA so tests avoid repeating RSA keygen on
+// every temporary traffic directory.
+func openTestTraffic(t *testing.T, dir, addr string) (*traffic.Traffic, error) {
+	t.Helper()
+	agentTestCAOnce.Do(func() {
+		seedDir, err := os.MkdirTemp("", "artex-agent-ca-seed-*")
+		if err != nil {
+			agentTestCAErr = err
+			return
+		}
+		defer os.RemoveAll(seedDir)
+		tr, err := traffic.Open(seedDir, "127.0.0.1:0")
+		if err != nil {
+			agentTestCAErr = err
+			return
+		}
+		_ = tr.Close()
+		agentTestCAPEM, agentTestCAErr = os.ReadFile(filepath.Join(seedDir, "_ca", "mitmproxy-ca.pem"))
+	})
+	if agentTestCAErr != nil {
+		return nil, agentTestCAErr
+	}
+	caDir := filepath.Join(dir, "_ca")
+	if err := os.MkdirAll(caDir, 0o700); err != nil {
+		return nil, err
+	}
+	pemPath := filepath.Join(caDir, "mitmproxy-ca.pem")
+	if err := os.WriteFile(pemPath, agentTestCAPEM, 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(pemPath, 0o600); err != nil {
+		return nil, err
+	}
+	return traffic.Open(dir, addr)
+}
 
 // TestMain acquires a PostgreSQL advisory lock (7337741002) for the entire
 // agent test suite so cross-package DELETE cleanup races with db/server

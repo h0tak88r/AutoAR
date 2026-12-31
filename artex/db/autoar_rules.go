@@ -100,6 +100,32 @@ var (
 		`|` + ruleSQL(`UPDATE`+ruleSpace+`+`+ruleTable+ruleSpace+`+SET`+ruleSpace+`+`+ruleTable+ruleSpace+`*(?:=|%3[dD])`, ``)
 )
 
+// huntDeleteEquivalentsPattern is the original's rule about other ways to delete a tree,
+// with the places of huntRecursiveDeletePattern: an agent may tidy up its own folders.
+var huntDeleteEquivalentsPattern = `\b(?:rmtree|removedirs)\s*\(\s*` + ruleForeignPath +
+	`|\bfs\s*(?:\.\s*promises\s*)?\.\s*(?:rm|rmSync|rmdir|rmdirSync)\s*\(\s*` + ruleForeignPath + `[^)]{0,200}\brecursive` + ruleQuote + `?\s*:\s*true\b` +
+	`|\bfind\s+(?:-[HLP]\s+)*` + ruleForeignPath + `(?:(?:[^;&|\n\\]|\\[^nr])*\s)?-delete\b` +
+	`|(?i:\bRemove-Item\b(?:[^|;&\n\r\\"]|\\[^n])*?[ \t]+-(?:r|rec|recurse)\b)`
+
+// ruleForeignPath is the start of a path outside the folders of hunts and chats.
+var ruleForeignPath = `[rbf]?` + ruleQuote + `?(?:/+` +
+	ruleNotBelow("tmp/", "var/tmp/", "dev/shm/", "app/data/tasks/", "app/data/sessions/", "app/data/exec-homes/") +
+	`|~|\$\{?HOME\b|\.\.(?:/|` + ruleEnd + `))`
+
+// seedAutoARDeleteEquivalents puts it in place of the original's, once. A rule that the
+// operator edited or deleted is left alone.
+func (d *DB) seedAutoARDeleteEquivalents() error {
+	const flag = "intercept_autoar_delete_equivalents_v1"
+	if v, _, _ := d.GetSetting(flag); v == "done" {
+		return nil
+	}
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, message=$2 WHERE pattern=$3 AND name LIKE '[built-in]%'`, huntDeleteEquivalentsPattern,
+		"Recursive delete is allowed below your own work folder and below $TMPDIR only", recursiveDeleteEquivalentsPattern); err != nil {
+		return fmt.Errorf("rule for other ways to delete a tree: %w", err)
+	}
+	return d.SetSetting(flag, "done")
+}
+
 // ruleSQL matches a statement that starts where one can start, followed by end,
 // or that a comment follows: some databases need no semicolon in front.
 func ruleSQL(statement, end string) string {
@@ -160,6 +186,7 @@ func (d *DB) seedAutoARInterceptRules() error {
 		{"[built-in] Delete critical system directories", deleteCriticalDirsPattern, huntSystemPathPattern, ""},
 		{"[built-in] Overwrite disk device dd", `\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]`, huntDiskWritePattern, ""},
 		{"[built-in] Shutdown / reboot", `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`, huntShutdownPattern, ""},
+		{"[built-in] Shutdown / reboot", shutdownRebootPattern, huntShutdownPattern, ""}, // of a new installation
 		{"[built-in] Destructive system commands", destructiveSystemCommandsPattern, huntDestructivePattern,
 			"Destructive command rejected (mkfs / fork bomb / overwriting disk devices)"},
 		{"[built-in] SQL DROP DATABASE / TABLE / SCHEMA", `(?i)\bDROP\s+(?:DATABASE|TABLE|SCHEMA|INDEX|VIEW|TABLESPACE|USER|ROLE)\b`, huntSQLDropPattern, ""},

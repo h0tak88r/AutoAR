@@ -13,6 +13,7 @@ import (
 )
 
 func TestFindingFingerprintDeterminismAndDistinctness(t *testing.T) {
+	t.Parallel()
 	base := db.RecordFindingInput{
 		VulnClass: "SQLi",
 		Name:      "SQL Injection on search",
@@ -169,6 +170,7 @@ func TestReportFindingFingerprintDedupWithoutTriageClientAndComplementsTriage(t 
 }
 
 func TestFindingFingerprintHostIgnoresDefaultPortAndTrailingDot(t *testing.T) {
+	t.Parallel()
 	base := db.RecordFindingInput{
 		VulnClass: "SQLi",
 		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
@@ -198,6 +200,7 @@ func TestFindingFingerprintHostIgnoresDefaultPortAndTrailingDot(t *testing.T) {
 }
 
 func TestFindingFingerprintHostKeepsOtherPortsDistinct(t *testing.T) {
+	t.Parallel()
 	base := db.RecordFindingInput{
 		VulnClass: "SQLi",
 		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
@@ -217,6 +220,7 @@ func TestFindingFingerprintHostKeepsOtherPortsDistinct(t *testing.T) {
 }
 
 func TestFindingFingerprintHostAndPathComeFromOneURL(t *testing.T) {
+	t.Parallel()
 	real := db.RecordFindingInput{VulnClass: "IDOR", Summary: "GET https://example.com/admin leaks users"}
 	mixed := db.RecordFindingInput{VulnClass: "IDOR", Summary: "GET https://./admin leaks users, see https://example.com/other"}
 	if a, b := FindingFingerprint(real), FindingFingerprint(mixed); a == b {
@@ -225,6 +229,7 @@ func TestFindingFingerprintHostAndPathComeFromOneURL(t *testing.T) {
 }
 
 func TestFindingFingerprintHostIgnoresZeroPaddedDefaultPort(t *testing.T) {
+	t.Parallel()
 	base := db.RecordFindingInput{
 		VulnClass: "SQLi",
 		Summary:   "GET https://app.example.test/api/v1/products/search?q=1 is injectable",
@@ -238,6 +243,7 @@ func TestFindingFingerprintHostIgnoresZeroPaddedDefaultPort(t *testing.T) {
 }
 
 func TestFindingFingerprintBracketedIPv6URLs(t *testing.T) {
+	t.Parallel()
 	base := db.RecordFindingInput{
 		VulnClass: "SQLi",
 		Name:      "Admin SQLi",
@@ -278,6 +284,7 @@ func TestFindingFingerprintBracketedIPv6URLs(t *testing.T) {
 }
 
 func TestFindingFingerprintIPv6HostKeepsBrackets(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		corpus string
 		want   string
@@ -297,6 +304,7 @@ func TestFindingFingerprintIPv6HostKeepsBrackets(t *testing.T) {
 }
 
 func TestFindingFingerprintIPv6IgnoresDefaultPort(t *testing.T) {
+	t.Parallel()
 	base := db.RecordFindingInput{VulnClass: "SQLi", Summary: "GET https://[2001:db8::1]/x?q=1 is injectable"}
 	want := FindingFingerprint(base)
 	if want == "" {
@@ -315,6 +323,7 @@ func TestFindingFingerprintIPv6IgnoresDefaultPort(t *testing.T) {
 }
 
 func TestFindingFingerprintDefaultPortIsTheSameHostForThePath(t *testing.T) {
+	t.Parallel()
 	in := db.RecordFindingInput{VulnClass: "xss", Summary: "https://target.lab.local:443/ and https://target.lab.local/admin/users"}
 	plain := db.RecordFindingInput{VulnClass: "xss", Summary: "https://target.lab.local/admin/users"}
 	if got, want := FindingFingerprint(in), FindingFingerprint(plain); got == "" || got != want {
@@ -323,6 +332,7 @@ func TestFindingFingerprintDefaultPortIsTheSameHostForThePath(t *testing.T) {
 }
 
 func TestFindingFingerprintIPv6ZoneKeepsTrailingDot(t *testing.T) {
+	t.Parallel()
 	for corpus, want := range map[string]string{
 		"https://[fe80::1%25eth0.]/x":      "host:[fe80::1%eth0.]",
 		"https://[fe80::1%25eth0.]:443/x":  "host:[fe80::1%eth0.]",
@@ -340,6 +350,7 @@ func TestFindingFingerprintIPv6ZoneKeepsTrailingDot(t *testing.T) {
 // asset with a different asset's endpoint, so two unrelated findings can
 // share a fingerprint and one is dropped as a duplicate (#1746).
 func TestFindingFingerprintHostAndPathFromOneURL(t *testing.T) {
+	t.Parallel()
 	crossHost := db.RecordFindingInput{
 		VulnClass: "xss",
 		Name:      "Reflected XSS",
@@ -458,8 +469,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 
 	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker-1")
 	ts.SetTaskID(task.ID)
-	notified := 0
-	ts.SetNotifyFinding(func(int64, string) { notified++ })
+	var notifyDuplicates []bool
+	ts.SetNotifyFinding(func(_ int64, _ string, duplicate bool) { notifyDuplicates = append(notifyDuplicates, duplicate) })
 
 	// The first report has no traffic: it is recorded, and cannot prove a goal yet.
 	first := `{"vulnclass":"SQLi","severity":"high","name":"Login SQLi","summary":"POST https://target.lab.local/api/login?user=admin vulnerable to boolean SQLi"}`
@@ -467,8 +478,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 		t.Fatalf("first report_finding failed: %s", res.Flatten())
 	}
 	nodes := findingNodes(t, ts)
-	if len(nodes) != 1 || notified != 1 {
-		t.Fatalf("after the first report: %d findings, %d planner wakes, want 1 and 1", len(nodes), notified)
+	if len(nodes) != 1 || len(notifyDuplicates) != 1 || notifyDuplicates[0] {
+		t.Fatalf("after the first report: %d findings, wakes=%v, want 1 and [false]", len(nodes), notifyDuplicates)
 	}
 	origFID := nodes[0].FindingID
 
@@ -486,8 +497,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 	if len(rec.ids) != 1 || rec.tasks[0] != task.ID || rec.ids[0] != origFID || len(rec.refs[0]) != 1 || rec.refs[0][0].TrafficID != "x-1" || rec.refs[0][0].Role != "proof" {
 		t.Fatalf("bind calls: tasks=%v findings=%v refs=%v, want one call for task %d, finding %d and the normalized ref x-1", rec.tasks, rec.ids, rec.refs, task.ID, origFID)
 	}
-	if notified != 2 {
-		t.Fatalf("planner wakes = %d, want 2: the existing finding gained traffic", notified)
+	if len(notifyDuplicates) != 2 || !notifyDuplicates[1] {
+		t.Fatalf("planner wakes = %v, want [false true]: the existing finding gained traffic", notifyDuplicates)
 	}
 
 	// The store refuses (another task's finding, an exchange that is not this
@@ -497,8 +508,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 	if !strings.Contains(text, "duplicate_not_registered") || !strings.Contains(text, `"traffic_refs_status":"not_bound"`) || !strings.Contains(text, "the finding belongs to another task") {
 		t.Fatalf("duplicate with refused traffic: %s", text)
 	}
-	if len(rec.ids) != 2 || notified != 2 {
-		t.Fatalf("after a refused bind: %d bind calls, %d planner wakes, want 2 and 2", len(rec.ids), notified)
+	if len(rec.ids) != 2 || len(notifyDuplicates) != 2 {
+		t.Fatalf("after a refused bind: %d bind calls, %d planner wakes, want 2 and 2", len(rec.ids), len(notifyDuplicates))
 	}
 
 	// A report the fingerprint does not recognise (no URL, so no fingerprint)
@@ -510,8 +521,8 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 	if !strings.Contains(text, "triage_confidence") || !strings.Contains(text, `"traffic_refs_status":"bound_to_existing_finding"`) {
 		t.Fatalf("triage duplicate with traffic: %s", text)
 	}
-	if len(rec.ids) != 3 || rec.ids[2] != origFID || rec.refs[2][0].TrafficID != "x-4" || notified != 3 {
-		t.Fatalf("after a triage duplicate: bind calls for findings %v, %d planner wakes, want a third call for finding %d and 3 wakes", rec.ids, notified, origFID)
+	if len(rec.ids) != 3 || rec.ids[2] != origFID || rec.refs[2][0].TrafficID != "x-4" || len(notifyDuplicates) != 3 || !notifyDuplicates[2] {
+		t.Fatalf("after a triage duplicate: bind calls for findings %v, planner wakes %v, want a third call for finding %d and 3 wakes with duplicate=true", rec.ids, notifyDuplicates, origFID)
 	}
 	ts.SetTriageClient(nil)
 
@@ -535,6 +546,7 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 // Two findings behind the same login must not share a fingerprint just because
 // both proofs of concept start by signing in.
 func TestFindingFingerprintSeveralPathsAreAmbiguous(t *testing.T) {
+	t.Parallel()
 	login := "curl -X POST https://shop.test/api/login -d 'u=a&p=b'\n"
 	for _, tc := range []struct{ name, summary, evidence string }{
 		{"IDOR reads any order", "GET /api/orders/{id} has no owner check", login + "curl https://shop.test/api/orders/2"},
@@ -559,6 +571,7 @@ func TestFindingFingerprintSeveralPathsAreAmbiguous(t *testing.T) {
 }
 
 func TestFindingFingerprintParamsComeFromFirstRequest(t *testing.T) {
+	t.Parallel()
 	fp := func(evidence string) string {
 		return FindingFingerprint(db.RecordFindingInput{
 			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR", Evidence: evidence,
@@ -590,6 +603,7 @@ func TestFindingFingerprintParamsComeFromFirstRequest(t *testing.T) {
 }
 
 func TestFindingFingerprintEscapedPaths(t *testing.T) {
+	t.Parallel()
 	fp := func(evidence string) string {
 		return FindingFingerprint(db.RecordFindingInput{
 			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR", Evidence: evidence,

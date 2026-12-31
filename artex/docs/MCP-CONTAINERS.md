@@ -96,11 +96,46 @@ MCP containers join only the task's internal network and inherit its scoped
 egress proxy. Network clients must honor the HTTP(S)/SOCKS proxy environment;
 direct egress remains blocked. Containers use Docker's init to reap child processes,
 without capabilities or privilege escalation.
-Each profile has an independent memory limit and a fixed 2-CPU/256-PID cap;
-swap is disabled for it. This is not host-wide resource reservation: operators
-must budget the sum of active tasks/profiles and leave JVM native-memory headroom.
-MCP containers use their per-profile `memory_mib` independently of the
-[Docker worker memory limit](SANDBOX.md#worker-memory-limits).
+
+## Memory limits and admission
+
+Each MCP has a separate memory limit, a 2-CPU cap, a 256-PID cap and no swap.
+By default both standard and heavy tasks use the profile's `memory_mib`.
+To give one MCP more room on [heavy tasks](SANDBOX.md#worker-memory-profiles),
+add `"heavy_memory_mib": 6144` alongside `"memory_mib": 4096` in its runner
+profile. The override must exceed the base limit and be at most 32768 MiB.
+Omit it or set it to zero to keep the base limit. The worker and the MCP
+have separate limits. Adjust application heap settings separately.
+
+Optionally set `ARTEX_MCP_MEMORY_BUDGET_MIB` on the Docker runner. Empty or
+zero disables the budget. With a budget of 8192 MiB, two 4096 MiB sessions
+fit together. A 6144 MiB session must wait for both to be removed. Every
+individual profile limit must fit the configured budget at startup.
+
+Even with the budget disabled, the runner inspects each new container by
+ID before starting it and checks recovered sessions before first reuse.
+It verifies ownership, profile, memory and swap limits. If Docker ignored
+a limit, the runner removes the new container and tracks failed removals
+for cleanup. Admission also fails on redirected inventory requests,
+duplicate JSON keys or list and inspect responses larger than 8 MiB.
+
+Idle sessions and stopped containers still count until removed. Calls to
+existing sessions can continue at capacity. Waiting for a new session uses the original MCP deadline, including
+for tool discovery. A timeout while waiting leaves existing sessions intact.
+Pause or delete a task to release its sessions. The runner never evicts an
+idle session to make room, so size the budget for all the profiles a task
+needs together. Drain excess sessions before lowering the budget.
+
+If a create request is canceled or its reply is truncated, the runner
+reserves the requested limit for up to 30 seconds while Docker may still
+create the container. During this window a missing container alone cannot
+confirm cleanup. Retry the stop if needed. The runner checks ownership
+before removing a late container and counts its limit only once.
+
+Run one runner per Docker engine for this check. It bounds the combined
+MCP limits even when the panel sends only standard requests. The heavy
+override requires a client that sends the heavy profile. Leave headroom
+for workers, proxies, other services and the host.
 
 ## Sessions, failures and verification
 

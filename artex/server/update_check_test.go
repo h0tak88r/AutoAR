@@ -24,6 +24,7 @@ func TestUpdateCheckOffByDefault(t *testing.T) {
 }
 
 func TestUpdateCheckOncePer24h(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	calls := 0
 	u := &updateCheck{enabled: true, fetch: countingFetch("v2.3.0", nil, &calls)}
@@ -45,6 +46,7 @@ func TestUpdateCheckOncePer24h(t *testing.T) {
 }
 
 func TestUpdateCheckFailureShowsNothingAndWaits(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	calls := 0
 	u := &updateCheck{enabled: true, fetch: countingFetch("", errors.New("rate limited"), &calls)}
@@ -59,6 +61,7 @@ func TestUpdateCheckFailureShowsNothingAndWaits(t *testing.T) {
 }
 
 func TestVersionLess(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		a, b string
 		want bool

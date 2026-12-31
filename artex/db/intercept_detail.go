@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -103,9 +104,18 @@ type InterceptDetail struct {
 }
 
 func (d *DB) GetInterceptDetail(id int64) (*InterceptDetail, error) {
+	return d.GetInterceptDetailContext(context.Background(), id)
+}
+
+// GetInterceptDetailContext is GetInterceptDetail honoring ctx cancellation and
+// deadlines.
+func (d *DB) GetInterceptDetailContext(ctx context.Context, id int64) (*InterceptDetail, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var out InterceptDetail
 	var raw []byte
-	err := d.QueryRow(approvalRowSelectWithAudit+` WHERE ip.id=$1`, id).Scan(
+	err := d.QueryRowContext(ctx, approvalRowSelectWithAudit+` WHERE ip.id=$1`, id).Scan(
 		&out.ID, &out.RuleID, &out.ConversationID, &out.TaskID, &out.AgentName,
 		&out.ToolName, &out.ToolInput, &out.Status, &out.Reason, &out.DecidedAt, &out.CreatedAt,
 		&out.DecisionSource, &out.DecidedBy, &out.ConvTitle, &out.ConvAgentKey, &out.RuleName, &raw,
@@ -129,7 +139,13 @@ func (d *DB) GetInterceptDetail(id int64) (*InterceptDetail, error) {
 // decidedBy records the settling actor (human | rule | model | system); it is
 // supplied by the caller because status alone cannot tell them apart.
 func (d *DB) ResolveIntercept(id int64, status, action, reason, decidedBy string) (bool, error) {
-	return d.ResolveInterceptBy(id, status, action, reason, decidedBy, "", "")
+	return d.ResolveInterceptByContext(context.Background(), id, status, action, reason, decidedBy, "", "")
+}
+
+// ResolveInterceptContext is ResolveIntercept honoring ctx cancellation and
+// deadlines.
+func (d *DB) ResolveInterceptContext(ctx context.Context, id int64, status, action, reason, decidedBy string) (bool, error) {
+	return d.ResolveInterceptByContext(ctx, id, status, action, reason, decidedBy, "", "")
 }
 
 // ResolveInterceptBy is ResolveIntercept for a decision whose author is known:
@@ -137,17 +153,30 @@ func (d *DB) ResolveIntercept(id int64, status, action, reason, decidedBy string
 // request) are recorded in the row's audit when non-empty. A row without an
 // audit keeps none.
 func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
+	return d.ResolveInterceptByContext(context.Background(), id, status, action, reason, decidedBy, approver, remoteAddr)
+}
+
+// ResolveInterceptByContext is ResolveInterceptBy honoring ctx cancellation and
+// deadlines.
+func (d *DB) ResolveInterceptByContext(ctx context.Context, id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
 	switch decidedBy {
 	case "human", "rule", "model", "system":
 	default:
 		return false, fmt.Errorf("decided_by must be human, rule, model or system, got %q", decidedBy)
 	}
-	return resolveIntercept(d, id, status, action, reason, decidedBy, approver, remoteAddr)
+	return resolveInterceptContext(ctx, d, id, status, action, reason, decidedBy, approver, remoteAddr)
+}
+
+type execContexter interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // resolveIntercept writes the decision of ResolveInterceptBy through q. The
 // caller has validated decidedBy.
 func resolveIntercept(q egressExecer, id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
+	if qc, ok := q.(execContexter); ok {
+		return resolveInterceptContext(context.Background(), qc, id, status, action, reason, decidedBy, approver, remoteAddr)
+	}
 	execution := "not_executed"
 	if action == "allow" {
 		execution = "awaiting_result"
@@ -166,6 +195,39 @@ func resolveIntercept(q egressExecer, id int64, status, action, reason, decidedB
 		return false, err
 	}
 	r, err := q.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
+		audit=CASE WHEN audit IS NULL THEN NULL ELSE audit || $3::jsonb ||
+        CASE WHEN $4='allow' AND audit->>'correlation' IS DISTINCT FROM 'exact'
+        THEN '{"execution_status":"unknown"}'::jsonb ELSE '{}'::jsonb END END
+        WHERE id=$1 AND status='pending'`, id, status, jsonbClean(patch), action, decidedBy)
+	if err != nil {
+		return false, err
+	}
+	n, err := r.RowsAffected()
+	return n == 1, err
+}
+
+func resolveInterceptContext(ctx context.Context, q execContexter, id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	execution := "not_executed"
+	if action == "allow" {
+		execution = "awaiting_result"
+	}
+	fields := map[string]any{
+		"effective_action": action, "decision_reason": reason, "execution_status": execution,
+	}
+	if approver != "" {
+		fields["approver"] = approver
+	}
+	if remoteAddr != "" {
+		fields["approver_addr"] = remoteAddr
+	}
+	patch, err := json.Marshal(fields)
+	if err != nil {
+		return false, err
+	}
+	r, err := q.ExecContext(ctx, `UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
 		audit=CASE WHEN audit IS NULL THEN NULL ELSE audit || $3::jsonb ||
         CASE WHEN $4='allow' AND audit->>'correlation' IS DISTINCT FROM 'exact'
         THEN '{"execution_status":"unknown"}'::jsonb ELSE '{}'::jsonb END END

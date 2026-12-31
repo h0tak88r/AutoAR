@@ -56,11 +56,12 @@ type coldGraph struct {
 }
 
 func newColdGraph(nodes []cgNode, edges []cgEdge) *coldGraph {
+	edgeHint := min(len(nodes), len(edges))
 	g := &coldGraph{
 		covers:   map[int64][]int64{},
 		nodes:    make(map[int64]cgNode, len(nodes)),
-		children: map[int64][]int64{},
-		parents:  map[int64][]int64{},
+		children: make(map[int64][]int64, edgeHint),
+		parents:  make(map[int64][]int64, edgeHint),
 	}
 	for _, n := range nodes {
 		g.nodes[n.ID] = n
@@ -82,6 +83,79 @@ func newColdGraph(nodes []cgNode, edges []cgEdge) *coldGraph {
 		g.parents[e.To] = append(g.parents[e.To], e.From)
 	}
 	return g
+}
+
+// buildColdGraph builds a coldGraph directly from DB node and edge slices,
+// avoiding intermediate cgNode/cgEdge slice copies and an unused byID map when
+// callers only need graph reachability or digest coverage.
+func buildColdGraph(nodes []*db.Node, edges []db.Edge) *coldGraph {
+	edgeHint := min(len(nodes), len(edges))
+	g := &coldGraph{
+		covers:   map[int64][]int64{},
+		nodes:    make(map[int64]cgNode, len(nodes)),
+		children: make(map[int64][]int64, edgeHint),
+		parents:  make(map[int64][]int64, edgeHint),
+	}
+	var dreamerFacts map[int64]bool
+	for _, n := range nodes {
+		g.nodes[n.ID] = cgNode{ID: n.ID, Kind: n.Kind, State: n.State}
+		if n.Kind == db.KindFact && n.Origin == "dreamer" {
+			if dreamerFacts == nil {
+				dreamerFacts = map[int64]bool{}
+			}
+			dreamerFacts[n.ID] = true
+		}
+	}
+	for _, e := range edges {
+		if e.Rel == db.RelCovers {
+			if d := g.nodes[e.From]; d.Kind == db.KindDigest && d.State == db.StateDigestActive {
+				g.covers[e.From] = append(g.covers[e.From], e.To)
+			}
+			continue
+		}
+		// A relation is only a guess of Dreamer: it must not fold the facts that it links.
+		if e.Rel == db.RelDerivedFrom && dreamerFacts[e.To] {
+			continue
+		}
+		if _, ok := g.nodes[e.From]; !ok {
+			continue
+		}
+		if _, ok := g.nodes[e.To]; !ok {
+			continue
+		}
+		g.children[e.From] = append(g.children[e.From], e.To)
+		g.parents[e.To] = append(g.parents[e.To], e.From)
+	}
+	return g
+}
+
+// coveredSet returns all node IDs covered by any active digest in this graph.
+func (g *coldGraph) coveredSet() map[int64]bool {
+	if len(g.covers) == 0 {
+		return nil
+	}
+	total := 0
+	for _, ms := range g.covers {
+		total += len(ms)
+	}
+	out := make(map[int64]bool, total)
+	for _, ms := range g.covers {
+		for _, id := range ms {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// activeDigestCount returns the number of active digest nodes in this graph.
+func (g *coldGraph) activeDigestCount() int {
+	n := 0
+	for _, node := range g.nodes {
+		if node.Kind == db.KindDigest && node.State == db.StateDigestActive {
+			n++
+		}
+	}
+	return n
 }
 
 // isLiveIntent reports whether a node is a not-yet-settled intent — the frontier
@@ -109,13 +183,18 @@ func foldableKind(k string) bool { return k == db.KindIntent || k == db.KindFact
 // eligible. "Any live branch keeps the whole chain hot" falls out of ancestor
 // marking. Iterative (no recursion) to tolerate deep chains and cycles.
 func (g *coldGraph) hotSet() map[int64]bool {
-	hot := map[int64]bool{}
-	var stack []int64
+	var live []int64
 	for _, n := range g.nodes {
 		if isLiveIntent(n) {
-			stack = append(stack, n.ID)
+			live = append(live, n.ID)
 		}
 	}
+	hot := make(map[int64]bool, len(live))
+	if len(live) == 0 {
+		return hot
+	}
+	stack := make([]int64, len(live))
+	copy(stack, live)
 	// Walk upstream from every live intent, marking all ancestors hot.
 	for len(stack) > 0 {
 		id := stack[len(stack)-1]
@@ -127,11 +206,9 @@ func (g *coldGraph) hotSet() map[int64]bool {
 		stack = append(stack, g.parents[id]...)
 	}
 	// A live intent's direct children (its fresh facts) stay hot (rule 1).
-	for _, n := range g.nodes {
-		if isLiveIntent(n) {
-			for _, c := range g.children[n.ID] {
-				hot[c] = true
-			}
+	for _, id := range live {
+		for _, c := range g.children[id] {
+			hot[c] = true
 		}
 	}
 	return hot

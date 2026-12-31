@@ -9,6 +9,7 @@ import (
 
 // TestParseScopeLine covers classification + guardrails without a DB.
 func TestParseScopeLine(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in      string
 		kind    string
@@ -62,6 +63,7 @@ func TestParseScopeLine(t *testing.T) {
 }
 
 func TestParseAutoScopeLine(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		input      string
@@ -236,6 +238,7 @@ func TestExplicitCompanyAttributionSurvivesScopeRebuild(t *testing.T) {
 }
 
 func TestParseStructuredCompanyScope(t *testing.T) {
+	t.Parallel()
 	icp, err := ParseScopeInput(ScopeInput{Kind: "ICP", Value: " Beijing ICP filing 123-1\t"})
 	if err != nil {
 		t.Fatalf("parse ICP: %v", err)

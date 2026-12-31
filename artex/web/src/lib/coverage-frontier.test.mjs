@@ -1,6 +1,7 @@
 import {
   COVERAGE_PROFILES,
   canSubmitWaiver,
+  coveragePct,
   formatFactScopeChips,
   frontierCellKey,
   frontierProgressPct,
@@ -99,6 +100,13 @@ test("frontierProgressPct handles empty, partial, and complete frontiers", () =>
   assert.equal(frontierProgressPct({ open_count: 3, total_count: 10 }), 70);
   assert.equal(frontierProgressPct({ open_count: 0, total_count: 8 }), 100);
   assert.equal(frontierProgressPct({ open_count: 12, total_count: 10 }), 0);
+});
+
+test("coverage percentages reach 100 only when nothing is left", () => {
+  assert.equal(frontierProgressPct({ open_count: 1, total_count: 200 }), 99);
+  assert.equal(coveragePct(399, 400), 99);
+  assert.equal(coveragePct(400, 400), 100);
+  assert.equal(coveragePct(0, 0), null);
 });
 
 test("canSubmitWaiver enforces non-empty trimmed reason up to 500 chars", () => {

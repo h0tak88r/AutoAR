@@ -124,6 +124,8 @@ export class SSEStream extends EventTarget {
         if (response.status === 401) this.unauthorized();
         return;
       }
+      // A resource-specific listener can close a missing stream. Other streams still retry.
+      if (response.status === 404) this.event(new Event("notfound"));
       if (
         !response.ok ||
         !response.headers.get("Content-Type")?.toLowerCase().startsWith("text/event-stream") ||

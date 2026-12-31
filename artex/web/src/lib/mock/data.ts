@@ -3177,6 +3177,13 @@ const exchanges = [
   ["x-sse", "api.acme.com", "GET", "https://api.acme.com/events", 200, "text/event-stream", 90],
 ] as const;
 
+const mockTrafficTaskIds: Partial<Record<string, string>> = {
+  "www.acme.com": "42",
+  "admin.acme.com": "42",
+  "shop.acme.com": "42",
+  "api.acme.com": "43",
+};
+
 export const traffic: TrafficResp = {
   enabled: true,
   proxy: ":8788",
@@ -3192,6 +3199,7 @@ export const traffic: TrafficResp = {
     status,
     content_type: ct,
     resp_len: len,
+    task_id: mockTrafficTaskIds[host],
     ts: T(`2026-11-14T0${1 + (i % 3)}:${String(10 + i).padStart(2, "0")}:00Z`),
   })),
 };

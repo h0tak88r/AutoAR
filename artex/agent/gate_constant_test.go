@@ -129,6 +129,7 @@ func TestGateConstantDetectionAndIntentGuard(t *testing.T) {
 }
 
 func TestGateConstantExcludesTransient429And5xxAndErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		status   string

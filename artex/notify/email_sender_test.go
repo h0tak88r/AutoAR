@@ -6,6 +6,7 @@ import (
 )
 
 func TestMessageIDDomainFromCommentedAddress(t *testing.T) {
+	t.Parallel()
 	if got := messageIDDomain("Name <a@example.com> (comment)"); got != "example.com" {
 		t.Fatalf("domain = %q, want example.com", got)
 	}
@@ -15,6 +16,7 @@ func TestMessageIDDomainFromCommentedAddress(t *testing.T) {
 }
 
 func TestMessageIDDomainFallsBackToLocalhost(t *testing.T) {
+	t.Parallel()
 	for _, from := range []string{"no-at-sign", "a@", "Name <a@>", ""} {
 		if got := messageIDDomain(from); got != "localhost" {
 			t.Fatalf("messageIDDomain(%q) = %q, want localhost", from, got)
@@ -23,6 +25,7 @@ func TestMessageIDDomainFallsBackToLocalhost(t *testing.T) {
 }
 
 func TestBuildEmailMessageRefusesLineBreaksInHeaders(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		from string
@@ -46,6 +49,7 @@ func TestBuildEmailMessageRefusesLineBreaksInHeaders(t *testing.T) {
 }
 
 func TestSenderAddressValidation(t *testing.T) {
+	t.Parallel()
 	if _, err := senderAddress("a@example.com\r\nX: y"); err == nil {
 		t.Fatal("CRLF sender must be refused")
 	}
@@ -62,6 +66,7 @@ func TestSenderAddressValidation(t *testing.T) {
 }
 
 func TestEmailValidateRejectsBadSenderAndRecipients(t *testing.T) {
+	t.Parallel()
 	base := map[string]any{"host": "smtp.example.com", "port": 587, "to": []any{"b@example.org"}}
 	ok := map[string]any{"host": "smtp.example.com", "port": 587, "from": "a@example.com", "to": []any{"b@example.org"}}
 	if err := (emailChannel{}).Validate(ok); err != nil {

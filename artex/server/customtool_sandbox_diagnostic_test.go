@@ -15,6 +15,7 @@ import (
 // not push the worker's policy warning out of the model-visible head that
 // actool.Capture keeps.
 func TestFormatSandboxScriptOutputKeepsTheWarningVisible(t *testing.T) {
+	t.Parallel()
 	warning := "artex-exec-wrap: WARNING: " + landlock.DegradedNotice + " (landlock: not supported by this kernel); the command runs without filesystem confinement."
 	resp := sandbox.ExecResponse{
 		ExitCode: 0,
@@ -35,6 +36,7 @@ func TestFormatSandboxScriptOutputKeepsTheWarningVisible(t *testing.T) {
 // script path: the formatter returns the full text, and only the caller's
 // Capture spills it, so the model's pointer names the one file it can read.
 func TestSandboxScriptOutputIsCapturedOnce(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tc := &actool.ToolContext{OutputDir: dir}
 	body := formatSandboxScriptOutput(sandbox.ExecResponse{

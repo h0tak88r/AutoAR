@@ -92,11 +92,12 @@ func browserSites(ctx context.Context, p *sandbox.EgressPolicy) []string {
 			out = append(out, pattern)
 		}
 	}
-	for _, d := range p.Domains {
+	below, alone := p.PortHosts()
+	for _, d := range slices.Concat(p.Domains, below) {
 		add("*."+d, "any-name."+d)
 		add(d, d)
 	}
-	for _, d := range p.ExactHosts() {
+	for _, d := range slices.Concat(p.ExactHosts(), alone) {
 		add(d, d)
 	}
 	for _, a := range p.Approved {

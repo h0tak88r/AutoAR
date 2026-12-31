@@ -56,6 +56,7 @@ func (p *sideAgentProvider) Complete(_ context.Context, req llm.CompletionReques
 }
 
 func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) {
+	t.Parallel()
 	for _, streaming := range []bool{false, true} {
 		t.Run(map[bool]string{true: "stream", false: "atomic"}[streaming], func(t *testing.T) {
 			dir := t.TempDir()

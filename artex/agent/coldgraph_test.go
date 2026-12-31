@@ -20,6 +20,7 @@ func ptr(v int64) *int64 { return &v }
 // Expected: d/b/a hot (b kept hot by the live b→d branch); c is a cold candidate
 // but an isolated singleton → not folded.
 func TestHotCold_AnyLiveBranchKeepsChainHot(t *testing.T) {
+	t.Parallel()
 	// a(intent) → b(intent) → c(fact); b → d(intent, running)
 	nodes := []cgNode{intent(1, "done"), intent(2, "done"), fact(3), intent(4, "running")}
 	edges := []cgEdge{derived(1, 2), yields(2, 3), derived(2, 4)}
@@ -41,6 +42,7 @@ func TestHotCold_AnyLiveBranchKeepsChainHot(t *testing.T) {
 
 // §Appendix snapshot 2: once d also finishes, a/b/c/d are all cold and connected → one block.
 func TestHotCold_WholeChainFoldsWhenAllSettled(t *testing.T) {
+	t.Parallel()
 	nodes := []cgNode{intent(1, "done"), intent(2, "done"), fact(3), intent(4, "done")}
 	edges := []cgEdge{derived(1, 2), yields(2, 3), derived(2, 4)}
 	g := newColdGraph(nodes, edges)
@@ -63,6 +65,7 @@ func TestHotCold_WholeChainFoldsWhenAllSettled(t *testing.T) {
 
 // §2.3 debounce: a freshly-cooled node (stamp too recent) is not yet eligible.
 func TestDebounce_RecentlyCooledNotEligible(t *testing.T) {
+	t.Parallel()
 	nodes := []cgNode{intent(1, "done"), fact(2)}
 	edges := []cgEdge{yields(1, 2)}
 	g := newColdGraph(nodes, edges)
@@ -85,6 +88,7 @@ func TestDebounce_RecentlyCooledNotEligible(t *testing.T) {
 // itself live (running), rule 1 would force its facts hot — that is a different
 // case; here the hub is exhausted and hot only via the 50→77 live branch.
 func TestGrouping_SharedParentRescuesFlatFanout(t *testing.T) {
+	t.Parallel()
 	// hub(50) exhausted, hot via live descendant 77; dead cold facts 51..54.
 	nodes := []cgNode{intent(50, "exhausted"), intent(77, "running")}
 	edges := []cgEdge{derived(50, 77)}
@@ -124,6 +128,7 @@ func TestGrouping_SharedParentRescuesFlatFanout(t *testing.T) {
 
 // §3①: a lone cold child under a hot parent stays an unfolded singleton.
 func TestGrouping_LoneColdChildStaysSingleton(t *testing.T) {
+	t.Parallel()
 	nodes := []cgNode{intent(50, "running"), intent(77, "running"), fact(51)}
 	edges := []cgEdge{derived(50, 77), yields(50, 51)}
 	g := newColdGraph(nodes, edges)
@@ -138,6 +143,7 @@ func TestGrouping_LoneColdChildStaysSingleton(t *testing.T) {
 // §5.3: signature is stable under reordering and changes when a member's
 // content_version bumps.
 func TestSignature_StableAndVersionSensitive(t *testing.T) {
+	t.Parallel()
 	b := block{Members: []int64{12, 28, 41}, Anchors: []int64{50}}
 	cv := map[int64]int{12: 0, 28: 0, 41: 0, 50: 0}
 	s1 := blockSignature(b, cv)
@@ -159,6 +165,7 @@ func TestSignature_StableAndVersionSensitive(t *testing.T) {
 
 // computeStampOps: stamp on first cool, never re-stamp, clear on revival.
 func TestStampOps(t *testing.T) {
+	t.Parallel()
 	structCold := map[int64]bool{1: true, 2: true}
 	coldSince := map[int64]*int64{2: ptr(5), 3: ptr(4)} // 2 already stamped; 3 stamped but revived
 	ops := computeStampOps(structCold, coldSince, 10)
@@ -202,6 +209,7 @@ func coldComponent(n int, shape string) (*coldGraph, map[int64]bool) {
 }
 
 func TestGrouping_BoundedComponents(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		shape     string
 		n, blocks int
@@ -241,6 +249,7 @@ func TestGrouping_BoundedComponents(t *testing.T) {
 }
 
 func TestGrouping_SplitKeepsPrefixChunksWhenComponentGrows(t *testing.T) {
+	t.Parallel()
 	p := defaultColdParams()
 	g, set := coldComponent(256, "chain")
 	base := g.group(set, nil, p)

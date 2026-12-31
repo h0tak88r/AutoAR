@@ -127,7 +127,7 @@ export function CredentialsTab({ taskId, offerSaved, over }: { taskId: string; o
                   </Badge>
                   <div className="ms-auto flex items-center gap-1">
                     <code className="max-w-40 truncate rounded bg-muted px-2 py-0.5 text-sm">
-                      {c.password === "" ? t("— agent generates —") : t("stored, hidden")}
+                      {c.password === "" && !c.secrets?.length ? t("— agent generates —") : t("stored, hidden")}
                     </code>
                     <Button
                       size="icon"
@@ -160,7 +160,8 @@ export function CredentialsTab({ taskId, offerSaved, over }: { taskId: string; o
             />
             <Input
               placeholder={t("password (empty = agent generates)")}
-              type="text"
+              type="password"
+              autoComplete="new-password"
               value={password}
               onChange={(e) => dispatch({ type: "formFieldChanged", patch: { password: e.target.value } })}
             />
@@ -174,6 +175,11 @@ export function CredentialsTab({ taskId, offerSaved, over }: { taskId: string; o
               onChange={(e) => dispatch({ type: "formFieldChanged", patch: { note: e.target.value } })}
             />
           </div>
+          <p className="text-muted-foreground text-sm">
+            {t(
+              "The agents sign in with them, so they are sent to the AI models. Without a password the agent registers the account itself.",
+            )}
+          </p>
         </CardContent>
       </Card>
       <LinkedBrowsers taskId={taskId} over={over} />

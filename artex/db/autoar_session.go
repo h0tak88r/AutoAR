@@ -9,10 +9,10 @@ import (
 var ErrManySecrets = errors.New("this task has too many hidden values")
 
 // HideTaskSecrets keeps values of a sign-in that is in the recordings of the task, as the
-// password of a deleted account is kept (0039): TaskSecrets hides them there from AutoAR's
+// password of a deleted account is kept (0039): AccountSecrets hides them there from AutoAR's
 // members. With most above 0 a task keeps no more than that, and then none of these is new.
 func (d *DB) HideTaskSecrets(ctx context.Context, taskID int64, username string, values []string, most int) error {
-	known, err := d.TaskSecrets(ctx)
+	known, err := d.AccountSecrets(ctx)
 	if err != nil {
 		return err
 	}

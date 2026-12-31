@@ -119,6 +119,44 @@ func TestUpsertIP(t *testing.T) {
 	}
 }
 
+// A later scan that identifies the service of a known port replaces the earlier
+// name; one that could not identify it does not.
+func TestUpsertIPPortServiceUpdate(t *testing.T) {
+	d, as, _ := testSetup(t)
+	defer d.Close()
+	const ip = "192.168.10.77"
+	defer d.Exec(`DELETE FROM assets WHERE type = 'ip' AND ip = $1`, ip)
+
+	for _, step := range []struct{ service, want string }{
+		{"", ""},
+		{"unknown", "unknown"},
+		{"http-proxy", "http-proxy"}, // port table guess of a plain scan
+		{"ssh", "ssh"},               // version scan
+		{"unknown", "ssh"},
+		{"tcpwrapped", "ssh"},
+		{"UNKNOWN", "ssh"},
+		{" TcpWrapped ", "ssh"},
+		{"\tunknown\r\n", "ssh"},
+		{" ", "ssh"},
+		{" \t\n", "ssh"},
+		{"", "ssh"},
+		{"X11", "X11"}, // a real name keeps its case
+	} {
+		id, err := as.UpsertIP(UpsertIPReq{IP: ip, OpenPorts: []PortService{{Port: 8080, Service: step.service}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		var got string
+		if err := d.QueryRow(`SELECT cardinality(open_ports), COALESCE(open_ports[1]->>'service', '') FROM assets WHERE id = $1`, id).Scan(&n, &got); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 || got != step.want {
+			t.Errorf("after a scan that says %q: %d ports, service %q; want 1 port, %q", step.service, n, got, step.want)
+		}
+	}
+}
+
 func TestUpsertIPBoundDomains(t *testing.T) {
 	d, av2, _ := testSetup(t)
 	defer d.Close()
@@ -850,6 +888,7 @@ func TestCompanyAttributionAtInsertTime(t *testing.T) {
 // =====================================================================
 
 func TestCalcCSegment(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		ip   string
 		want string
@@ -872,6 +911,7 @@ func TestCalcCSegment(t *testing.T) {
 // =====================================================================
 
 func TestMarshalStringArray(t *testing.T) {
+	t.Parallel()
 	got := marshalStringArray([]string{"a", "b", "c"})
 	if got != `{"a","b","c"}` {
 		t.Errorf("unexpected: %q", got)
@@ -898,6 +938,7 @@ func TestMarshalStringArray(t *testing.T) {
 // =====================================================================
 
 func TestNormalizeURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		raw  string
 		want string
@@ -1002,6 +1043,7 @@ func TestUpsertDefaultPortDedup(t *testing.T) {
 }
 
 func TestExplicitDefaultPortURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		in   string
 		want string
@@ -1077,6 +1119,7 @@ func TestUpsertDefaultPortRekeysLegacyRow(t *testing.T) {
 }
 
 func TestRemapArchiveAssetReferencesDedupsMergedAssets(t *testing.T) {
+	t.Parallel()
 	tables := map[string]json.RawMessage{
 		"exploration_anchors": json.RawMessage(`[{"node_id":1,"asset_id":10},{"node_id":1,"asset_id":11},{"node_id":2,"asset_id":11}]`),
 		"task_asset_links":    json.RawMessage(`[{"task_id":5,"asset_id":10,"source":"system","source_summary":""},{"task_id":5,"asset_id":11,"source":"manual","source_summary":"scope"}]`),

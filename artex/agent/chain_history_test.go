@@ -36,6 +36,7 @@ func chainIDs(chains []UnlockedChain) []string {
 // A chain whose intent ended negative is not offered again. Anything that leaves
 // work to do, that succeeded, or that is newer than that intent keeps it.
 func TestChainClosedNegativeIsNotOfferedAgain(t *testing.T) {
+	t.Parallel()
 	const intentID = 20
 	tagged := "Use the SQL injection to read the admin hash on " + historyHost + " [" + historyChainID + "]"
 	fact := func(id int64, p map[string]any) *db.Node { return makeTestNode(t, id, db.KindFact, "confirmed", p) }
@@ -82,6 +83,7 @@ func TestChainClosedNegativeIsNotOfferedAgain(t *testing.T) {
 
 // Closing one chain leaves the others, and frees its place under the cap.
 func TestClosedChainsDoNotUseUpTheCap(t *testing.T) {
+	t.Parallel()
 	var findings, intents []*db.Node
 	facts := []*db.Node{}
 	yields := map[int64][]int64{}
@@ -102,6 +104,7 @@ func TestClosedChainsDoNotUseUpTheCap(t *testing.T) {
 }
 
 func TestIntentNamesChainAsAWhole(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		summary, id string
 		want        bool
@@ -142,6 +145,7 @@ func bridgeCapability(t *testing.T, id int64, status, holder, verb, object strin
 // The bridge lists the held capabilities that fit, closest first, and always the
 // newest one, instead of whichever came first in the ledger.
 func TestCapabilityBridgeOffersTheRelevantCapabilities(t *testing.T) {
+	t.Parallel()
 	facts := []*db.Node{
 		bridgeCapability(t, 6, "held", "anon", "list", "public_images"),
 		bridgeCapability(t, 5, "held", "member", "read_file", "session_signing_key"),
@@ -167,6 +171,7 @@ func TestCapabilityBridgeOffersTheRelevantCapabilities(t *testing.T) {
 }
 
 func TestCapabilityBridgeIsMutedOnlyByAnIntentThatSeeksIt(t *testing.T) {
+	t.Parallel()
 	facts := []*db.Node{
 		makeTestNode(t, 2, db.KindFact, "confirmed", map[string]any{
 			"subtype": db.FactSubtypeCapability, "status": "required", "holder": "admin", "verb": "read", "object": "flag",
@@ -200,6 +205,7 @@ func TestCapabilityBridgeIsMutedOnlyByAnIntentThatSeeksIt(t *testing.T) {
 // The ledger only grows: the required entry stays after the capability was
 // obtained or proven unreachable, and must stop asking for a bridge.
 func TestCapabilityBridgeStopsOnceSettled(t *testing.T) {
+	t.Parallel()
 	held := bridgeCapability(t, 1, "held", "member", "read_file", "app_config")
 	required := bridgeCapability(t, 5, "required", "admin", "forge_session", "admin_panel")
 	unverified := bridgeCapability(t, 9, "held", "admin", "forge_session", "admin_panel")

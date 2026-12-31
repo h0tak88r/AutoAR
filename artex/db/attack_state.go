@@ -35,7 +35,7 @@ func (s *AssetStore) ScopedHostServices(ctx context.Context, taskID int64, hosts
     ) AS hosts
   )
   SELECT * FROM (
-    SELECT id, company_id, type, root_domain, domain, ip, task_ids, icp, app_icp, port, service_type, service_name, bound_domains, open_ports, extra,
+    SELECT id, company_id, type, root_domain, domain, ip, task_ids, icp, app_icp, port, url, service_type, service_name, bound_domains, open_ports, extra,
            CASE WHEN domain IN (SELECT unnest(hosts) FROM asked) OR type='ip' AND ip IN (SELECT unnest(hosts) FROM asked) THEN 2
                 WHEN ip IN (SELECT unnest(hosts) FROM asked) THEN 1 ELSE 0 END AS wanted,
            row_number() OVER (PARTITION BY domain, ip ORDER BY id DESC) AS nth

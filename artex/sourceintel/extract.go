@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -45,9 +47,13 @@ func languageForExt(ext string) string {
 		return "java"
 	case ".php":
 		return "php"
-	default:
-		return ""
 	}
+	for lang, l := range moreLanguages {
+		if slices.Contains(l.exts, strings.ToLower(ext)) {
+			return lang
+		}
+	}
+	return ""
 }
 
 func hasSkippedDirComponent(relSlash string, isDir bool) bool {
@@ -217,6 +223,7 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 		RootHint: rootHint,
 	}
 	langSet := map[string]bool{}
+	guards := railsGuards{}
 	visitedDirs := map[string]bool{".": true}
 
 	routeCollector := newBoundedRouteCollector(opts.MaxRoutes)
@@ -226,9 +233,18 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 	}
 	// scan reads one file. label is how the surface names it.
 	scan := func(lang, relPath, label, content string) {
+		defer func() { // a reader that fails on what a file holds costs this file only
+			if v := recover(); v != nil {
+				surf.Stats.FilesSkipped++
+				slog.Warn("[sourceintel] reader failed", "language", lang, "panic", v, "stack", string(debug.Stack()))
+			}
+		}()
 		surf.Stats.FilesScanned++
 		langSet[lang] = true
-		fileRoutes, fileSinks := scanSourceFile(lang, relPath, content, opts.MaxSnippetRunes)
+		if lang == "ruby" {
+			guards.read(relPath, content)
+		}
+		fileRoutes, fileSinks, fileEntries := scanSourceFile(lang, relPath, content, opts.MaxSnippetRunes)
 		for _, r := range fileRoutes {
 			r.File = label
 			routeCollector.add(r)
@@ -236,6 +252,14 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 		for _, sk := range fileSinks {
 			sk.File = label
 			sinkCollector.add(sk)
+		}
+		if len(fileEntries) > 0 {
+			for i := range fileEntries {
+				fileEntries[i].File = label
+			}
+			cut := false
+			surf.Entrypoints, cut = boundEntrypoints(append(surf.Entrypoints, fileEntries...))
+			surf.Stats.EntrypointsTruncated = surf.Stats.EntrypointsTruncated || cut
 		}
 	}
 	type sourceMap struct {
@@ -344,7 +368,8 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 		if f, ok := FirstPartySource(relPath, data); ok {
 			surf.Files = append(surf.Files, f)
 		}
-		scan(lang, relPath, relPath, string(data))
+		content := string(data)
+		scan(LanguageOfFile(name, content), relPath, relPath, content)
 	}
 
 	// Maps come last, so that what they hold takes the place of no file.
@@ -367,7 +392,7 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 				surf.Stats.FilesTruncated = true
 				break
 			}
-			scan(languageForExt(path.Ext(src.name)), src.name, m.rel+sourceMapSep+src.name, src.content)
+			scan(LanguageOfFile(src.name, src.content), src.name, m.rel+sourceMapSep+src.name, src.content)
 		}
 	}
 
@@ -376,6 +401,7 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 	}
 	surf.Languages = dedupeSortedStrings(surf.Languages, true)
 	surf.Routes, surf.Stats.RoutesTruncated = routeCollector.finalize()
+	guards.guard(surf.Routes)
 	surf.Sinks, surf.Stats.SinksTruncated = sinkCollector.finalize()
 	return surf, nil
 }
@@ -394,14 +420,14 @@ func readBoundedFileFromRoot(root *os.Root, relSlash string, maxBytes int64) ([]
 	if err != nil || int64(len(data)) > maxBytes {
 		return nil, false
 	}
-	probe := data
-	if len(probe) > 512 {
-		probe = probe[:512]
-	}
-	if bytes.IndexByte(probe, 0) >= 0 {
+	if isBinary(data) {
 		return nil, false
 	}
 	return data, true
+}
+
+func isBinary[T string | []byte](data T) bool {
+	return bytes.IndexByte([]byte(data[:min(len(data), 512)]), 0) >= 0
 }
 
 // Language route patterns.
@@ -434,7 +460,11 @@ var (
 	reJavaPathAttrVal = regexp.MustCompile(`(?:path|value)\s*=\s*(?:\{\s*)?"([^"]*)"`)
 
 	// PHP: Laravel / Slim Route::verb.
-	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any|match)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
+	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
+	// Route::match(['get', 'post'], '/path', ...): the methods come first.
+	rePHPMatchRoute = regexp.MustCompile(`\bRoute::match\s*\(\s*(\[[^\]]*\]|array\s*\([^)]*\)|["'][^"']*["'])\s*,\s*["']([^"']+)["']([^;\n]*)`)
+	// A comment, or a quoted string with the => that makes it an array key.
+	rePHPMethodToken = regexp.MustCompile(`/\*.*?(?:\*/|$)|["']([^"']*)["'](\s*=>)?`)
 	// [UserController::class, 'show']
 	rePHPAction = regexp.MustCompile(`\[\s*(?:\w*\\)*(\w+)::class\s*,\s*["'](\w+)["']\s*\]`)
 	// 'UserController@show'
@@ -450,6 +480,11 @@ var (
 	reParamAngle    = regexp.MustCompile(`<(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_]*)>`)
 	reParamBrackets = regexp.MustCompile(`\[\.\.\.([A-Za-z_][A-Za-z0-9_]*)\]|\[([A-Za-z_][A-Za-z0-9_]*)\]`)
 	reParamNamedRe  = regexp.MustCompile(`\(\?P<([A-Za-z_][A-Za-z0-9_]*)>`)
+
+	// Optional parameters: {id?} in Laravel and ASP.NET, :id? in Express.
+	reOptionalBraces = regexp.MustCompile(`\{([^{}?]+)\?\}`)
+	// The colon must start a segment: the ? in /urn:note?/x is a query.
+	reOptionalColon = regexp.MustCompile(`((?:^|/):[A-Za-z_][A-Za-z0-9_]*(?:\([^()]*\))?)\?(/|$)`)
 
 	// Auth classification heuristics.
 	reAuthProtected = regexp.MustCompile(`(?i)\b(require_?auth|auth_?required|login_?required|jwt_?required|permission_?required|authmiddleware|authenticate|isauthenticated|is_authenticated|isadmin|is_admin|preauthorize|@secured|@rolesallowed|verify_?token|verify_?jwt|getserversession|getsession|get_current_user|current_user|currentuser|securitycontextholder|passport\.authenticate|auth:sanctum|auth:api|middleware\(['"]auth|protect|checkrole|authorize)\b`)
@@ -504,10 +539,14 @@ var (
 	rePlaceholderSecret = regexp.MustCompile(`(?i)^(?:\$\{.*\}|<[^>]+>|\[REDACTED\]|changeme|example|placeholder|dummy|sample|test[_-]?(?:key|secret|pass|token)?|your[_-].*|xxx+|000+|12345678|password|secret|localhost)$`)
 )
 
-func scanSourceFile(lang, relPath, content string, maxSnippetRunes int) ([]SourceRoute, []SourceSink) {
+func scanSourceFile(lang, relPath, content string, maxSnippetRunes int) ([]SourceRoute, []SourceSink, []Entrypoint) {
 	lines := strings.Split(content, "\n")
 	var routes []SourceRoute
 	var sinks []SourceSink
+	var entries []Entrypoint
+	var code []string          // the lines without comments, once they are known
+	var joined, plain []string // see language.statements
+	more, isMore := moreLanguages[lang]
 
 	switch lang {
 	case "go":
@@ -520,12 +559,42 @@ func scanSourceFile(lang, relPath, content string, maxSnippetRunes int) ([]Sourc
 		routes = extractJavaRoutes(relPath, lines)
 	case "php":
 		routes = extractPHPRoutes(relPath, lines)
+	default:
+		if !isMore {
+			break
+		}
+		// Cut after it is masked: half a string would turn what follows inside out.
+		code = cutLines(codeLines(lang, lines))
+		joined = code
+		if more.statements != nil {
+			joined, plain = more.statements(code, cutLines(strings.Split(Mask(lang, content, true), "\n")))
+		}
+		if more.routes != nil {
+			routes = more.routes(relPath, cutLines(lines), code)
+		}
+		if more.entries != nil {
+			entries = more.entries(relPath, code)
+		}
+		lines = code // a comment holds no call
 	}
 
-	sinks = extractSinks(lang, relPath, lines, maxSnippetRunes)
+	if joined == nil {
+		joined = lines
+	}
+	sinks = extractSinks(lang, relPath, joined, maxSnippetRunes)
+	if isMore && len(sinks) > 0 {
+		if plain == nil {
+			plain = cutLines(strings.Split(Mask(lang, content, true), "\n"))
+		}
+		// A line that is all text, as in a heredoc, calls nothing.
+		sinks = slices.DeleteFunc(sinks, func(sk SourceSink) bool {
+			return sk.Kind != SinkHardcodedSecret && strings.TrimSpace(plain[sk.Line-1]) == "" ||
+				sk.Symbol == rubyShell && !strings.ContainsAny(plain[sk.Line-1], "`%")
+		})
+	}
 
 	if len(routes) == 0 && len(sinks) == 0 {
-		return nil, nil
+		return nil, nil, entries
 	}
 
 	// Attach file-level sink hints and path-derived risk hints onto routes.
@@ -540,7 +609,9 @@ func scanSourceFile(lang, relPath, content string, maxSnippetRunes int) ([]Sourc
 		routes[i].RiskHints = deriveRouteRiskHints(routes[i], fileSinkHints)
 	}
 
-	code := codeLines(lang, lines)
+	if code == nil {
+		code = codeLines(lang, lines)
+	}
 	// A urls.py that includes others is the one of the project.
 	project := lang == "python" && (strings.Contains(content, "include(") || strings.Contains(content, "admin.site.urls"))
 	for i := range routes {
@@ -550,7 +621,7 @@ func scanSourceFile(lang, relPath, content string, maxSnippetRunes int) ([]Sourc
 			continue
 		}
 		object := firstGroup(reRouteObject.FindStringSubmatch(lines[at]))
-		seen.whole = appObjects[object] || project && object == ""
+		seen.whole = seen.whole || appObjects[object] || project && object == ""
 		// A route that is a file has the first line for its place.
 		seen.text = at > 0 && strings.TrimSpace(code[at]) == ""
 	}
@@ -565,9 +636,15 @@ func scanSourceFile(lang, relPath, content string, maxSnippetRunes int) ([]Sourc
 		}
 		sinks[i].seen.text = !slices.ContainsFunc(inCode, func(c SourceSink) bool { return c.Kind == sk.Kind })
 	}
-	attributeSinks(lang, code, routes, sinks)
+	if isMore {
+		code = joined
+	}
+	attributeSinks(lang, code, plain, routes, sinks)
+	if len(routes) == 0 && more.inputOnly != nil {
+		sinks = slices.DeleteFunc(sinks, func(sk SourceSink) bool { return more.inputOnly[sk.Kind] && sk.Param == "" })
+	}
 
-	return routes, sinks
+	return routes, sinks, entries
 }
 
 func extractPathParams(routePath string) []string {
@@ -699,6 +776,8 @@ func deriveRouteRiskHints(r SourceRoute, fileSinkKinds []string) []string {
 			hints = append(hints, "misconfig")
 		case SinkHardcodedSecret:
 			hints = append(hints, "secrets_leakage")
+		case SinkMemorySafety:
+			hints = append(hints, "native_code")
 		}
 	}
 	return dedupeSortedStrings(hints, true)
@@ -1269,7 +1348,21 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if m := rePHPRoute.FindStringSubmatch(line); m != nil {
+		var methods []string
+		m := rePHPRoute.FindStringSubmatch(line)
+		if m != nil {
+			methods = []string{m[1]}
+		} else if m = rePHPMatchRoute.FindStringSubmatch(line); m != nil {
+			for _, w := range rePHPMethodToken.FindAllStringSubmatch(m[1], -1) {
+				if w[1] != "" && w[2] == "" {
+					methods = append(methods, w[1])
+				}
+			}
+			if len(methods) == 0 { // a constant or a variable
+				methods = []string{"any"}
+			}
+		}
+		if m != nil {
 			rpath := normalizeRoutePath(m[2])
 			ctx := phpRouteAuthContext(lines, i)
 			handler := extractLastHandlerArg(m[3])
@@ -1280,14 +1373,17 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 			} else if a == nil {
 				handler = inlineHandler(handler, m[3])
 			}
-			routes = append(routes, SourceRoute{
-				Method:   normalizeHTTPMethod(m[1]),
-				Path:     rpath,
-				File:     relPath,
-				Line:     i + 1,
-				Handler:  handler,
-				AuthHint: classifyAuthHint(rpath, ctx),
-			})
+			authHint := classifyAuthHint(rpath, ctx)
+			for _, method := range methods {
+				routes = append(routes, SourceRoute{
+					Method:   normalizeHTTPMethod(method),
+					Path:     rpath,
+					File:     relPath,
+					Line:     i + 1,
+					Handler:  handler,
+					AuthHint: authHint,
+				})
+			}
 		}
 	}
 	return routes
@@ -1307,9 +1403,26 @@ func isCommentLine(lang, trimmed string) bool {
 	}
 }
 
+// In the languages with a table, a file gives so many sinks of one kind, and is not read
+// for more calls after so many of any kind. A surface keeps far fewer, so it tells anyway
+// that there are more. When their lines are long, the last ones show only the call.
+const (
+	maxFileSinks    = 2 * DefaultMaxSinks
+	maxFileCalls    = 10 * maxFileSinks
+	maxFileSnippets = 50_000 // bytes of the lines they stand on
+)
+
 func extractSinks(lang, relPath string, lines []string, maxSnippetRunes int) []SourceSink {
 	var sinks []SourceSink
+	more, isMore := moreLanguages[lang]
+	count, calls, shown := map[string]int{}, 0, 0 // for these languages
 	add := func(kind string, lineNum int, symbol, rawLine string) {
+		if count[kind]++; isMore && count[kind] > maxFileSinks {
+			return
+		}
+		if shown += len(rawLine); isMore && shown > maxFileSnippets {
+			rawLine = symbol // to look for secrets in the line takes too long
+		}
 		sinks = append(sinks, SourceSink{
 			Kind:    kind,
 			File:    relPath,
@@ -1321,6 +1434,21 @@ func extractSinks(lang, relPath string, lines []string, maxSnippetRunes int) []S
 
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
+		if isMore && trimmed != "" { // their lines come without comments
+			ln := i + 1
+			if more.sinks != nil && calls < maxFileCalls {
+				for _, s := range more.sinks(line) {
+					calls++
+					add(s.kind, ln, s.symbol, line)
+				}
+			}
+			if count[SinkHardcodedSecret] < maxFileSinks {
+				if sym, ok := detectHardcodedSecret(line); ok {
+					add(SinkHardcodedSecret, ln, sym, line)
+				}
+			}
+			continue
+		}
 		if isCommentLine(lang, trimmed) {
 			continue
 		}
@@ -1491,20 +1619,25 @@ func detectHardcodedSecret(line string) (string, bool) {
 	if rePrivateKeyBlock.MatchString(line) {
 		return "private_key", true
 	}
-	if reAWSAccessKey.MatchString(line) {
+	// Most lines hold no text that all matches of a pattern have, and to look for that is faster.
+	if hasAny(line, "AKIA", "ASIA") && reAWSAccessKey.MatchString(line) {
 		return "aws_access_key", true
 	}
-	if reGitHubToken.MatchString(line) {
+	if hasAny(line, "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_") && reGitHubToken.MatchString(line) {
 		return "github_token", true
 	}
-	if reStripeKey.MatchString(line) {
+	if hasAny(line, "k_live_", "k_test_") && reStripeKey.MatchString(line) {
 		return "stripe_key", true
 	}
-	if reSlackToken.MatchString(line) {
+	if strings.Contains(line, "xox") && reSlackToken.MatchString(line) {
 		return "slack_token", true
 	}
-	if reGoogleAPIKey.MatchString(line) {
+	if strings.Contains(line, "AIza") && reGoogleAPIKey.MatchString(line) {
 		return "google_api_key", true
+	}
+	// (?i) also takes two letters that only become s and k when they are changed to upper and lower case.
+	if !hasAny(strings.ToLower(strings.ToUpper(line)), "secret", "pass", "pwd", "key", "token") {
+		return "", false
 	}
 	if key, val, ok := findSecretAssignment(line, 8); ok {
 		// Ignore env lookups or obvious placeholder values.
@@ -1520,4 +1653,8 @@ func detectHardcodedSecret(line string) (string, bool) {
 		return strings.ToLower(key), true
 	}
 	return "", false
+}
+
+func hasAny(s string, texts ...string) bool {
+	return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(s, text) })
 }

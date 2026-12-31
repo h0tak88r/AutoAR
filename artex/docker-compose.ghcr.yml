@@ -9,7 +9,7 @@
 # runner starts per task. A plain pull skips them, and the first task then fails
 # with "No such image".
 #
-# Set POSTGRES_PASSWORD in .env. The images default to 0.7.1: an upgrade is an
+# Set POSTGRES_PASSWORD in .env. The images default to 0.7.3: an upgrade is an
 # explicit ARTEX_IMAGE_TAG edit, not an implicit `pull` of a moving tag (set
 # ARTEX_IMAGE_TAG=latest to opt back into floating images). The image carries the
 # built-in /app/skills; this file does not mount a host skills/ directory. To use
@@ -27,7 +27,7 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-artex}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
@@ -61,7 +61,7 @@ services:
     restart: unless-stopped
 
   artex:
-    image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-0.7.3}
     extra_hosts:
           -  "host.docker.internal:host-gateway"
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
@@ -98,11 +98,15 @@ services:
       ARTEX_LLM_API_KEY: ${ARTEX_LLM_API_KEY:-}
       ARTEX_LLM_CUSTOM_HEADERS: ${ARTEX_LLM_CUSTOM_HEADERS:-}
       ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
+      ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE: ${ARTEX_LLM_MAX_IN_FLIGHT_PER_PROFILE:-}
       # LLM stall-protection timeouts (empty = code defaults 5m header / 3m idle;
       # REQUEST_TIMEOUT, when set, replaces both). See .env.example.
       ARTEX_LLM_REQUEST_TIMEOUT: ${ARTEX_LLM_REQUEST_TIMEOUT:-}
       ARTEX_LLM_RESPONSE_HEADER_TIMEOUT: ${ARTEX_LLM_RESPONSE_HEADER_TIMEOUT:-}
       ARTEX_LLM_STREAM_IDLE_TIMEOUT: ${ARTEX_LLM_STREAM_IDLE_TIMEOUT:-}
+      # Bounded full-detail worker trace search probe (empty = code default 2048;
+      # 0 disables the probe path and keeps the original query).
+      ARTEX_TRACE_SEARCH_PROBE_LIMIT: ${ARTEX_TRACE_SEARCH_PROBE_LIMIT:-}
       # Exact host:port list the model-list fetch may reach on private addresses
       # (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
@@ -156,6 +160,7 @@ services:
       # default 2). See .env.example.
       ARTEX_ESCALATION_LLM_PROFILE: ${ARTEX_ESCALATION_LLM_PROFILE:-}
       ARTEX_ESCALATION_AFTER_STALLS: ${ARTEX_ESCALATION_AFTER_STALLS:-}
+      ARTEX_SCOUT_LLM_PROFILE: ${ARTEX_SCOUT_LLM_PROFILE:-}
       # Hypothesis tournament (empty = off; on, 2 or 3), LLM profile per branch, and comparisons
       # with a normal answer per claim whose proof fails (empty = 4, 0 = off). See .env.example.
       ARTEX_HYPOTHESIS_TOURNAMENT: ${ARTEX_HYPOTHESIS_TOURNAMENT:-}
@@ -173,7 +178,7 @@ services:
       # many besides the essential ones (empty = 12). See docs/OPS.md.
       ARTEX_TOOL_RAG: ${ARTEX_TOOL_RAG:-}
       ARTEX_TOOL_RAG_TOPK: ${ARTEX_TOOL_RAG_TOPK:-}
-      # Send workers the specialised built-in tools by name only, to be loaded when needed (empty = off). See docs/OPS.md.
+      # Send workers the specialised built-in tools by name only, to be loaded when needed (empty = on unless ARTEX_TOOL_RAG=on; off disables). See docs/OPS.md.
       ARTEX_DEFERRED_BUILTIN_TOOLS: ${ARTEX_DEFERRED_BUILTIN_TOOLS:-}
       # Shortest planner heartbeat a task may ask for, in seconds (default 600, at least 60).
       ARTEX_MIN_PLAN_HEARTBEAT_S: ${ARTEX_MIN_PLAN_HEARTBEAT_S:-}
@@ -184,6 +189,8 @@ services:
       # reachable from the panel (host start or an X-socket override).
       ARTEX_BROWSER_HEADED: ${ARTEX_BROWSER_HEADED:-}
       ARTEX_SHARED_BROWSER_LOCK_TIMEOUT: ${ARTEX_SHARED_BROWSER_LOCK_TIMEOUT:-}
+      # Note the routes that pages in the shared browser ask for (empty = on; off removes it). See docs/OPS.md.
+      ARTEX_CDP_HARVEST: ${ARTEX_CDP_HARVEST:-}
       # Persistent Python interpreter of the workers, the py_exec tool (empty = on; off removes it).
       ARTEX_PY_EXEC: ${ARTEX_PY_EXEC:-}
       # Hierarchical run budgets: unset or 0 = unlimited. See README.
@@ -196,6 +203,10 @@ services:
       ARTEX_INTENT_BUDGET_COST: ${ARTEX_INTENT_BUDGET_COST:-}
       ARTEX_INTENT_BUDGET_USD: ${ARTEX_INTENT_BUDGET_USD:-}
       ARTEX_BUDGET_CACHE_FACTOR: ${ARTEX_BUDGET_CACHE_FACTOR:-}
+      # Max distinct get_worker_trace / search_all_worker_traces reads per planning round (empty = 12; 0 = unlimited; max 200).
+      ARTEX_PLANNER_TRACE_READ_LIMIT: ${ARTEX_PLANNER_TRACE_READ_LIMIT:-}
+      # list_facts calls per planning round that may find nothing (empty = 6; 0 = unlimited; max 200).
+      ARTEX_PLANNER_EMPTY_FACTS_LIMIT: ${ARTEX_PLANNER_EMPTY_FACTS_LIMIT:-}
       # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
@@ -210,9 +221,13 @@ services:
       # Agent execution runs in disposable per-task worker containers. The
       # sandbox images are published beside the panel image.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
+      ARTEX_HEAVY_TASK_CONCURRENCY: ${ARTEX_HEAVY_TASK_CONCURRENCY:-}
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
       ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
       ARTEX_PUCT_SCHEDULER: ${ARTEX_PUCT_SCHEDULER:-on}
+      # Model turns of one hypothesis or route without a verified result (empty = 60; 0 = off).
+      ARTEX_VERIFY_BUDGET_TURNS: ${ARTEX_VERIFY_BUDGET_TURNS:-}
+      ARTEX_EXPGRAPH: ${ARTEX_EXPGRAPH:-on}
       ARTEX_SANDBOX_INTERACTIVE_SHELL: ${ARTEX_SANDBOX_INTERACTIVE_SHELL:-}
       ARTEX_RUNNER_URL: ${ARTEX_RUNNER_URL:-http://artex-runner:8789}
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
@@ -226,7 +241,7 @@ services:
     restart: unless-stopped
 
   artex-runner:
-    image: ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.3}
     # The runner dials the engine socket (it is the one service that holds it)
     # and chowns each task's workspace and audit directories to the worker
     # (sandbox/docker.go), so it keeps CHOWN only, as the Helm runner does,
@@ -257,8 +272,8 @@ services:
     environment:
       DOCKER_SOCK: /var/run/docker.sock
       ARTEX_RUNNER_TOKEN: ${ARTEX_RUNNER_TOKEN:?Please set ARTEX_RUNNER_TOKEN in .env}
-      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.1}}
-      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}}
+      ARTEX_WORKER_IMAGE: ${ARTEX_WORKER_IMAGE:-ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.3}}
+      ARTEX_EGRESS_PROXY_IMAGE: ${ARTEX_EGRESS_PROXY_IMAGE:-ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.3}}
       # Extra operator bind mounts added to every worker (HOST:/mnt/extra/<subpath>[:ro], read-only, strictly under /mnt/extra outside /workspace); see .env.example.
       ARTEX_WORKER_EXTRA_BINDS: ${ARTEX_WORKER_EXTRA_BINDS:-}
       # Allowlist of host roots (comma-separated absolute paths) extra-bind sources
@@ -279,15 +294,21 @@ services:
       # or runtime cannot enforce it; "required" fails such an exec closed;
       # "off" skips the policy. See docs/SANDBOX.md.
       ARTEX_LANDLOCK: ${ARTEX_LANDLOCK:-enforce}
+      # Read-only Docker memory observation for /v1/health (default off).
+      ARTEX_DOCKER_MEMORY_OBSERVE: ${ARTEX_DOCKER_MEMORY_OBSERVE:-false}
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
       ARTEX_TASK_EXTRA_HOSTS: ${ARTEX_TASK_EXTRA_HOSTS:-}
       # Runners up to 0.7.2 ignore this setting, and tasks then connect directly:
-      # set ARTEX_IMAGE_TAG to a newer release with it (docs/SANDBOX.md).
+      # use 0.7.3 or later (docs/SANDBOX.md).
       ARTEX_EGRESS_UPSTREAM_PROXY: ${ARTEX_EGRESS_UPSTREAM_PROXY:-}
+      ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE: ${ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}
+      # Opt-in heavy worker memory profile (MiB > standard); unset disables heavy.
+      ARTEX_WORKER_HEAVY_MEMORY_MIB: ${ARTEX_WORKER_HEAVY_MEMORY_MIB:-}
+      ARTEX_MCP_MEMORY_BUDGET_MIB: ${ARTEX_MCP_MEMORY_BUDGET_MIB:-}
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}
       # Recording proxy on capture-net. While traffic capture is on, each task's
@@ -308,11 +329,11 @@ services:
   # Images the runner instantiates per task. They are pulled with
   # `docker compose -f docker-compose.ghcr.yml --profile build-only pull`.
   artex-worker:
-    image: ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.3}
     profiles: ["build-only"]
 
   artex-egress-proxy:
-    image: ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}
+    image: ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.3}
     profiles: ["build-only"]
 
 networks:

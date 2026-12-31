@@ -13,6 +13,7 @@ import (
 )
 
 func TestIntentPuctPath(t *testing.T) {
+	t.Parallel()
 	path := func(host, route, vector string) db.PuctPath {
 		return db.PuctPath{Host: host, Route: route, Leaf: db.PuctLeaf("", vector, "")}
 	}
@@ -55,6 +56,7 @@ func TestIntentPuctPath(t *testing.T) {
 }
 
 func TestPuctSignalsOf(t *testing.T) {
+	t.Parallel()
 	sig := func(kind, severity, host, template string) PassiveSignalSummary {
 		return PassiveSignalSummary{Kind: kind, Severity: severity, Host: host, Template: template}
 	}
@@ -108,6 +110,7 @@ func TestLeadPuctSignals(t *testing.T) {
 
 // db reads the remarks of the impact check by this prefix.
 func TestImpactRemarkIsKnownToTheReward(t *testing.T) {
+	t.Parallel()
 	if impactPrefix != db.FindingImpactRemark || strings.TrimSpace(impactPrefix) == "" {
 		t.Fatalf("%q and %q", impactPrefix, db.FindingImpactRemark)
 	}

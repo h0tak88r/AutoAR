@@ -18,6 +18,7 @@ import (
 )
 
 func TestBedrockGatewayCompleteAndStream(t *testing.T) {
+	t.Parallel()
 	const token = "synthetic-test-token"
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +107,7 @@ func TestBedrockGatewayCompleteAndStream(t *testing.T) {
 }
 
 func TestBedrockGatewayStreamExceptionIsAnError(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
 		_ = eventstream.NewEncoder().Encode(w, eventstream.Message{Headers: eventstream.Headers{{Name: ":message-type", Value: eventstream.StringValue("exception")}, {Name: ":event-type", Value: eventstream.StringValue("validationException")}}, Payload: []byte(`{"message":"synthetic-secret"}`)})
@@ -131,6 +133,7 @@ func TestBedrockGatewayStreamExceptionIsAnError(t *testing.T) {
 }
 
 func TestBedrockGatewayErrorBodyIsRedacted(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
@@ -146,6 +149,7 @@ func TestBedrockGatewayErrorBodyIsRedacted(t *testing.T) {
 }
 
 func TestBedrockGatewayQuotaClassificationAfterRedaction(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, upstreamBody string
 		wantStatus         int
@@ -180,6 +184,7 @@ func TestBedrockGatewayQuotaClassificationAfterRedaction(t *testing.T) {
 }
 
 func TestBedrockGatewayDoesNotFollowRedirectWithToken(t *testing.T) {
+	t.Parallel()
 	var redirected atomic.Bool
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Store(true) }))
 	defer other.Close()
@@ -199,6 +204,7 @@ func TestBedrockGatewayDoesNotFollowRedirectWithToken(t *testing.T) {
 }
 
 func TestBedrockGatewayEscapesModelARN(t *testing.T) {
+	t.Parallel()
 	const model = "arn:aws:bedrock:region:123456789012:foundation-model/test.model"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(r.URL.EscapedPath(), "foundation-model%2Ftest.model") {
@@ -219,6 +225,7 @@ func TestBedrockGatewayEscapesModelARN(t *testing.T) {
 }
 
 func TestBedrockGatewayChatCompletionCompleteAndStream(t *testing.T) {
+	t.Parallel()
 	const okBody = `{"choices":[{"finish_reason":"stop","index":0,"message":{"content":"OK","reasoning":"The user asked for OK.","role":"assistant"}}],"object":"chat.completion","usage":{"completion_tokens":33,"prompt_tokens":33}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -265,6 +272,7 @@ func TestBedrockGatewayChatCompletionCompleteAndStream(t *testing.T) {
 }
 
 func TestBedrockGatewayChatCompletionChunkStream(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
 		enc := eventstream.NewEncoder()
@@ -311,6 +319,7 @@ func TestBedrockGatewayChatCompletionChunkStream(t *testing.T) {
 }
 
 func TestBedrockGatewayChatCompletionToolCall(t *testing.T) {
+	t.Parallel()
 	const body = `{"object":"chat.completion","choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"x\"}"}},{"id":"call_2","type":"function","function":{"name":"fetch","arguments":"{\"u\":\"y\"}"}}]}}]}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -361,6 +370,7 @@ func TestBedrockGatewayConnectionErrorIsRedacted(t *testing.T) {
 }
 
 func TestBedrockGatewayReasoningOnlyConnectionError(t *testing.T) {
+	t.Parallel()
 	const body = `{"choices":[{"finish_reason":"length","message":{"content":null,"reasoning":"still thinking about the reply"}}],"object":"chat.completion"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -376,6 +386,7 @@ func TestBedrockGatewayReasoningOnlyConnectionError(t *testing.T) {
 }
 
 func TestBedrockGatewayUnexpectedShapeIsStructural(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"secret":"synthetic-token","object":"weird"}`))
@@ -390,6 +401,7 @@ func TestBedrockGatewayUnexpectedShapeIsStructural(t *testing.T) {
 }
 
 func TestBedrockGatewayRetriesChatCompletionRequest(t *testing.T) {
+	t.Parallel()
 	const okBody = `{"choices":[{"finish_reason":"stop","message":{"content":"OK","role":"assistant"}}],"object":"chat.completion"}`
 	var mu sync.Mutex
 	var bodies [][]byte
@@ -470,6 +482,7 @@ func TestBedrockGatewayRetriesChatCompletionRequest(t *testing.T) {
 }
 
 func TestBedrockGatewayChatRequestRejectionStaysRedacted(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -492,6 +505,7 @@ func TestBedrockGatewayChatRequestRejectionStaysRedacted(t *testing.T) {
 }
 
 func TestBedrockGatewayRejectsUnsafeConfig(t *testing.T) {
+	t.Parallel()
 	for _, cfg := range []Config{
 		ConfigFrom("bedrock-gateway", "model", "", "token", ""),
 		ConfigFrom("bedrock-gateway", "model", "https://example.com", "", ""),
@@ -512,6 +526,7 @@ func TestBedrockGatewayRejectsUnsafeConfig(t *testing.T) {
 // OpenAI-style streams send usage in a last chunk with no choices, after the
 // finish_reason chunk. That usage must reach the converted message_delta.
 func TestBedrockGatewayChatChunkStreamTrailingUsage(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
 		enc := eventstream.NewEncoder()

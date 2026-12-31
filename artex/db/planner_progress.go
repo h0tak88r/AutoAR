@@ -26,8 +26,9 @@ import (
 // worker that changes an asset records a fact that counts. So are the assets that
 // AutoAR put into the task (AddKnownHosts): they are looked up when they are needed.
 //
-// A task credential counts by its row, not its password: the password is
-// sealed with a fresh nonce on every save, so saving the same credential again
+// A task credential counts by its row and by how long its password is, so that
+// a hash or a ticket that is added to an account counts, not by the password: it
+// is sealed with a fresh nonce on every save, so saving the same credential again
 // would otherwise look like new input and re-arm the breaker.
 type PlanningSnapshot struct {
 	OpenGoals   int    `json:"open_goals"`
@@ -48,8 +49,8 @@ func (s *ExplorationStore) PlanningSnapshot(ctx context.Context) (PlanningSnapsh
             FILTER(WHERE COALESCE(origin,'')<>'planner' OR (kind='intent' AND state<>'open')),'')
           ||COALESCE((SELECT goal||description||COALESCE(active_llm_profile_id::text,'')||llm_chain_revision::text FROM tasks WHERE exploration_id=$1),'')
           ||COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id)::text FROM task_constraints c WHERE exploration_id=$1),'')
- ||COALESCE((SELECT jsonb_agg(jsonb_build_array(c.id,c.domain,c.username,c.source,c.note) ORDER BY c.id)::text FROM task_credentials c JOIN tasks t ON t.id=c.task_id WHERE t.exploration_id=$1),'')
- ||'|scope:'||COALESCE((SELECT jsonb_agg(jsonb_build_array(sc.id,sc.kind,sc.company_id,sc.domain,sc.net::text,sc.value,sc.source,sc.expanded) ORDER BY sc.id)::text FROM task_scope sc JOIN tasks t ON t.id=sc.task_id WHERE t.exploration_id=$1 AND sc.source<>'agent'),'')
+ ||COALESCE((SELECT jsonb_agg(jsonb_build_array(c.id,c.domain,c.username,c.source,c.note,length(c.password)) ORDER BY c.id)::text FROM task_credentials c JOIN tasks t ON t.id=c.task_id WHERE t.exploration_id=$1),'')
+ ||'|scope:'||COALESCE((SELECT jsonb_agg(jsonb_build_array(sc.id,sc.kind,sc.company_id,sc.domain,sc.net::text,sc.value,sc.port,sc.source,sc.expanded) ORDER BY sc.id)::text FROM task_scope sc JOIN tasks t ON t.id=sc.task_id WHERE t.exploration_id=$1 AND sc.source<>'agent'),'')
  ||'|assets:'||COALESCE((SELECT (count(*)-(SELECT count(*) FROM task_asset_links l JOIN tasks t ON t.id=l.task_id WHERE t.exploration_id=$1 AND l.source='autoar'))::text
    FROM tasks t JOIN assets a ON a.task_ids @> ARRAY[t.id] WHERE t.exploration_id=$1),'')
  ||'|links:'||COALESCE((SELECT count(*)::text||':'||COALESCE(max(l.updated_at)::text,'') FROM task_asset_links l JOIN tasks t ON t.id=l.task_id WHERE t.exploration_id=$1 AND l.source<>'autoar'),''),'UTF8')),'hex')

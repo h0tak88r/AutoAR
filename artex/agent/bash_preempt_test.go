@@ -363,6 +363,7 @@ func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
 // The text of the command reaches the proxy before the command runs, and what
 // the proxy says is added to the result.
 func TestBashToolShowsTheCommandToTheProxy(t *testing.T) {
+	t.Parallel()
 	var seen []string
 	tool := &sandboxBashTool{CoreTool: &fakeLocalBashCoreTool{
 		callFn: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {

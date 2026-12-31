@@ -8,6 +8,7 @@ import (
 // Bash stops a command after 120s unless its input names a timeout_ms, so a
 // command tool's own timeout has to be passed on to it.
 func TestCommandToolBashInputTimeout(t *testing.T) {
+	t.Parallel()
 	var in struct {
 		Command   string `json:"command"`
 		TimeoutMS int    `json:"timeout_ms"`
@@ -22,6 +23,7 @@ func TestCommandToolBashInputTimeout(t *testing.T) {
 
 // With no timeout configured, Bash keeps its default.
 func TestCommandToolBashInputNoTimeout(t *testing.T) {
+	t.Parallel()
 	for _, ms := range []int{0, -1} {
 		if got := string(commandToolBashInput("id", ms)); got != `{"command":"id"}` {
 			t.Fatalf("timeout %d: Bash input = %s", ms, got)

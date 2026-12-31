@@ -6,6 +6,7 @@ import (
 )
 
 func TestParseTrafficPageQueryTaskID(t *testing.T) {
+	t.Parallel()
 	f, err := parseTrafficPageQuery(url.Values{"task_id": {"42"}})
 	if err != nil {
 		t.Fatal(err)

@@ -18,6 +18,7 @@ import (
 // ConfigFrom("ollama", ...) must normalize to the keyless sentinel with our own
 // defaults, never the SDK's OpenAI-public-endpoint fallback.
 func TestOllamaConfigFromKeylessDefaults(t *testing.T) {
+	t.Parallel()
 	c := agent.ConfigFrom("ollama", "", "", "", "")
 	if c.Format != agent.FormatOllama {
 		t.Fatalf("format=%v, want FormatOllama", c.Format)
@@ -56,6 +57,7 @@ func TestOllamaConfigFromKeylessDefaults(t *testing.T) {
 // the wire (the SDK appends /chat/completions) with the placeholder Bearer (no
 // real key was configured, no OPENAI_API_KEY env leak).
 func TestOllamaProviderWiresOpenAIProtocol(t *testing.T) {
+	t.Parallel()
 	var gotPath, gotAuth, gotModel atomic.Value
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath.Store(r.URL.Path)

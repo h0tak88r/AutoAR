@@ -81,8 +81,8 @@ func TestPlainHTTPKeepAliveDoesNotCrossHosts(t *testing.T) {
 	}
 	a, b := server("a"), server("b")
 
-	tr, _, proxyURL := startProxy(t)
-	client := proxyClient(t, tr, proxyURL)
+	tr, _, _ := startProxy(t)
+	client := proxyClient(t, tr, tr.PanelProxyURL())
 	t.Cleanup(client.CloseIdleConnections)
 
 	body := func(req *http.Request) string {

@@ -157,7 +157,7 @@ If there is no Playwright install, add the test runner at the version ARTEX ship
 
 ```bash
 npm init -y
-npm install --save-dev --save-exact @playwright/test@1.65.1
+npm install --ignore-scripts --save-dev --save-exact @playwright/test@1.65.1
 ```
 
 ### 1.2 Prerequisite: seed test

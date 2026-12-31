@@ -9,6 +9,7 @@ import (
 )
 
 func TestDiffBlindBooleanOracleDetectsTrueFalseSplit(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	htmlHdr := http.Header{"Content-Type": {"text/html; charset=utf-8"}}
 	baseBody := []byte(`<html><body><h1>Item #42</h1><div class="details">Widget Pro in stock for immediate delivery</div></body></html>`)
@@ -76,6 +77,7 @@ func TestDiffBlindBooleanOracleDetectsTrueFalseSplit(t *testing.T) {
 }
 
 func TestDiffBlindTimingOracleSeparatesConsistentDelayFromJitter(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	b1 := seedFlowExchange(t, tr, "GET", "https://app.test/search?q=a", nil, nil, 200, nil, []byte(`{"ok":true}`), 80)
 	b2 := seedFlowExchange(t, tr, "GET", "https://app.test/search?q=b", nil, nil, 200, nil, []byte(`{"ok":true}`), 120)
@@ -151,6 +153,7 @@ func TestDiffBlindTimingOracleSeparatesConsistentDelayFromJitter(t *testing.T) {
 }
 
 func TestDiffBlindReflectionContextClassification(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	canary := `artx'"<>`
 	htmlHdr := http.Header{
@@ -194,6 +197,7 @@ func TestDiffBlindReflectionContextClassification(t *testing.T) {
 // snippet that shows what became of the rest; and a canary whose letters the
 // page shows anyway (the baseline has them) must list nothing.
 func TestDiffBlindReportsTransformedReflection(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	canary := `artx7'"<>`
 	htmlHdr := http.Header{"Content-Type": {"text/html"}}
@@ -235,6 +239,7 @@ func TestDiffBlindReportsTransformedReflection(t *testing.T) {
 }
 
 func TestDiffBlindIncompleteBodiesOmitBooleanOracleAndAvoidFalseReflections(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	htmlHdr := http.Header{"Content-Type": {"text/html; charset=utf-8"}}
 	zstdHdr := http.Header{"Content-Type": {"text/html; charset=utf-8"}, "Content-Encoding": {"zstd"}}
@@ -327,6 +332,7 @@ func TestDiffBlindIncompleteBodiesOmitBooleanOracleAndAvoidFalseReflections(t *t
 }
 
 func TestBlindDiffToolContract(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var found bool
 	for _, tool := range tr.Tools() {

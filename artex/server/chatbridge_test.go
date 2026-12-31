@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ type fakeBridgeTransport struct {
 	updates  []chatbridge.Update
 	offsets  []int64
 	sent     map[string][]string
+	onSend   func(chatID, text string)
 	pollErr  error
 	identity int
 	// buttons are the messages sent with buttons, edits the edited texts by
@@ -62,11 +64,15 @@ func (f *fakeBridgeTransport) Poll(_ context.Context, _ map[string]any, offset i
 }
 func (f *fakeBridgeTransport) Send(_ context.Context, _ map[string]any, chatID, text string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.sent == nil {
 		f.sent = map[string][]string{}
 	}
 	f.sent[chatID] = append(f.sent[chatID], text)
+	hook := f.onSend
+	f.mu.Unlock()
+	if hook != nil {
+		hook(chatID, text)
+	}
 	return nil
 }
 
@@ -376,4 +382,441 @@ func TestChatBridgeAPI(t *testing.T) {
 	if b, _ = pg.ChatBridgeByKind(ctx, chatbridge.KindTelegram); b.PollOffset != 0 {
 		t.Fatalf("cursor after token change = %d", b.PollOffset)
 	}
+}
+
+func TestChatBridgeStepRechecksAccessMidBatch(t *testing.T) {
+	pg := bridgeTestDB(t)
+	ctx := context.Background()
+
+	t.Run("member removed mid-batch gets no queued commands or free text run", func(t *testing.T) {
+		fake := &fakeBridgeTransport{}
+		r := newChatBridgeRunner(pg)
+		r.transport = func(kind string) (chatbridge.Transport, bool) { return fake, kind == fakeBridgeKind }
+		var ran []string
+		r.handlers = func(kind string) chatBridgeHandlerSet {
+			cmds := append(defaultChatBridgeCommands(kind), chatbridge.Command{
+				Name:    "pause",
+				Summary: "pause task",
+				Run: func(_ context.Context, req chatbridge.Request) string {
+					ran = append(ran, "pause:"+req.UserID)
+					return "paused"
+				},
+			})
+			return chatBridgeHandlerSet{
+				Commands: cmds,
+				Text: func(_ context.Context, req chatbridge.Request) string {
+					ran = append(ran, "text:"+req.UserID+":"+req.Args)
+					return "hint accepted"
+				},
+			}
+		}
+		cfg := json.RawMessage(`{"bot_token":"x"}`)
+		if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+			Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+			AllowedChats: []string{"-100"}, AllowedUsers: []string{"7", "9"},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		removed := false
+		fake.onSend = func(_, _ string) {
+			if removed {
+				return
+			}
+			removed = true
+			if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+				AllowedChats: []string{"-100"}, AllowedUsers: []string{"7"},
+			}, false); err != nil {
+				t.Errorf("remove user 9 mid-batch: %v", err)
+			}
+		}
+		now := time.Now()
+		fake.updates = []chatbridge.Update{
+			{ID: 100, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/whoami", Date: now},
+			{ID: 101, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/pause", Date: now},
+			{ID: 102, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "secret hint", Date: now},
+			{ID: 103, ChatType: "supergroup", ChatID: "-100", UserID: "7", Text: "/pause", Date: now},
+		}
+		if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
+			t.Fatalf("step wait = %v, want 0", wait)
+		}
+		for _, call := range ran {
+			if strings.Contains(call, ":9") {
+				t.Fatalf("removed member 9 executed queued handler: %v", ran)
+			}
+		}
+		if len(ran) != 1 || ran[0] != "pause:7" {
+			t.Fatalf("still-allowed member 7 handlers = %v, want [pause:7]", ran)
+		}
+	})
+
+	t.Run("bridge disabled mid-batch stops remaining updates", func(t *testing.T) {
+		fake := &fakeBridgeTransport{}
+		r := newChatBridgeRunner(pg)
+		r.transport = func(kind string) (chatbridge.Transport, bool) { return fake, kind == fakeBridgeKind }
+		var ran []string
+		r.handlers = func(kind string) chatBridgeHandlerSet {
+			cmds := append(defaultChatBridgeCommands(kind), chatbridge.Command{
+				Name:    "pause",
+				Summary: "pause task",
+				Run: func(_ context.Context, req chatbridge.Request) string {
+					ran = append(ran, "pause:"+req.UserID)
+					return "paused"
+				},
+			})
+			return chatBridgeHandlerSet{Commands: cmds}
+		}
+		cfg := json.RawMessage(`{"bot_token":"x"}`)
+		if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+			Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+			AllowedChats: []string{"-100"}, AllowedUsers: []string{"7", "9"},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		disabled := false
+		fake.onSend = func(_, _ string) {
+			if disabled {
+				return
+			}
+			disabled = true
+			if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: false, Config: cfg,
+				AllowedChats: []string{"-100"}, AllowedUsers: []string{"7", "9"},
+			}, false); err != nil {
+				t.Errorf("disable bridge mid-batch: %v", err)
+			}
+		}
+		now := time.Now()
+		fake.updates = []chatbridge.Update{
+			{ID: 200, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/whoami", Date: now},
+			{ID: 201, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/pause", Date: now},
+		}
+		if wait := r.step(ctx, fakeBridgeKind); wait != chatBridgeIdleWait {
+			t.Fatalf("step wait after disable = %v, want %v", wait, chatBridgeIdleWait)
+		}
+		if len(ran) != 0 {
+			t.Fatalf("queued handler ran after bridge was disabled: %v", ran)
+		}
+		if len(fake.sent["-100"]) != 1 {
+			t.Fatalf("sent %d replies after disable, want 1: %q", len(fake.sent["-100"]), fake.sent["-100"])
+		}
+		if st := r.Status(fakeBridgeKind).State; st != "off" {
+			t.Fatalf("status after disable = %q, want off", st)
+		}
+	})
+
+	t.Run("member removed during command execution suppresses reply", func(t *testing.T) {
+		fake := &fakeBridgeTransport{}
+		r := newChatBridgeRunner(pg)
+		r.transport = func(kind string) (chatbridge.Transport, bool) { return fake, kind == fakeBridgeKind }
+		cfg := json.RawMessage(`{"bot_token":"x"}`)
+		if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{
+			Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+			AllowedChats: []string{"-100"}, AllowedUsers: []string{"7", "9"},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		r.handlers = func(kind string) chatBridgeHandlerSet {
+			return chatBridgeHandlerSet{Commands: []chatbridge.Command{{
+				Name:    "findings",
+				Summary: "show findings",
+				Run: func(ctx context.Context, _ chatbridge.Request) string {
+					_, _ = pg.SaveChatBridge(ctx, &db.ChatBridge{
+						Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+						AllowedChats: []string{"-100"}, AllowedUsers: []string{"7"},
+					}, false)
+					return "SENSITIVE-FINDING-DATA"
+				},
+			}}}
+		}
+		fake.updates = []chatbridge.Update{
+			{ID: 300, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/findings", Date: time.Now()},
+		}
+		r.step(ctx, fakeBridgeKind)
+		if len(fake.sent["-100"]) != 0 {
+			t.Fatalf("reply sent after sender lost access during command execution: %q", fake.sent["-100"])
+		}
+	})
+}
+
+type fakeChatBridgeStore struct {
+	mu          sync.Mutex
+	bridge      *db.ChatBridge
+	loadCalls   int
+	failLoads   map[int]error
+	offsetCalls int
+	failOffsets map[int]error
+}
+
+func (s *fakeChatBridgeStore) ChatBridgeByKind(_ context.Context, kind string) (*db.ChatBridge, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loadCalls++
+	if err := s.failLoads[s.loadCalls]; err != nil {
+		return nil, err
+	}
+	if s.bridge == nil || s.bridge.Kind != kind {
+		return nil, db.ErrChatBridgeNotFound
+	}
+	cp := *s.bridge
+	cp.Config = append(json.RawMessage(nil), s.bridge.Config...)
+	cp.AllowedChats = append([]string(nil), s.bridge.AllowedChats...)
+	cp.AllowedUsers = append([]string(nil), s.bridge.AllowedUsers...)
+	return &cp, nil
+}
+
+func (s *fakeChatBridgeStore) SetChatBridgeOffset(_ context.Context, kind string, version, offset int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.offsetCalls++
+	if err := s.failOffsets[s.offsetCalls]; err != nil {
+		return false, err
+	}
+	if s.bridge == nil || s.bridge.Kind != kind || s.bridge.ConfigVersion != version || s.bridge.PollOffset >= offset {
+		return false, nil
+	}
+	s.bridge.PollOffset = offset
+	return true, nil
+}
+
+// offsetBridgeTransport mimics Telegram's getUpdates(offset) queue: updates
+// with ID >= offset stay queued until a later Poll advances offset past them.
+type offsetBridgeTransport struct {
+	fakeBridgeTransport
+	queue  []chatbridge.Update
+	onPoll func()
+}
+
+func (t *offsetBridgeTransport) Poll(_ context.Context, _ map[string]any, offset int64) ([]chatbridge.Update, error) {
+	t.mu.Lock()
+	t.offsets = append(t.offsets, offset)
+	var out []chatbridge.Update
+	for _, u := range t.queue {
+		if u.ID >= offset {
+			out = append(out, u)
+		}
+	}
+	hook := t.onPoll
+	t.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return out, nil
+}
+
+func TestChatBridgeStepTransientReloadRetainsUnprocessedUpdates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	errTransient := errors.New("temporary database error")
+	cfg := json.RawMessage(`{"bot_token":"x"}`)
+
+	newRunner := func(store *fakeChatBridgeStore, tr chatbridge.Transport) (*chatBridgeRunner, *[]string) {
+		var ran []string
+		r := &chatBridgeRunner{
+			store:     store,
+			transport: func(kind string) (chatbridge.Transport, bool) { return tr, kind == fakeBridgeKind },
+			handlers: func(string) chatBridgeHandlerSet {
+				return chatBridgeHandlerSet{
+					Commands: []chatbridge.Command{{
+						Name:    "act",
+						Summary: "record action",
+						Run: func(_ context.Context, req chatbridge.Request) string {
+							ran = append(ran, req.Args)
+							return "ok:" + req.Args
+						},
+					}},
+				}
+			},
+			state: map[string]*chatBridgeState{},
+		}
+		return r, &ran
+	}
+
+	t.Run("transient reload error before first update retries entire batch", func(t *testing.T) {
+		now := time.Now()
+		store := &fakeChatBridgeStore{
+			bridge: &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+				AllowedChats: []string{"100"}, ConfigVersion: 1,
+			},
+			// Call 1 is initial step load; call 2 is pre-dispatch reload of update 10.
+			failLoads: map[int]error{2: errTransient},
+		}
+		tr := &offsetBridgeTransport{
+			queue: []chatbridge.Update{
+				{ID: 10, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act first", Date: now},
+				{ID: 11, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act second", Date: now},
+			},
+		}
+		r, ran := newRunner(store, tr)
+		if wait := r.step(ctx, fakeBridgeKind); wait <= 0 {
+			t.Fatalf("expected backoff wait on reload failure, got %v", wait)
+		}
+		if len(*ran) != 0 {
+			t.Fatalf("handlers ran despite reload error: %v", *ran)
+		}
+		if store.bridge.PollOffset != 0 {
+			t.Fatalf("cursor advanced despite failed reload: got %d, want 0", store.bridge.PollOffset)
+		}
+		// After recovery, the next step polls from offset 0 and runs both updates.
+		if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
+			t.Fatalf("recovery step wait = %v, want 0", wait)
+		}
+		if strings.Join(*ran, ",") != "first,second" {
+			t.Fatalf("recovered handlers = %v, want [first second]", *ran)
+		}
+		if store.bridge.PollOffset != 12 {
+			t.Fatalf("final cursor = %d, want 12", store.bridge.PollOffset)
+		}
+	})
+
+	t.Run("transient reload error mid-batch preserves at-most-once and retries suffix", func(t *testing.T) {
+		now := time.Now()
+		store := &fakeChatBridgeStore{
+			bridge: &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+				AllowedChats: []string{"100"}, ConfigVersion: 1,
+			},
+			// Call 1: initial load. Call 2: u10 pre-dispatch. Call 3: u10 post-dispatch reply check.
+			// Call 4: u11 pre-dispatch -> fails transiently.
+			failLoads: map[int]error{4: errTransient},
+		}
+		tr := &offsetBridgeTransport{
+			queue: []chatbridge.Update{
+				{ID: 10, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act first", Date: now},
+				{ID: 11, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act second", Date: now},
+				{ID: 12, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act third", Date: now},
+			},
+		}
+		r, ran := newRunner(store, tr)
+		if wait := r.step(ctx, fakeBridgeKind); wait <= 0 {
+			t.Fatalf("expected backoff wait on mid-batch reload error, got %v", wait)
+		}
+		if strings.Join(*ran, ",") != "first" {
+			t.Fatalf("handlers before recovery = %v, want [first]", *ran)
+		}
+		if store.bridge.PollOffset != 11 {
+			t.Fatalf("cursor after u10 = %d, want 11", store.bridge.PollOffset)
+		}
+		// After recovery, u10 must NOT re-run; u11 and u12 must run.
+		if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
+			t.Fatalf("recovery step wait = %v, want 0", wait)
+		}
+		if strings.Join(*ran, ",") != "first,second,third" {
+			t.Fatalf("handlers after recovery = %v, want [first second third]", *ran)
+		}
+		if store.bridge.PollOffset != 13 {
+			t.Fatalf("final cursor = %d, want 13", store.bridge.PollOffset)
+		}
+		if got := strings.Join(tr.sent["100"], ","); got != "ok:first,ok:second,ok:third" {
+			t.Fatalf("sent replies = %q, want ok:first,ok:second,ok:third", got)
+		}
+	})
+
+	t.Run("transient reply-reload error suppresses reply without replaying handler or losing suffix", func(t *testing.T) {
+		now := time.Now()
+		store := &fakeChatBridgeStore{
+			bridge: &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+				AllowedChats: []string{"100"}, ConfigVersion: 1,
+			},
+			// Call 1: initial load. Call 2: u10 pre-dispatch. Call 3: u10 reply reload -> fails transiently.
+			failLoads: map[int]error{3: errTransient},
+		}
+		tr := &offsetBridgeTransport{
+			queue: []chatbridge.Update{
+				{ID: 10, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act first", Date: now},
+				{ID: 11, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act second", Date: now},
+				{ID: 12, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act third", Date: now},
+			},
+		}
+		r, ran := newRunner(store, tr)
+		if wait := r.step(ctx, fakeBridgeKind); wait <= 0 {
+			t.Fatalf("expected backoff wait on reply-reload error, got %v", wait)
+		}
+		if strings.Join(*ran, ",") != "first" {
+			t.Fatalf("handlers before recovery = %v, want [first]", *ran)
+		}
+		if len(tr.sent["100"]) != 0 {
+			t.Fatalf("reply sent despite failed reply-reload: %q", tr.sent["100"])
+		}
+		if store.bridge.PollOffset != 11 {
+			t.Fatalf("cursor after u10 reply-reload failure = %d, want 11", store.bridge.PollOffset)
+		}
+		// Recovery must NOT re-execute u10, and MUST execute u11 and u12.
+		if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
+			t.Fatalf("recovery step wait = %v, want 0", wait)
+		}
+		if strings.Join(*ran, ",") != "first,second,third" {
+			t.Fatalf("handlers after recovery = %v, want [first second third]", *ran)
+		}
+		if got := strings.Join(tr.sent["100"], ","); got != "ok:second,ok:third" {
+			t.Fatalf("sent replies = %q, want ok:second,ok:third", got)
+		}
+		if store.bridge.PollOffset != 13 {
+			t.Fatalf("final cursor = %d, want 13", store.bridge.PollOffset)
+		}
+	})
+
+	t.Run("bridge disabled or reconfigured mid-batch still stops remaining updates", func(t *testing.T) {
+		now := time.Now()
+		store := &fakeChatBridgeStore{
+			bridge: &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+				AllowedChats: []string{"100"}, ConfigVersion: 1,
+			},
+		}
+		tr := &offsetBridgeTransport{
+			queue: []chatbridge.Update{
+				{ID: 20, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act first", Date: now},
+				{ID: 21, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act second", Date: now},
+			},
+		}
+		tr.onSend = func(_, _ string) {
+			store.mu.Lock()
+			store.bridge.Enabled = false
+			store.bridge.ConfigVersion++
+			store.mu.Unlock()
+		}
+		r, ran := newRunner(store, tr)
+		if wait := r.step(ctx, fakeBridgeKind); wait != chatBridgeIdleWait {
+			t.Fatalf("wait after disable = %v, want %v", wait, chatBridgeIdleWait)
+		}
+		if strings.Join(*ran, ",") != "first" {
+			t.Fatalf("handlers after disable = %v, want [first]", *ran)
+		}
+		if st := r.Status(fakeBridgeKind).State; st != "off" {
+			t.Fatalf("status after disable = %q, want off", st)
+		}
+	})
+
+	t.Run("config saved during poll drops batch without acting", func(t *testing.T) {
+		now := time.Now()
+		store := &fakeChatBridgeStore{
+			bridge: &db.ChatBridge{
+				Kind: fakeBridgeKind, Enabled: true, Config: cfg,
+				AllowedChats: []string{"100"}, ConfigVersion: 1,
+			},
+		}
+		tr := &offsetBridgeTransport{
+			queue: []chatbridge.Update{
+				{ID: 30, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/act first", Date: now},
+			},
+			onPoll: func() {
+				store.mu.Lock()
+				store.bridge.ConfigVersion++
+				store.mu.Unlock()
+			},
+		}
+		r, ran := newRunner(store, tr)
+		if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
+			t.Fatalf("wait after config change during poll = %v, want 0", wait)
+		}
+		if len(*ran) != 0 {
+			t.Fatalf("handlers ran for batch polled under replaced config: %v", *ran)
+		}
+		if store.bridge.PollOffset != 0 {
+			t.Fatalf("cursor moved for dropped batch: %d", store.bridge.PollOffset)
+		}
+	})
 }

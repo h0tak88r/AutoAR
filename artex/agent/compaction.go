@@ -191,7 +191,7 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 	if err != nil {
 		return
 	}
-	g, _, err := loadColdGraph(ts)
+	g, err := loadColdGraphOnly(ts)
 	if err != nil {
 		return
 	}
@@ -207,20 +207,16 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 	}
 	applyStampsInPlace(stamps, ops)
 	elig := g.eligibleCold(structCold, stamps, round, c.params)
-	covered, err := ts.CoveredMembers()
-	if err != nil {
-		return
-	}
+	// Reuse digest coverage and active digest counts already captured in g
+	// instead of issuing redundant CoveredMembers() and ActiveDigests() queries
+	// on every planner round.
+	covered := g.coveredSet()
 	for id := range elig {
-		if _, ok := covered[id]; !ok {
+		if !covered[id] {
 			uncompressed++
 		}
 	}
-	ad, err := ts.ActiveDigests()
-	if err != nil {
-		return
-	}
-	activeDigests = len(ad)
+	activeDigests = g.activeDigestCount()
 	return
 }
 
@@ -228,19 +224,16 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 // (tiered append, §5). Existing digests are untouched. Returns true when every
 // planned block was folded (or nothing needed folding).
 func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
+	round, cvers, g, _, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
-	covered, err := ts.CoveredMembers()
-	if err != nil {
-		return false
-	}
+	covered := g.coveredSet()
 	hot := g.hotSet()
 	elig := g.eligibleCold(g.structuralCold(hot), stamps, round, c.params)
 	uncompressed := map[int64]bool{}
 	for id := range elig {
-		if _, ok := covered[id]; !ok {
+		if !covered[id] {
 			uncompressed[id] = true
 		}
 	}
@@ -277,13 +270,15 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 // direction merge and where "later became connected" blocks unify (§5.2).
 // Returns true when every batch was committed (or there was nothing to do).
 func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
+	round, cvers, g, nodes, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
-	active, err := ts.ActiveDigests()
-	if err != nil {
-		return false
+	var active []*db.Node
+	for _, n := range nodes {
+		if n.Kind == db.KindDigest && n.State == db.StateDigestActive {
+			active = append(active, n)
+		}
 	}
 	hot := g.hotSet()
 	elig := g.eligibleCold(g.structuralCold(hot), stamps, round, c.params)
@@ -569,7 +564,11 @@ func (c *Compactor) finish(expID int64) {
 
 // --- helpers: db ↔ coldgraph ---
 
-func loadColdSnapshot(ts *db.ExplorationStore) (round int64, cvers map[int64]int, g *coldGraph, nodeByID map[int64]*db.Node, stamps map[int64]*int64, err error) {
+// allColdGraphRows is the effectively unbounded row limit used when reading
+// the full exploration graph for cold-node compression and revival checks.
+const allColdGraphRows = 1 << 30
+
+func loadColdSnapshot(ts *db.ExplorationStore) (round int64, cvers map[int64]int, g *coldGraph, nodes []*db.Node, nodeByID map[int64]*db.Node, stamps map[int64]*int64, err error) {
 	if round, err = ts.RoundNo(); err != nil {
 		return
 	}
@@ -577,42 +576,51 @@ func loadColdSnapshot(ts *db.ExplorationStore) (round int64, cvers map[int64]int
 	if cvers, err = ts.ContentVersions(); err != nil {
 		return
 	}
-	if g, nodeByID, err = loadColdGraph(ts); err != nil {
+	if g, nodes, nodeByID, err = loadColdGraphWithNodes(ts); err != nil {
 		return
 	}
 	stamps, err = ts.ColdStamps()
 	return
 }
 
+// loadColdGraphOnly reads the exploration's nodes + edges and builds only the
+// cold-graph view, avoiding the id→node index allocation when callers do not
+// inspect payloads.
+func loadColdGraphOnly(ts *db.ExplorationStore) (*coldGraph, error) {
+	nodes, err := ts.Nodes(allColdGraphRows)
+	if err != nil {
+		return nil, err
+	}
+	edges, err := ts.Edges(allColdGraphRows)
+	if err != nil {
+		return nil, err
+	}
+	return buildColdGraph(nodes, edges), nil
+}
+
+// loadColdGraphWithNodes reads the exploration's nodes + edges and builds the
+// cold-graph view, retaining the ordered nodes slice and an id→node index.
+func loadColdGraphWithNodes(ts *db.ExplorationStore) (*coldGraph, []*db.Node, map[int64]*db.Node, error) {
+	nodes, err := ts.Nodes(allColdGraphRows)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	edges, err := ts.Edges(allColdGraphRows)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	byID := make(map[int64]*db.Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	return buildColdGraph(nodes, edges), nodes, byID, nil
+}
+
 // loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
 // view plus an id→node index (for summaries/payload during compression).
 func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, error) {
-	// Compaction must see the WHOLE graph, not the default row caps — pass a very
-	// high limit so the LIMIT clause is effectively unbounded for real task sizes.
-	const allRows = 1 << 30
-	nodes, err := ts.Nodes(allRows)
-	if err != nil {
-		return nil, nil, err
-	}
-	edges, err := ts.Edges(allRows)
-	if err != nil {
-		return nil, nil, err
-	}
-	cgNodes := make([]cgNode, 0, len(nodes))
-	byID := make(map[int64]*db.Node, len(nodes))
-	for _, n := range nodes {
-		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State})
-		byID[n.ID] = n
-	}
-	cgEdges := make([]cgEdge, 0, len(edges))
-	for _, e := range edges {
-		// A relation is only a guess of Dreamer: it must not fold the facts that it links.
-		if to := byID[e.To]; e.Rel == db.RelDerivedFrom && to != nil && to.Kind == db.KindFact && to.Origin == "dreamer" {
-			continue
-		}
-		cgEdges = append(cgEdges, cgEdge{From: e.From, Rel: e.Rel, To: e.To})
-	}
-	return newColdGraph(cgNodes, cgEdges), byID, nil
+	g, _, byID, err := loadColdGraphWithNodes(ts)
+	return g, byID, err
 }
 
 func toDBStampOps(ops []stampOp) []db.StampOp {
@@ -728,6 +736,9 @@ func nodeSource(n *db.Node) string {
 // member nodes (summary + id + kind + state + confidence + source + origin), the internal blood
 // edges among members, and — for a §3.1 shared-parent group — the anchor parents
 // as context ("common parent #p"), which are NOT members.
+// Sanitize untrusted node fields before applying byte budgets so marker or
+// platform-voice expansion is accounted for up front instead of dropping member
+// lines or fixed context sections during the final safety cap.
 // Reserve every member's identity, provenance and minimum summary before
 // spending bytes on edges and anchors. Split leftover bytes among summaries.
 func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) string {
@@ -746,20 +757,23 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		}
 		state := ""
 		if n != nil {
-			state = n.State
+			state = neutraliseData(n.State)
 		}
 		// provenance (#124, F4): source is the fact's declared source, origin the
-		// writer recorded by the server. Each field is bounded first so a
-		// runaway metadata value cannot crowd out the member's summary.
+		// writer recorded by the server. Each field is sanitized and bounded first
+		// so marker expansion or a runaway metadata value cannot crowd out the
+		// member's summary.
 		var attrs []string
-		if conf := nodeConfidence(n); conf != "" {
+		if conf := neutraliseData(nodeConfidence(n)); conf != "" {
 			attrs = append(attrs, "confidence="+truncateToBudget(conf, maxCompressionConfidenceBytes, "…"))
 		}
-		if src := nodeSource(n); src != "" {
+		if src := neutraliseData(nodeSource(n)); src != "" {
 			attrs = append(attrs, "source="+truncateToBudget(src, maxCompressionSourceBytes, "…"))
 		}
-		if n != nil && n.Origin != "" {
-			attrs = append(attrs, "origin="+truncateToBudget(n.Origin, maxCompressionOriginBytes, "…"))
+		if n != nil {
+			if origin := neutraliseData(n.Origin); origin != "" {
+				attrs = append(attrs, "origin="+truncateToBudget(origin, maxCompressionOriginBytes, "…"))
+			}
 		}
 		attrsSuffix := ""
 		if len(attrs) > 0 {
@@ -768,7 +782,7 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		prefix := fmt.Sprintf("- #%d [%s/%s]", m, kind, state)
 		// line bytes = len(prefix) + 1 (space) + len(summary) + len(attrs) + 1 (newline)
 		fixedLen += len(prefix) + len(attrsSuffix) + 2
-		lines = append(lines, memberLine{prefix: prefix, attrs: attrsSuffix, sum: nodeSummary(n)})
+		lines = append(lines, memberLine{prefix: prefix, attrs: attrsSuffix, sum: neutraliseData(nodeSummary(n))})
 	}
 
 	// Fixed section: internal edges among members.
@@ -796,9 +810,9 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 			n := nodeByID[a]
 			state := ""
 			if n != nil {
-				state = n.State
+				state = neutraliseData(n.State)
 			}
-			summary := truncateToBudget(nodeSummary(n), maxCompressionAnchorBytes, compressionSummaryMarker)
+			summary := truncateToBudget(neutraliseData(nodeSummary(n)), maxCompressionAnchorBytes, compressionSummaryMarker)
 			fmt.Fprintf(&fixed, "- #%d [%s] %s\n", a, state, summary)
 		}
 		if omitted := len(b.Anchors) - len(anchors); omitted > 0 {
@@ -873,9 +887,16 @@ func capCompressionInput(s string) string {
 // 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the profile's working
 // thinking setting avoids sending an unsupported parameter, #550).
 func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
+	env := newDataEnvelope()
+	// Untrusted node fields are already sanitized before budgeting inside
+	// buildCompressionInput; keep this final pass as a defense-in-depth safety
+	// net in case truncation or fixed boundaries ever re-form a marker while
+	// ensuring env.wrap still closes cleanly.
+	bounded := capCompressionInput(neutraliseData(buildCompressionInput(g, b, nodeByID)))
+	userInput := strings.TrimLeft(env.intro(), "\n") + "\n\n" + env.wrap("compaction_input", bounded)
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystem},
-		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
+		Messages:  []llm.Message{llm.UserText(userInput)},
 		MaxTokens: c.maxTokens(),
 	}
 	msg, stop, _, err := c.prov.Complete(ctx, req)

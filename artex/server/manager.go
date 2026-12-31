@@ -83,6 +83,7 @@ type Task struct {
 	PlanQuietMode        bool                   `json:"plan_quiet_mode"`        // planner quiet-mode switch (#86), editable mid-run
 	CoverageEnabled      bool                   `json:"coverage_enabled"`       // asset coverage feature switch (fixed at creation, on by default)
 	TaskMode             string                 `json:"task_mode"`              // "goal" (default), "coverage" (Active-SLAM frontier) or "ctf" (isolated lab)
+	WorkerMemoryProfile  string                 `json:"worker_memory_profile"`  // immutable worker memory profile (standard|heavy)
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
@@ -91,6 +92,7 @@ type Task struct {
 	Guard                *guard.Guard           `json:"-"`
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
+	mustPlan             atomic.Bool               // Notify ran since the last planning round started
 	seedGrace            atomic.Pointer[seedGrace] // window of the last seed run, open or closed
 	branches             atomic.Pointer[int]       // hypothesis_branches of the launch options once read, -1 = not set
 	lifecycleMu          sync.RWMutex
@@ -101,8 +103,20 @@ type Task struct {
 	// between bumps it, and the stale read is discarded and retried
 	// instead of reinstalling a stop the commit already lifted.
 	lifecycleGen atomic.Uint64
-	// Protected by Server.concMu until a local pause finishes cleanup and persistence.
+	// A pause or completion invalidates admissions still probing the runner.
+	// Edits to unrelated metadata must leave an in-flight request intact.
+	stopGen atomic.Uint64
+	// Publish with terminal status. A drained engine can still leave
+	// background processes on the worker until Delete or Kill succeeds.
+	terminalStopPending atomic.Bool
+	// Protected by Server.concMu until a pause finishes cleanup and persistence.
 	localPauseIncomplete bool
+	// Only automatic parking may enqueue after a failed runner cleanup.
+	// An explicit Pause must never turn into automatic admission.
+	sandboxParkPending bool
+	// Protected by Server.concMu. A task held behind the engine barrier
+	// still needs a durable queue entry after a failed write.
+	pendingQueueMode string
 	// Mirrored-stop cleanup ownership. When a pause, queue hold or terminal
 	// state is mirrored from the persisted row, installMirroredStopCleanup
 	// stores a fresh ownership token in mirroredStopCleanupPending before
@@ -153,6 +167,7 @@ type Task struct {
 // updateLifecycle instead of reading or writing the corresponding Task fields
 // directly after the task has been published by Manager.
 type taskLifecycleState struct {
+	PlanQuietMode  bool
 	Name           string
 	PinnedAt       int64
 	Status         string
@@ -169,6 +184,10 @@ type taskLifecycleState struct {
 	CompanyIDs     []int64
 	CategoryID     *int64
 	CategoryName   string
+}
+
+func (l taskLifecycleState) stopped() bool {
+	return l.Paused || l.Status == "paused" || l.Queued || isTerminalStatus(l.Status)
 }
 
 // installMirroredStopCleanup records a pending mirrored-stop cleanup and
@@ -215,8 +234,30 @@ func (t *Task) lifecycleSnapshot() taskLifecycleState {
 	return t.lifecycleSnapshotLocked()
 }
 
+// goalSnapshot and setGoal read and replace the goal under lifecycleMu: a
+// retarget changes it while other requests list and search the tasks.
+func (t *Task) goalSnapshot() string {
+	t.lifecycleMu.RLock()
+	defer t.lifecycleMu.RUnlock()
+	return t.Goal
+}
+
+func (t *Task) setGoal(goal string) {
+	t.lifecycleMu.Lock()
+	defer t.lifecycleMu.Unlock()
+	t.Goal = goal
+}
+
+// Read just the live switch without copying the lifecycle slices on each edge.
+func (t *Task) planQuietMode() bool {
+	t.lifecycleMu.RLock()
+	defer t.lifecycleMu.RUnlock()
+	return t.PlanQuietMode
+}
+
 func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 	return taskLifecycleState{
+		PlanQuietMode:  t.PlanQuietMode,
 		Name:           t.Name,
 		PinnedAt:       t.PinnedAt,
 		Status:         t.Status,
@@ -243,8 +284,15 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.lifecycleMu.Lock()
 	state := t.lifecycleSnapshotLocked()
 	update(&state)
+	t.PlanQuietMode = state.PlanQuietMode
 	t.Name = state.Name
 	t.PinnedAt = state.PinnedAt
+	if (!t.Paused && state.Paused) || (t.Status != state.Status && (state.Status == "paused" || isTerminalStatus(state.Status))) {
+		t.stopGen.Add(1)
+	}
+	if t.isHeavy() && isTerminalStatus(t.Status) != isTerminalStatus(state.Status) {
+		t.terminalStopPending.Store(isTerminalStatus(state.Status))
+	}
 	t.Status = state.Status
 	t.Paused = state.Paused
 	t.Queued = state.Queued
@@ -512,6 +560,8 @@ const (
 	defaultConcurrencyLimit = 5
 )
 
+var heavyConcurrencyWarnOnce sync.Once
+
 // Values of the two evidence settings while no value is saved. An HTTP finding
 // proves a goal only with captured traffic bound to it (prove_goal, the S1
 // verification of a finding), so an installation records traffic and lets agents
@@ -536,6 +586,23 @@ func (m *Manager) ConcurrencyLimit() (enabled bool, limit int) {
 		}
 	}
 	return true, limit
+}
+
+// HeavyConcurrencyLimit returns the optional cap on simultaneously running heavy
+// worker-memory tasks. Zero disables the independent cap.
+func (m *Manager) HeavyConcurrencyLimit() int {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_HEAVY_TASK_CONCURRENCY"))
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 || n > 100 {
+		heavyConcurrencyWarnOnce.Do(func() {
+			log.Printf("[concurrency] ignoring invalid ARTEX_HEAVY_TASK_CONCURRENCY=%q (want 0..100)", raw)
+		})
+		return 0
+	}
+	return n
 }
 
 // SetConcurrency persists the running-task concurrency cap. limit<1 becomes defaultConcurrencyLimit.
@@ -674,7 +741,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	m.interceptor.SetUpstreamProxyCheck(func() bool { return m.ProxyAddr() != "" })
 	m.interceptor.SetToolProxyCheck(m.toolUsesProxy)
 	// The platform's own endpoints need no target approval.
-	m.interceptor.SetDerivedExemptions(m.targetGateEndpoints)
+	m.interceptor.SetDerivedExemptionsContext(m.targetGateEndpointsContext)
 	// Platform endpoints exempt only for worker commands (e.g. configured ADB
 	// device endpoints), never for direct panel connections or task_scope.
 	m.interceptor.SetWorkerCommandExemptions(m.workerCommandGateEndpoints)
@@ -745,6 +812,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			// made by the task egress policy.
 			agent.SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
 			agent.SetRecordingProxyTaskURL(tr.TaskProxyURL)
+			agent.SetRecordingProxyPanelURL(tr.PanelProxyURL)
 			go func() {
 				log.Printf("[traffic] recording proxy on %s (set HTTP_PROXY=%s + trust _ca CA)", proxyAddr, tr.ProxyAddr())
 				if err := tr.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -784,7 +852,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
-	m.enrich = enrich.New(m.assets, m.ProxyAddr, 4)
+	m.enrich = enrich.New(m.assets, m.PanelProxyAddr, 4)
 	// Panel-side asset probes are agent-triggered: while the sandbox is required,
 	// they leave through the task's sandbox egress policy, as WebFetch and custom
 	// HTTP tools do, instead of the recording proxy that has no destination check.
@@ -1201,6 +1269,20 @@ func (m *Manager) ProxyAddr() string {
 	return m.globalProxy
 }
 
+// PanelProxyAddr returns the proxy URL for internal loopback panel callers
+// (such as asset enrichment and standalone chat agents): the authenticated
+// recording proxy URL while capture is on, otherwise the configured global
+// egress proxy (or ""). Never persist or return this URL in API responses or
+// prompts because it carries internal loopback authentication credentials.
+func (m *Manager) PanelProxyAddr() string {
+	if m.traffic != nil && m.TrafficEnabled() {
+		return m.traffic.PanelProxyURL()
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.globalProxy
+}
+
 // toolUsesProxy reports whether a custom tool's own configuration sends its
 // traffic through a proxy. That call cannot enforce an approved IP, so the
 // target gate treats its pins as name-only. A recording-proxy tool is also
@@ -1380,12 +1462,15 @@ func (m *Manager) Close() error {
 	if m.stagnation != nil {
 		m.stagnation.stop()
 	}
-	if m.oob != nil && m.oob.listener != nil {
-		_ = m.oob.listener.Close()
+	if m.oob != nil {
+		m.oob.close()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {
+		if agent.SandboxProxyHop(m.traffic.ProxyAddr()) != "" {
+			agent.SetSandboxRecordingProxy("", nil)
+		}
 		m.traffic.Close()
 	}
 	return m.pg.Close()
@@ -1429,6 +1514,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		PlanQuietMode:       pt.PlanQuietMode,
 		CoverageEnabled:     pt.CoverageEnabled,
 		TaskMode:            pt.TaskMode,
+		WorkerMemoryProfile: pt.WorkerMemoryProfile,
 		CoverageProfile:     pt.CoverageProfile,
 		CoverageRiskClasses: append([]string(nil), pt.CoverageRiskClasses...),
 		StartedBy:           pt.StartedBy,
@@ -1477,10 +1563,16 @@ var searchBackendEndpoints = map[string]string{
 // proxy, the global egress proxy, the search proxy and each profile's proxy).
 // It is read on every gated call, so the exemptions follow the configuration.
 func (m *Manager) targetGateEndpoints() []string {
+	return m.targetGateEndpointsContext(context.Background())
+}
+
+func (m *Manager) targetGateEndpointsContext(ctx context.Context) []string {
 	var out []string
-	profiles, _ := m.pg.ListProfiles()
-	for _, p := range profiles {
-		out = append(out, p.BaseURL, p.Proxy)
+	if m.pg != nil {
+		profiles, _ := m.pg.ListProfilesContext(ctx)
+		for _, p := range profiles {
+			out = append(out, p.BaseURL, p.Proxy)
+		}
 	}
 	on, backend, _, _, _, searchProxy := m.WebSearch()
 	if on {
@@ -1520,10 +1612,8 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 	task.updateLifecycle(func(state *taskLifecycleState) {
 		state.Name = updated.Name
 		state.PinnedAt = unixOrZero(updated.PinnedAt)
+		state.PlanQuietMode = updated.PlanQuietMode
 	})
-	// Live switch (#86): runRound reads the flag per round, so the next
-	// planning round (edge or heartbeat) already respects the new value.
-	task.PlanQuietMode = updated.PlanQuietMode
 	// Turbo: the committed flag is what a decision is checked against, so a
 	// switch off holds from the commit above even before this store.
 	task.turbo.Store(updated.Turbo)
@@ -2526,6 +2616,9 @@ func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, file
 
 func (m *Manager) forgetTask(id string, numericID int64) {
 	agent.DropRaceBatches(numericID)
+	if m.oob != nil {
+		m.oob.store.ReleaseTask(strconv.FormatInt(numericID, 10))
+	}
 	m.mu.Lock()
 	delete(m.tasks, id)
 	for _, task := range m.tasks {
@@ -2865,13 +2958,16 @@ func (m *Manager) List() []*Task {
 
 // Notify signals that the asset/exploration graph changed (debounced consumer
 // wakes the planner). Non-blocking. The change may be an intent that is open again, so
-// it also wakes the idle workers.
+// it also wakes the idle workers. The planning round it asks for always runs.
 func (t *Task) Notify() {
 	t.nudges.Add(1) // AutoAR: autoar_plan_pause.go
-	t.wake()
+	t.mustPlan.Store(true)
+	t.nudge()
 }
 
-func (t *Task) wake() {
+// nudge is Notify for an event that may leave the planner nothing to decide. Without
+// quiet mode, the round runs only when the task changed since the last one (nothingNew).
+func (t *Task) nudge() {
 	t.Store.WakeWorkers()
 	select {
 	case t.notify <- struct{}{}:
@@ -2895,24 +2991,36 @@ func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 		t.trigMu.Lock()
 		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "done", IntentID: intentID, ResultActivityID: resultActivityID})
 		t.trigMu.Unlock()
-		t.wake() // AutoAR
+		t.nudge() // AutoAR
 		return
 	}
 	t.Notify()
 }
 
-// NotifyFinding records that a worker reported a finding on intentID (summary),
-// then wakes the planner — so the round spells out which intent found what.
+// NotifyFinding records that a worker created a new finding on intentID (summary),
+// then wakes the planner so the round spells out which intent found what.
 func (t *Task) NotifyFinding(intentID int64, summary string) {
-	t.queueFinding(intentID, summary)
+	t.queueFinding(intentID, summary, false)
 	t.Notify()
+}
+
+// NotifyDuplicateFinding records that a worker's report matched an existing finding,
+// then nudges the planner so a round runs only if the report changed the task.
+func (t *Task) NotifyDuplicateFinding(intentID int64, summary string) {
+	t.queueFinding(intentID, summary, true)
+	t.nudge()
 }
 
 // queueFinding is NotifyFinding without the wake: the next round, whatever wakes it,
 // is told about the finding.
-func (t *Task) queueFinding(intentID int64, summary string) {
+func (t *Task) queueFinding(intentID int64, summary string, duplicate bool) {
 	t.trigMu.Lock()
-	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{
+		Kind:      "finding",
+		IntentID:  intentID,
+		Detail:    summary,
+		Duplicate: duplicate,
+	})
 	t.trigMu.Unlock()
 }
 
@@ -2954,6 +3062,28 @@ func (t *Task) pendingDone() []int64 {
 		}
 	}
 	return ids
+}
+
+// pendingEvents returns how many triggers are queued.
+func (t *Task) pendingEvents() int {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	return len(t.pendingTriggers)
+}
+
+// dropDuplicateFindings clears the queued triggers and returns true when they are the n
+// ones the caller looked at and each of them is a duplicate finding report. Else it keeps
+// all and returns false.
+func (t *Task) dropDuplicateFindings(n int) bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	if len(t.pendingTriggers) != n || slices.ContainsFunc(t.pendingTriggers, func(ev agent.TriggerEvent) bool {
+		return ev.Kind != "finding" || !ev.Duplicate
+	}) {
+		return false
+	}
+	t.pendingTriggers = nil
+	return true
 }
 
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true

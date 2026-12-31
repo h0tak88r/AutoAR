@@ -88,6 +88,7 @@ func TestLLMTestStoredKeyFallbackIsTrimmed(t *testing.T) {
 // Sanity: the runtime path and the test path must agree byte-for-byte on the
 // key they would send for the same stored profile.
 func TestLLMTestFallbackMatchesRuntimeNormalization(t *testing.T) {
+	t.Parallel()
 	const raw = " k1 \n"
 	runtime := agent.ConfigFrom("anthropic", "m", "https://x.example", raw, "")
 	if runtime.APIKey != "k1" {

@@ -74,7 +74,21 @@ func (c *majorFakeConn) Prepare(string) (driver.Stmt, error) {
 }
 func (c *majorFakeConn) Close() error              { return nil }
 func (c *majorFakeConn) Begin() (driver.Tx, error) { return c.begin() }
-func (c *majorFakeConn) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+
+// Graph reads use a separate snapshot. Only the replacement transaction
+// should trigger the write cancellation hook and mutation assertions.
+type majorReadTx struct{}
+
+func (majorReadTx) Commit() error   { return nil }
+func (majorReadTx) Rollback() error { return nil }
+
+func (c *majorFakeConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if opts.ReadOnly {
+		if opts.Isolation != driver.IsolationLevel(sql.LevelRepeatableRead) {
+			return nil, errors.New("graph snapshot requires repeatable read")
+		}
+		return majorReadTx{}, nil
+	}
 	return c.begin()
 }
 func (c *majorFakeConn) begin() (driver.Tx, error) {
@@ -233,6 +247,7 @@ func (state *majorFakeState) run(ctx context.Context, provErr error) bool {
 }
 
 func TestMajorCompactionCompressFailureLeavesDigestsUntouched(t *testing.T) {
+	t.Parallel()
 	events, execs := runMajorWithFake(t, errors.New("provider: status 429"))
 	if len(execs) != 0 {
 		t.Fatalf("failed major wrote to the store: execs=%v events=%v; stale digest must stay active so the next round retries", execs, events)
@@ -248,6 +263,7 @@ func TestMajorCompactionCompressFailureLeavesDigestsUntouched(t *testing.T) {
 }
 
 func TestMajorCompactionReplacesDigestsAtomicallyAfterCompress(t *testing.T) {
+	t.Parallel()
 	events, execs := runMajorWithFake(t, nil)
 
 	compressAt, beginAt := -1, -1
@@ -300,6 +316,7 @@ func TestMajorCompactionReplacesDigestsAtomicallyAfterCompress(t *testing.T) {
 // Independent batches can commit on either side of a failure. A stale digest
 // overlapping both replacements must stay active until both are ready.
 func TestMajorCompactionBatches(t *testing.T) {
+	t.Parallel()
 	const commit = "begin exec:delete-covers exec:supersede insert-digest exec:insert-covers exec:insert-covers commit"
 	const missing = `{"signature":"old","generation":3}`
 	const stale = `{"signature":"old","generation":3,"member_ids":{"facts":[11,13],"intents":[10]}}`
@@ -344,6 +361,7 @@ func TestMajorCompactionBatches(t *testing.T) {
 }
 
 func TestMajorCompactionCancellation(t *testing.T) {
+	t.Parallel()
 	for _, when := range []string{"before", "after compression", "during begin"} {
 		t.Run(when, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -374,6 +392,7 @@ func TestMajorCompactionCancellation(t *testing.T) {
 }
 
 func TestCompactorPendingRetriesOffThreshold(t *testing.T) {
+	t.Parallel()
 	c := NewCompactor(nil, "")
 	check := func(want bool) {
 		t.Helper()

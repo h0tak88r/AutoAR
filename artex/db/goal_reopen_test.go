@@ -65,6 +65,29 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 		return task.ID, es, rec.FindingID, rec.NodeID, goalID
 	}
 
+	addProvingFinding := func(t *testing.T, taskID int64, es *ExplorationStore, goalID int64, label string) (findingID, nodeID int64) {
+		t.Helper()
+		rec, err := es.RecordFinding(ctx, RecordFindingInput{
+			TaskID:        taskID,
+			ExplorationID: es.ID(),
+			VulnClass:     "sqli",
+			Name:          "finding " + label,
+			Severity:      "high",
+			Summary:       "summary " + label,
+			Worker:        "worker-2",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = d.Exec(`DELETE FROM rsi_lessons WHERE id IN (SELECT lesson_id FROM rsi_lesson_evidence WHERE source_kind='finding' AND source_id=$1)`, rec.FindingID)
+		})
+		if err := es.Link(rec.NodeID, RelProves, goalID); err != nil {
+			t.Fatal(err)
+		}
+		return rec.FindingID, rec.NodeID
+	}
+
 	assertGoalState := func(t *testing.T, es *ExplorationStore, goalID int64, want string) {
 		t.Helper()
 		n, err := es.GetNode(goalID)
@@ -528,6 +551,28 @@ func TestFindingStatusReopensProvedGoals(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("single_delete_reopens_goal_with_only_proof", func(t *testing.T) {
+		_, es, fid, _, gid := newTaskWithProvedGoal(t, "single-delete")
+		if n, err := d.DeleteFinding(fid); err != nil || n != 1 {
+			t.Fatalf("DeleteFinding: n=%d err=%v", n, err)
+		}
+		assertGoalState(t, es, gid, "open")
+	})
+
+	t.Run("delete_keeps_goal_met_when_valid_proof_remains", func(t *testing.T) {
+		taskID, es, fidA, _, gid := newTaskWithProvedGoal(t, "delete-kept-proof")
+		fidB, _ := addProvingFinding(t, taskID, es, gid, "delete-kept-proof-B")
+		linkAsset(t, taskID, fidB)
+		bindRole(t, fidB, "proof")
+		if n, err := d.DeleteFinding(fidA); err != nil || n != 1 {
+			t.Fatalf("DeleteFinding: n=%d err=%v", n, err)
+		}
+		assertGoalState(t, es, gid, "met")
+		if finding, err := d.GetFinding(fidB); err != nil || finding == nil {
+			t.Fatalf("kept proof finding: finding=%+v err=%v", finding, err)
+		}
+	})
 }
 
 // A goal closed through a capability records only the capability's proves
@@ -677,6 +722,30 @@ func TestGoalReopenCapabilityAndHostFallback(t *testing.T) {
 			t.Fatalf("invalidate finding: found=%v err=%v", found, err)
 		}
 		assertGoal(t, fx, "open")
+	})
+
+	t.Run("capability_goal_reopens_when_sole_finding_deleted", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			legacyInvalid bool
+		}{{"confirmed", false}, {"legacy-invalid", true}} {
+			t.Run(tc.name, func(t *testing.T) {
+				fx := newFixture(t, "cap-delete-"+tc.name)
+				fid, fnid := addFinding(t, fx, "capability finding")
+				bind(t, fid, "proof", "https://"+fx.host+"/admin")
+				proveViaCapability(t, fx, []int64{fnid})
+				if tc.legacyInvalid {
+					// Simulate triage before capability-aware revalidation.
+					if _, err := d.Exec(`UPDATE findings SET status=$1 WHERE id=$2`, FindingFalsePositive, fid); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if n, err := d.DeleteFinding(fid); err != nil || n != 1 {
+					t.Fatalf("DeleteFinding: n=%d err=%v", n, err)
+				}
+				assertGoal(t, fx, "open")
+			})
+		}
 	})
 
 	t.Run("capability_goal_stays_met_on_second_eligible_proving_finding", func(t *testing.T) {

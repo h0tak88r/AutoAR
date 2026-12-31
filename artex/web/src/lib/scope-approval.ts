@@ -6,9 +6,110 @@ export type ScopeApproval = {
   key: string;
   kind: TaskScopeRow["kind"];
   value: string;
+  port?: number;
   label: string;
   inherited: boolean;
 };
+
+export type ScopeTarget = {
+  kind: TaskScopeRow["kind"];
+  value: string;
+  port?: number;
+};
+
+export type ParsedScopeValuePort =
+  | { ok: true; value: string; port: number }
+  | { ok: false; reason: "invalid_port" | "invalid_syntax" };
+
+// Only domain, IP, and CIDR task-scope rows accept a port restriction;
+// company, icp, and keyword rows stay port-free (backend rejects nonzero port).
+export function scopeKindSupportsPort(kind: TaskScopeRow["kind"]): boolean {
+  return kind === "root_domain" || kind === "subdomain" || kind === "exact_host" || kind === "ip" || kind === "cidr";
+}
+
+// normalizeScopePort coerces an optional port into 0 (any port) or 1..65535.
+export function normalizeScopePort(port: number | null | undefined): number {
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return 0;
+  return port;
+}
+
+// parseScopePort parses a numeric port in 1..65535 or the standard HTTP/HTTPS
+// service names ("http" -> 80, "https" -> 443, case-insensitive), matching
+// db/task_scope.go parseScopePort.
+export function parseScopePort(raw: string): number | null {
+  if (!raw || /\s/.test(raw)) return null;
+  const lower = raw.toLowerCase();
+  if (lower === "http") return 80;
+  if (lower === "https") return 443;
+  if (!/^\d+$/.test(raw)) return null;
+  const port = Number(raw);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return null;
+  return port;
+}
+
+// scopePortCovers reports whether a grant with grantPort covers a target with
+// targetPort: port 0 covers every port, while a pinned port covers only itself.
+export function scopePortCovers(grantPort: number | undefined, targetPort: number | undefined): boolean {
+  const gp = normalizeScopePort(grantPort);
+  const tp = normalizeScopePort(targetPort);
+  return gp === 0 || gp === tp;
+}
+
+// scopeTargetKey builds a collision-free deduplication key for (kind, value, port).
+// Port 0 omits the suffix so portless keys preserve the historical "kind:value" format.
+export function scopeTargetKey(kind: TaskScopeRow["kind"], value: string, port?: number): string {
+  const p = normalizeScopePort(port);
+  return p > 0 ? `${kind}:${value}#${p}` : `${kind}:${value}`;
+}
+
+function withOptionalPort(kind: TaskScopeRow["kind"], value: string, port: number): ScopeTarget {
+  const p = scopeKindSupportsPort(kind) ? normalizeScopePort(port) : 0;
+  return p > 0 ? { kind, value, port: p } : { kind, value };
+}
+
+// formatScopeHostPort renders a domain, IP, or CIDR with an optional :port suffix.
+// IPv6 addresses use RFC 3986 brackets ("[2001:db8::1]:8443", "[2001:db8::]/32:8443").
+export function formatScopeHostPort(hostOrNet: string, port?: number): string {
+  const v = hostOrNet.trim();
+  const p = normalizeScopePort(port);
+  if (!v || p === 0) return v;
+  const slash = v.indexOf("/");
+  if (slash >= 0) {
+    const addr = v.slice(0, slash);
+    const bits = v.slice(slash + 1);
+    if (addr.includes(":") && !addr.startsWith("[")) {
+      return `[${addr}]/${bits}:${p}`;
+    }
+    return `${v}:${p}`;
+  }
+  if (v.includes(":") && !v.startsWith("[")) {
+    return `[${v}]:${p}`;
+  }
+  return `${v}:${p}`;
+}
+
+// formatScopeRowLabel formats one TaskScopeRow for display in lists and banners.
+// When port > 0 on a single-host ip row, the host mask (/32 or /128) is stripped
+// so the label reads "203.0.113.10:8080" or "[2001:db8::1]:8443".
+export function formatScopeRowLabel(
+  row: Pick<TaskScopeRow, "kind" | "domain" | "net" | "value" | "company_id" | "company_name" | "port">,
+): string {
+  const port = scopeKindSupportsPort(row.kind) ? normalizeScopePort(row.port) : 0;
+  if (row.domain) return formatScopeHostPort(row.domain, port);
+  if (row.net) {
+    if (port > 0 && row.kind === "ip") {
+      const bare = hostMask(row.net);
+      const canonical = bare ? canonicalHost(bare) : null;
+      if (canonical && !isIPv4Mapped(canonical)) {
+        return formatScopeHostPort(canonical, port);
+      }
+    }
+    return formatScopeHostPort(row.net, port);
+  }
+  if (row.value) return row.value;
+  if (row.company_name?.trim()) return row.company_name;
+  return "";
+}
 
 // hostMask returns the bare address of a single-host CIDR: IPv4 /32 or IPv6 /128.
 // A bare suffix check would also strip an IPv6 /32 network down to one address.
@@ -137,6 +238,166 @@ function isIPv4Mapped(addr: string): boolean {
   return groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
 }
 
+function hasURLScheme(raw: string): boolean {
+  return /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw);
+}
+
+function hasUnsafeURLHostChar(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /[/:@?#\\]/.test(text);
+}
+
+// decodeURLHost safely percent-decodes a URL hostname (matching Go's url.Parse)
+// while rejecting malformed escape sequences, control characters, whitespace,
+// or structural delimiter characters.
+function decodeURLHost(rawHost: string): string | null {
+  if (!rawHost) return null;
+  let decoded = rawHost;
+  if (rawHost.includes("%")) {
+    try {
+      decoded = decodeURIComponent(rawHost);
+    } catch {
+      return null;
+    }
+  }
+  if (!decoded || hasUnsafeURLHostChar(decoded)) return null;
+  return decoded;
+}
+
+// splitScopeValuePort extracts an optional inline :port suffix (numeric 1..65535
+// or :http / :https) from a domain, IP, CIDR, or URL input, mirroring
+// db/task_scope.go splitScopeDomainPort / parseTaskScopeIPCIDRPort.
+export function splitScopeValuePort(kind: TaskScopeRow["kind"], raw: string): ParsedScopeValuePort {
+  const v = raw.trim();
+  if (!v) return { ok: false, reason: "invalid_syntax" };
+  if (!scopeKindSupportsPort(kind)) return { ok: true, value: v, port: 0 };
+
+  if (kind === "root_domain" || kind === "subdomain" || kind === "exact_host") {
+    if (hasURLScheme(v)) {
+      const afterScheme = v.slice(v.indexOf("://") + 3);
+      const authorityEnd = afterScheme.search(/[/?#]/);
+      const rawAuthority = authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd);
+      const atIdx = rawAuthority.lastIndexOf("@");
+      const hostPort = atIdx >= 0 ? rawAuthority.slice(atIdx + 1) : rawAuthority;
+      if (!hostPort || hostPort.startsWith("[")) return { ok: false, reason: "invalid_syntax" };
+      const colon = hostPort.indexOf(":");
+      if (colon < 0) {
+        const decoded = decodeURLHost(hostPort);
+        return decoded ? { ok: true, value: decoded, port: 0 } : { ok: false, reason: "invalid_syntax" };
+      }
+      if (hostPort.indexOf(":", colon + 1) >= 0) return { ok: false, reason: "invalid_syntax" };
+      const host = decodeURLHost(hostPort.slice(0, colon));
+      const port = parseScopePort(hostPort.slice(colon + 1));
+      if (!host) return { ok: false, reason: "invalid_syntax" };
+      if (port === null) return { ok: false, reason: "invalid_port" };
+      return { ok: true, value: host, port };
+    }
+    if (v.includes(":")) {
+      const colon = v.indexOf(":");
+      if (v.startsWith("[") || v.indexOf(":", colon + 1) >= 0) {
+        return { ok: false, reason: "invalid_syntax" };
+      }
+      const host = v.slice(0, colon);
+      const port = parseScopePort(v.slice(colon + 1));
+      if (!host || /\s/.test(host)) return { ok: false, reason: "invalid_syntax" };
+      if (port === null) return { ok: false, reason: "invalid_port" };
+      return { ok: true, value: host, port };
+    }
+    return { ok: true, value: v, port: 0 };
+  }
+
+  // ip / cidr
+  if (hasURLScheme(v)) {
+    const afterScheme = v.slice(v.indexOf("://") + 3);
+    const authorityEnd = afterScheme.search(/[/?#]/);
+    const rest = authorityEnd < 0 ? "" : afterScheme.slice(authorityEnd);
+    if (rest !== "" && rest !== "/") return { ok: false, reason: "invalid_syntax" };
+    const hostPort = authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd);
+    if (!hostPort || hostPort.includes("@")) return { ok: false, reason: "invalid_syntax" };
+    return splitScopeValuePort(kind, hostPort);
+  }
+
+  if (v.includes("/")) {
+    if (v.startsWith("[")) {
+      const closeIdx = v.indexOf("]");
+      if (closeIdx <= 1) return { ok: false, reason: "invalid_syntax" };
+      const inside = v.slice(1, closeIdx);
+      const rest = v.slice(closeIdx + 1);
+      if (rest.startsWith("/")) {
+        const afterSlash = rest.slice(1);
+        if (afterSlash.includes("/")) return { ok: false, reason: "invalid_syntax" };
+        const colon = afterSlash.indexOf(":");
+        if (colon >= 0) {
+          const cidr = `${inside}/${afterSlash.slice(0, colon)}`;
+          const net = parseScopeNetwork(cidr);
+          if (net?.family !== 6) return { ok: false, reason: "invalid_syntax" };
+          const port = parseScopePort(afterSlash.slice(colon + 1));
+          if (port === null) return { ok: false, reason: "invalid_port" };
+          return { ok: true, value: cidr, port };
+        }
+        const cidr = `${inside}/${afterSlash}`;
+        const net = parseScopeNetwork(cidr);
+        if (net?.family !== 6) return { ok: false, reason: "invalid_syntax" };
+        return { ok: true, value: cidr, port: 0 };
+      }
+      if (inside.includes("/")) {
+        const net = parseScopeNetwork(inside);
+        if (!net) return { ok: false, reason: "invalid_syntax" };
+        if (rest === "") return { ok: true, value: inside, port: 0 };
+        if (rest.startsWith(":")) {
+          const port = parseScopePort(rest.slice(1));
+          if (port === null) return { ok: false, reason: "invalid_port" };
+          return { ok: true, value: inside, port };
+        }
+      }
+      return { ok: false, reason: "invalid_syntax" };
+    }
+    const slash = v.indexOf("/");
+    const before = v.slice(0, slash);
+    const after = v.slice(slash + 1);
+    if (after.includes("/")) return { ok: false, reason: "invalid_syntax" };
+    const colon = after.indexOf(":");
+    if (colon >= 0) {
+      const cidr = `${before}/${after.slice(0, colon)}`;
+      if (!parseScopeNetwork(cidr)) return { ok: false, reason: "invalid_syntax" };
+      const port = parseScopePort(after.slice(colon + 1));
+      if (port === null) return { ok: false, reason: "invalid_port" };
+      return { ok: true, value: cidr, port };
+    }
+    return { ok: true, value: v, port: 0 };
+  }
+
+  if (v.startsWith("[")) {
+    const closeIdx = v.indexOf("]");
+    if (closeIdx <= 1) return { ok: false, reason: "invalid_syntax" };
+    const inside = v.slice(1, closeIdx);
+    const rest = v.slice(closeIdx + 1);
+    if (!inside.includes(":") || !canonicalHost(inside)) return { ok: false, reason: "invalid_syntax" };
+    if (rest === "") return { ok: true, value: inside, port: 0 };
+    if (rest.startsWith(":")) {
+      const port = parseScopePort(rest.slice(1));
+      if (port === null) return { ok: false, reason: "invalid_port" };
+      return { ok: true, value: inside, port };
+    }
+    return { ok: false, reason: "invalid_syntax" };
+  }
+
+  if (canonicalHost(v)) return { ok: true, value: v, port: 0 };
+
+  const colon = v.indexOf(":");
+  if (colon >= 0 && v.indexOf(":", colon + 1) < 0) {
+    const host = v.slice(0, colon);
+    if (!canonicalIPv4(host)) return { ok: false, reason: "invalid_syntax" };
+    const port = parseScopePort(v.slice(colon + 1));
+    if (port === null) return { ok: false, reason: "invalid_port" };
+    return { ok: true, value: host, port };
+  }
+  return { ok: true, value: v, port: 0 };
+}
+
 // hostTarget canonicalizes a single-host scope value. IPv4 /32 and ordinary
 // IPv6 /128 approve as a bare ip, which promotes the agent's ip row. An
 // IPv4-mapped IPv6 /128 keeps its cidr spelling because the server would build
@@ -154,31 +415,41 @@ function hostTarget(net: string): { kind: TaskScopeRow["kind"]; value: string } 
   return { kind: "ip", value: host };
 }
 
-// Only kinds the worker's egress allowlist reads (company, domain, ip/cidr) return a
+// Only kinds the worker's egress allowlist reads (company, domain, exact_host, ip/cidr) return a
 // target; approving an icp or keyword row would hide the banner without opening egress.
-export function scopeApprovalTarget(row: TaskScopeRow): { kind: TaskScopeRow["kind"]; value: string } | null {
+export function scopeApprovalTarget(row: TaskScopeRow): ScopeTarget | null {
+  const port = scopeKindSupportsPort(row.kind) ? normalizeScopePort(row.port) : 0;
   switch (row.kind) {
     case "company":
       return (row.company_id ?? 0) > 0 ? { kind: row.kind, value: String(row.company_id) } : null;
     case "root_domain":
     case "subdomain":
-      return row.domain ? { kind: row.kind, value: row.domain } : null;
+    case "exact_host":
+      return row.domain ? withOptionalPort(row.kind, row.domain, port) : null;
     case "ip":
       // An ip row stores a host network (a.b.c.d/32, v6/128). Approve it in the
       // canonical form so an ip/cidr twin is not granted twice.
-      return row.net ? (hostTarget(row.net) ?? { kind: row.kind, value: row.net }) : null;
+      if (!row.net) return null;
+      {
+        const resolved = hostTarget(row.net) ?? { kind: row.kind, value: row.net };
+        return withOptionalPort(resolved.kind, resolved.value, port);
+      }
     case "cidr":
       // A host cidr and the matching ip row are the same grant; a wider network
       // keeps its cidr spelling.
-      return row.net ? (hostTarget(row.net) ?? { kind: row.kind, value: row.net }) : null;
+      if (!row.net) return null;
+      {
+        const resolved = hostTarget(row.net) ?? { kind: row.kind, value: row.net };
+        return withOptionalPort(resolved.kind, resolved.value, port);
+      }
     default:
       // icp and keyword rows never open egress, so approving them would only hide the banner.
       return null;
   }
 }
 
-// scopeAddTarget applies the same host canonicalization to a scope value typed in
-// Overview, so a manual add and a banner approval update one row instead of two.
+// scopeAddTarget applies the same host and port canonicalization to a scope value
+// typed in Overview, so a manual add and a banner approval update one row instead of two.
 // A bare IPv4-mapped IPv6 address is left as typed: storing it as a mapped /128
 // grant would not match the gate's unmapped IPv4 target (a pre-existing gap in
 // intercept/scopeGrantCover), so it keeps failing the way it did before.
@@ -187,19 +458,32 @@ export function scopeAddTarget(
   value: string,
   rows: TaskScopeRow[] = [],
   taskId?: string,
-): { kind: TaskScopeRow["kind"]; value: string } {
-  if (kind !== "ip" && kind !== "cidr") return { kind, value };
+  explicitPort?: number,
+): ScopeTarget {
+  const normalizedExplicit = scopeKindSupportsPort(kind) ? normalizeScopePort(explicitPort) : 0;
+  if (!scopeKindSupportsPort(kind)) return { kind, value };
   const v = value.trim();
-  const target = valueHostTarget(v);
-  if (!target) return { kind, value: v };
+  const split = splitScopeValuePort(kind, v);
+  if (!split.ok) {
+    return withOptionalPort(kind, v, normalizedExplicit);
+  }
+  if (split.port > 0 && normalizedExplicit > 0 && split.port !== normalizedExplicit) {
+    return withOptionalPort(kind, v, normalizedExplicit);
+  }
+  const port = split.port || normalizedExplicit;
+  if (kind !== "ip" && kind !== "cidr") {
+    return withOptionalPort(kind, split.value, port);
+  }
+  const target = valueHostTarget(split.value);
+  if (!target) return withOptionalPort(kind, split.value, port);
   if (target.kind === "ip") {
-    // The server conflict key includes kind, so writing the canonical ip next to
-    // an approved cidr /32 would create a second grant. Reuse that approved row.
-    const existing = equivalentApprovedHostRow(rows, taskId, `ip:${target.value}`);
+    // The server conflict key includes kind and port, so writing the canonical ip
+    // next to an approved cidr /32 on the same port would create a second grant.
+    const existing = equivalentApprovedHostRow(rows, taskId, scopeTargetKey("ip", target.value, port));
     const form = existing ? scopeRowTarget(existing) : null;
     if (form) return form;
   }
-  return target;
+  return withOptionalPort(target.kind, target.value, port);
 }
 
 // valueHostTarget is the canonical target of a scope value typed by hand. A bare
@@ -213,16 +497,17 @@ function valueHostTarget(value: string): { kind: TaskScopeRow["kind"]; value: st
 // scopeRowTarget returns the POST form that updates an existing row in place.
 // The server derives the stored kind from the mask, so the form must keep the
 // row's kind: an ip row takes a bare address, a cidr row the net with its mask.
-function scopeRowTarget(row: TaskScopeRow): { kind: TaskScopeRow["kind"]; value: string } | null {
+function scopeRowTarget(row: TaskScopeRow): ScopeTarget | null {
   const net = (row.net ?? "").trim();
   if (!net) return null;
-  if (row.kind === "cidr") return { kind: "cidr", value: net };
-  if (row.kind === "ip") return { kind: "ip", value: hostMask(net) ?? net };
+  const port = normalizeScopePort(row.port);
+  if (row.kind === "cidr") return withOptionalPort("cidr", net, port);
+  if (row.kind === "ip") return withOptionalPort("ip", hostMask(net) ?? net, port);
   return null;
 }
 
 // equivalentApprovedHostRow finds an approved, unexpanded own-task grant for the
-// same host, so a manual add updates that row instead of creating an ip/cidr twin.
+// same host and port, so a manual add updates that row instead of creating an ip/cidr twin.
 // A pending or expanded row is not a grant: reusing one from stale Overview state
 // (for example after the banner approved the host as a bare ip) would promote it
 // next to the new grant and create a second one.
@@ -232,12 +517,13 @@ function equivalentApprovedHostRow(rows: TaskScopeRow[], taskId: string | undefi
     if (row.kind !== "ip" && row.kind !== "cidr") continue;
     if (row.approved_by_operator !== true || row.expanded === true) continue;
     const host = hostTarget((row.net ?? "").trim());
-    if (host !== null && `${host.kind}:${host.value}` === key) return row;
+    if (host !== null && scopeTargetKey(host.kind, host.value, row.port) === key) return row;
   }
   return null;
 }
 
 type ScopeNetwork = { family: 4 | 6; bytes: number[]; bits: number; mapped: boolean };
+type ScopeNetworkGrant = { net: ScopeNetwork; port: number };
 
 function maskedBytes(bytes: number[], bits: number): number[] {
   const masked = [...bytes];
@@ -342,47 +628,57 @@ function enforceableGrant(value: string): ScopeNetwork | null {
   return coverageUnsafePrefixes.some((denied) => networkOverlaps(grant, denied)) ? null : grant;
 }
 
-// Mirrors intercept/target_gate.go scopeGrantCover and sandbox egress CIDR
+// Mirrors intercept/target_gate.go scopeGrantCover and sandbox egress CIDR + port
 // containment for ip/cidr grants. Domain coverage is deliberately not
 // considered; when enforcement differs, the row stays pending.
-function scopeGrantCovers(grants: ScopeNetwork[], pending: TaskScopeRow): boolean {
+function scopeGrantCovers(grants: ScopeNetworkGrant[], pending: TaskScopeRow): boolean {
   if (pending.kind !== "ip" && pending.kind !== "cidr") return false;
   const pendingNet = parseScopeNetwork(pending.net ?? "");
-  return pendingNet !== null && grants.some((grant) => networkContains(grant, pendingNet));
+  if (pendingNet === null) return false;
+  const pendingPort = normalizeScopePort(pending.port);
+  return grants.some((grant) => scopePortCovers(grant.port, pendingPort) && networkContains(grant.net, pendingNet));
 }
 
 // Egress is granted only by an approved, unexpanded row of THIS task (db/task_scope_egress.go),
 // or by a CIDR frozen there from an approved company grant (egress, as db.TaskEgressGrants
 // reports it); an approved row inherited from a source task grants nothing, so it must not
-// mask a pending own row. A key approved here still clears identical inherited rows.
+// mask a pending own row. A key approved here still clears identical inherited rows, and a
+// portless (port=0) grant covers port-restricted pending rows on the same target.
 export function pendingScopeApprovals(
   rows: TaskScopeRow[],
   taskId: string,
   egress: TaskEgressGrant[] = [],
 ): ScopeApproval[] {
   const ownTaskID = Number(taskId);
-  const approved = new Set<string>();
-  const grants: ScopeNetwork[] = [];
+  const approvedPorts = new Map<string, Set<number>>();
+  const grants: ScopeNetworkGrant[] = [];
   for (const row of rows) {
     if (row.task_id !== ownTaskID || row.approved_by_operator !== true || row.expanded === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
-    approved.add(`${target.kind}:${target.value}`);
+    const baseKey = `${target.kind}:${target.value}`;
+    let ports = approvedPorts.get(baseKey);
+    if (!ports) {
+      ports = new Set<number>();
+      approvedPorts.set(baseKey, ports);
+    }
+    ports.add(normalizeScopePort(target.port));
     if (row.kind !== "ip" && row.kind !== "cidr") continue;
     const grant = enforceableGrant(row.net ?? "");
-    if (grant !== null) grants.push(grant);
+    if (grant !== null) grants.push({ net: grant, port: normalizeScopePort(row.port) });
   }
   for (const entry of egress) {
     if (entry.kind !== "cidr") continue;
     const grant = enforceableGrant(entry.value);
-    if (grant !== null) grants.push(grant);
+    if (grant !== null) grants.push({ net: grant, port: normalizeScopePort(entry.port) });
   }
   // The target gate and the scope guard let the subdomains of a granted domain through.
-  const domains = egress.filter((entry) => entry.kind === "domain").map((entry) => entry.value);
-  const isOpen = ({ kind, domain }: TaskScopeRow) => {
+  const domains = egress.filter((entry) => entry.kind === "domain");
+  const isOpen = ({ kind, domain, port }: TaskScopeRow) => {
     const host = (domain ?? "").toLowerCase();
     return (
-      (kind === "root_domain" || kind === "subdomain") && domains.some((d) => host === d || host.endsWith(`.${d}`))
+      (kind === "root_domain" || kind === "subdomain") &&
+      domains.some((d) => scopePortCovers(d.port, port) && (host === d.value || host.endsWith(`.${d.value}`)))
     );
   };
   const seen = new Set<string>();
@@ -391,14 +687,20 @@ export function pendingScopeApprovals(
     if (row.approved_by_operator === true) continue;
     const target = scopeApprovalTarget(row);
     if (!target) continue;
-    const key = `${target.kind}:${target.value}`;
-    if (approved.has(key) || isOpen(row) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
+    const port = normalizeScopePort(target.port);
+    const baseKey = `${target.kind}:${target.value}`;
+    const key = scopeTargetKey(target.kind, target.value, port);
+    const grantedPorts = approvedPorts.get(baseKey);
+    const coveredByExact = grantedPorts !== undefined && (grantedPorts.has(0) || grantedPorts.has(port));
+    if (coveredByExact || isOpen(row) || scopeGrantCovers(grants, row) || seen.has(key)) continue;
     seen.add(key);
+    const label = formatScopeRowLabel(row) || formatScopeHostPort(target.value, port);
     pending.push({
       key,
       kind: target.kind,
       value: target.value,
-      label: [row.domain, row.net, row.value, row.company_name].find(Boolean) ?? target.value,
+      ...(port > 0 ? { port } : {}),
+      label,
       inherited: row.task_id !== ownTaskID,
     });
   }

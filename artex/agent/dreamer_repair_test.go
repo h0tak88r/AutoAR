@@ -26,6 +26,7 @@ func scriptedDreamer(t *testing.T, requests *[]llm.CompletionRequest, answers ..
 }
 
 func TestDreamerRepairsARefusedAnswerWithTheExactError(t *testing.T) {
+	t.Parallel()
 	broken := strings.Replace(dreamerValidResponse, "Later report contains all records", "Later report has every record", 1)
 	var requests []llm.CompletionRequest
 	got, usage, err := scriptedDreamer(t, &requests, broken, dreamerValidResponse).Reflect(context.Background(), dreamerSnapshot())
@@ -51,6 +52,7 @@ func TestDreamerRepairsARefusedAnswerWithTheExactError(t *testing.T) {
 }
 
 func TestDreamerRepairKeepsConfiguredMaxTokens(t *testing.T) {
+	t.Parallel()
 	broken := strings.Replace(dreamerValidResponse, "Later report contains all records", "Later report has every record", 1)
 	var requests []llm.CompletionRequest
 	d := Dreamer{Enabled: true, MaxTokens: 8192, Provider: dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
@@ -69,6 +71,7 @@ func TestDreamerRepairKeepsConfiguredMaxTokens(t *testing.T) {
 }
 
 func TestDreamerDoesNotRepairOversizedAnswer(t *testing.T) {
+	t.Parallel()
 	var requests []llm.CompletionRequest
 	oversized := strings.Repeat("x", 32*1024+1)
 	got, usage, err := scriptedDreamer(t, &requests, oversized).Reflect(context.Background(), dreamerSnapshot())
@@ -81,6 +84,7 @@ func TestDreamerDoesNotRepairOversizedAnswer(t *testing.T) {
 }
 
 func TestDreamerRepairIsBoundedAndReturnsTheLastError(t *testing.T) {
+	t.Parallel()
 	quote := strings.Replace(dreamerValidResponse, "3 records were omitted", "no records were omitted", 1)
 	id := strings.Replace(dreamerValidResponse, `"id":11`, `"id":999`, 1)
 	var requests []llm.CompletionRequest
@@ -98,6 +102,7 @@ func TestDreamerRepairIsBoundedAndReturnsTheLastError(t *testing.T) {
 }
 
 func TestDreamerRepairOfAnEmptyAnswerSendsNoEmptyMessage(t *testing.T) {
+	t.Parallel()
 	var requests []llm.CompletionRequest
 	got, _, err := scriptedDreamer(t, &requests, " \n", `{"proposals":[]}`).Reflect(context.Background(), dreamerSnapshot())
 	if err != nil || got == nil {
@@ -109,6 +114,7 @@ func TestDreamerRepairOfAnEmptyAnswerSendsNoEmptyMessage(t *testing.T) {
 }
 
 func TestDreamerRepairOfBrokenUTF8SendsValidText(t *testing.T) {
+	t.Parallel()
 	var requests []llm.CompletionRequest
 	if _, _, err := scriptedDreamer(t, &requests, "a\xffb", `{"proposals":[]}`).Reflect(context.Background(), dreamerSnapshot()); err != nil {
 		t.Fatal(err)
@@ -119,6 +125,7 @@ func TestDreamerRepairOfBrokenUTF8SendsValidText(t *testing.T) {
 }
 
 func TestDreamerDoesNotRepairProviderErrorsToolCallsOrCutAnswers(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("fixture failure")
 	for name, second := range map[string]func() (llm.Message, string, llm.Usage, error){
 		"provider error": func() (llm.Message, string, llm.Usage, error) {
@@ -150,6 +157,7 @@ func TestDreamerDoesNotRepairProviderErrorsToolCallsOrCutAnswers(t *testing.T) {
 }
 
 func TestDreamerRepairStopsWhenTheTaskIsCanceled(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
 	d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
@@ -165,6 +173,7 @@ func TestDreamerRepairStopsWhenTheTaskIsCanceled(t *testing.T) {
 }
 
 func TestDreamerErrorsNameTheItem(t *testing.T) {
+	t.Parallel()
 	index := map[dreamerSourceKey]string{{"fact", 1}: "alpha beta", {"fact", 2}: "gamma", {"activity", 3}: "delta"}
 	cite := `"evidence":[{"kind":"fact","id":1,"quote":"alpha"}]`
 	for name, tc := range map[string]struct{ item, want string }{

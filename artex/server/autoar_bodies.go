@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -69,6 +70,39 @@ func (m *textMasker) file(head string, f io.ReadSeeker, start time.Time) (string
 		return head, strings.NewReader("[" + err.Error() + "]\n"), nil
 	}
 	return fits, bytes.NewReader(body), nil
+}
+
+// proof hides in the requests of a proof what the texts made of them would not show: a password
+// in a compressed or chunked body. Such a body goes in decoded, so its step cannot be sent again.
+func (m *textMasker) proof(b *evidence.PoCBundle, bindings []db.FindingTrafficBinding) {
+	if m == nil {
+		return
+	}
+	start := time.Now()
+	for i := range b.Steps {
+		step := &b.Steps[i]
+		sent := []byte(step.BodyText)
+		if step.BodyBase64 != "" {
+			sent, _ = base64.StdEncoding.DecodeString(step.BodyBase64)
+		}
+		if len(sent) == 0 {
+			continue
+		}
+		head := ""
+		for _, x := range bindings {
+			if x.ID == step.BindingID {
+				head = x.Snapshot.ReqHead
+			}
+		}
+		_, shown, err := m.body(head, sent, decodeMax(start))
+		if err != nil {
+			shown = []byte("[" + err.Error() + "]")
+		}
+		if !bytes.Equal(shown, sent) {
+			step.BodyText, step.BodyBase64, step.BodyEncoding = string(shown), "", "text"
+			step.NonReplayable, step.NonReplayableReasons = true, append(step.NonReplayableReasons, "body_hidden")
+		}
+	}
 }
 
 var (

@@ -39,6 +39,7 @@ func (c *scriptedConn) SetWriteDeadline(t time.Time) error {
 }
 
 func TestBuildRequestRawWirePreservesEveryByte(t *testing.T) {
+	t.Parallel()
 	raw := "POST /one HTTP/1.1\n" +
 		"Host: internal.router\n" +
 		"Content-Length: 4\n" +
@@ -64,6 +65,7 @@ func TestBuildRequestRawWirePreservesEveryByte(t *testing.T) {
 }
 
 func TestBuildRequestAmbiguousFramingStructured(t *testing.T) {
+	t.Parallel()
 	req := RawHTTPRequest{
 		Method: "POST", URL: "http://app.example.test:8080/x",
 		AllowAmbiguousFraming: true,
@@ -92,6 +94,7 @@ func TestBuildRequestAmbiguousFramingStructured(t *testing.T) {
 }
 
 func TestDoRawHTTPRawWireSendsExactBytesAndAllowsVHost(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +129,7 @@ func TestDoRawHTTPRawWireSendsExactBytesAndAllowsVHost(t *testing.T) {
 }
 
 func TestDoRawHTTPSequencePipelinedOnOneConnection(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -191,6 +195,7 @@ func TestDoRawHTTPSequencePipelinedOnOneConnection(t *testing.T) {
 }
 
 func TestDoRawHTTPSequenceRejectsDifferentTargets(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		calls++
@@ -215,6 +220,7 @@ func TestDoRawHTTPSequenceRejectsDifferentTargets(t *testing.T) {
 }
 
 func TestDoRawHTTPSequenceStopsAfterTruncatedResponse(t *testing.T) {
+	t.Parallel()
 	head := "HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\n\r\n"
 	body := strings.Repeat("a", maxRawBuffered-len(head)) +
 		"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"
@@ -243,6 +249,7 @@ func TestDoRawHTTPSequenceStopsAfterTruncatedResponse(t *testing.T) {
 }
 
 func TestDoRawHTTPHeadLimitErrorIsLocal(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -270,6 +277,7 @@ func TestDoRawHTTPHeadLimitErrorIsLocal(t *testing.T) {
 }
 
 func TestLocalDialFailureIsNotTransport(t *testing.T) {
+	t.Parallel()
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return nil, WrapLocalError(errors.New("policy blocked"))
 	}
@@ -301,6 +309,7 @@ func TestLocalDialFailureIsNotTransport(t *testing.T) {
 }
 
 func TestRaceLastByteUsesRawWireMethodForFraming(t *testing.T) {
+	t.Parallel()
 	addr, _, cleanup := rawRaceServer(t, 2)
 	defer cleanup()
 	base := "http://" + addr

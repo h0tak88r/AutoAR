@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -45,6 +46,20 @@ type EgressProxy struct {
 	// host of the URL in its credentials (HostOverrideUser), and a failure of the
 	// operator's upstream proxy is answered with failRecorder.
 	FromRecorder bool
+	// CaptureDirectToken is set on the direct leg of a chained proxy (FromRecorder):
+	// the recording proxy's capture token. Every request the direct leg accepts
+	// must carry it, so only the recording proxy, which holds the token, can reach
+	// the direct leg. A worker that opens the direct-leg port itself has no token
+	// and is refused. The token is compared in constant time, never forwarded to
+	// the target, and never logged.
+	CaptureDirectToken string
+
+	// panelDialMode restricts this EgressProxy instance to authenticated raw
+	// TCP CONNECT tunnels for panel-executed target dialers (NewPanelDialProxy).
+	// Plain HTTP is refused with 405, CaptureChain is never used, and every
+	// connection requires Basic auth (PanelDialUser:panelDialToken).
+	panelDialMode  bool
+	panelDialToken string
 
 	httpServer *http.Server
 	httpLn     net.Listener
@@ -197,16 +212,84 @@ func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
 
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if p.panelDialMode {
+		// Panel-dial never reads wire Host overrides; stop recording immediately
+		// so rejected/unauthenticated keep-alive requests cannot retain headers.
+		if wc, ok := r.Context().Value(wireConnKey{}).(*wireConn); ok {
+			wc.stop()
+		}
+		p.handlePanelDial(w, r)
+		return
+	}
+	// hostOverride runs first so it consumes the request head (wireConn.next); a
+	// 403 that skipped it would leave the head in the buffer and break the next
+	// request on the connection. The credential check then returns 403 for a
+	// missing or invalid token before the Host-header 400, so an untokened
+	// request is refused as unauthenticated rather than as a bad Host.
 	override, err := hostOverride(w, r)
+	var host string
+	if p.FromRecorder {
+		// The direct leg is reachable only by the recording proxy, which holds the
+		// capture token. A request without the valid token (a worker that opened
+		// the direct-leg port itself) is refused before anything is dialled, so it
+		// cannot get egress that skips the caps and the recording. The marker also
+		// carries the Host override the recording proxy read from the request.
+		var ok bool
+		host, ok = p.recorderCredential(r.Header.Get("Proxy-Authorization"))
+		if !ok {
+			http.Error(w, "egress: capture authentication required", http.StatusForbidden)
+			return
+		}
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if p.FromRecorder {
+		override = host
 	}
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
 		return
 	}
 	p.handlePlainHTTP(w, r, override)
+}
+
+// recorderCredential verifies the marker the recording proxy sends to the direct
+// leg and returns the Host override it carries (empty when there is none). The
+// marker is HostOverrideUser with the password base64url(host) "." base64url(token):
+// both parts and the separator are URL-unreserved, so the marker survives the
+// URL escaping the recording proxy applies when it sends the token on a CONNECT.
+// ok is false when the marker is absent, malformed, or carries the wrong token.
+// The token is compared in constant time and is never logged or forwarded. A
+// direct leg with no token configured refuses every request (fail closed); main
+// sets the token whenever capture is on.
+func (p *EgressProxy) recorderCredential(proxyAuthorization string) (host string, ok bool) {
+	scheme, enc, found := strings.Cut(strings.TrimSpace(proxyAuthorization), " ")
+	if !found || !strings.EqualFold(scheme, "Basic") {
+		return "", false
+	}
+	dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(enc))
+	if err != nil {
+		return "", false
+	}
+	user, pass, found := strings.Cut(string(dec), ":")
+	if !found || user != HostOverrideUser {
+		return "", false
+	}
+	b64host, b64token, found := strings.Cut(pass, ".")
+	if !found {
+		return "", false
+	}
+	tb, err := base64.RawURLEncoding.DecodeString(b64token)
+	if err != nil || p.CaptureDirectToken == "" || subtle.ConstantTimeCompare(tb, []byte(p.CaptureDirectToken)) != 1 {
+		return "", false
+	}
+	hb, err := base64.RawURLEncoding.DecodeString(b64host)
+	if err != nil {
+		return "", false
+	}
+	return string(hb), true
 }
 
 func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
@@ -289,7 +372,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if up, err = pol.dialPinnedAddr(r.Context(), host, port, addr, p.proto("https-connect")); err != nil {
-		if p.FromRecorder && errors.Is(err, errUpstreamProxy) {
+		if p.FromRecorder && hopFailed(err) {
 			failRecorder(w, r)
 			return
 		}
@@ -341,16 +424,15 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	}
 	callToken := extractCallToken(r.Header.Get("Proxy-Authorization"))
 	fail := func(msg string, code int) { http.Error(w, msg, code) }
-	if p.FromRecorder {
-		if h := recorderHost(r.Header.Get("Proxy-Authorization")); h != "" {
-			override = h
-			// The recording proxy stores what it reads here as the answer of the
-			// target. Without one the connection just closes, which it reports as
-			// it does a refused CONNECT. A connection serves one such request: its
-			// credentials name the Host, so the recording proxy cannot reuse it.
-			fail = func(string, int) { panic(http.ErrAbortHandler) }
-			w.Header().Set("Connection", "close")
-		}
+	if p.FromRecorder && override != "" {
+		// override is the Host the recording proxy read from the request, verified
+		// with the capture token in ServeHTTP. The recording proxy stores what it
+		// reads here as the answer of the target. Without one the connection just
+		// closes, which it reports as it does a refused CONNECT. A connection
+		// serves one such request: its credentials name the Host, so the recording
+		// proxy cannot reuse it.
+		fail = func(string, int) { panic(http.ErrAbortHandler) }
+		w.Header().Set("Connection", "close")
 	}
 	if override != "" {
 		if err := p.checkHostOverride(r.Context(), override, port); err != nil {
@@ -380,7 +462,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	} else {
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
-			if p.FromRecorder && errors.Is(err, errUpstreamProxy) {
+			if p.FromRecorder && hopFailed(err) {
 				failRecorder(w, r)
 				return
 			}
@@ -430,7 +512,13 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
 }
 
-// failRecorder tells the recording proxy that the operator's upstream proxy
+// hopFailed reports whether err comes from what stands before the target: the
+// operator's upstream proxy or the listener of a tunnel.
+func hopFailed(err error) bool {
+	return errors.Is(err, errUpstreamProxy) || errors.Is(err, errTunnel)
+}
+
+// failRecorder tells the recording proxy that the operator's upstream proxy or a tunnel
 // failed, and not the target. The recording proxy reports a 502 or a closed
 // connection as a failure of the target; it knows this line, which is not HTTP,
 // by the text of the error that reading it gives.
@@ -631,7 +719,11 @@ func (p *EgressProxy) ListenAndServe(ctx context.Context, httpAddr, socksAddr st
 	p.httpLn = hln
 	errCh := make(chan error, 2)
 	go func() {
-		if err := p.httpServer.Serve(wireListener{hln}); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		ln := net.Listener(wireListener{hln})
+		if p.panelDialMode {
+			ln = hln
+		}
+		if err := p.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()

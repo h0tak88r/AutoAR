@@ -9,6 +9,7 @@ import (
 )
 
 func TestProfileTimeoutBaseSchema(t *testing.T) {
+	t.Parallel()
 	// Exercise schema.sql alone, before the migration installs its constraint.
 	d, err := openWithMigrations(scratchDSN(t, "profile_timeout"), fstest.MapFS{})
 	if err != nil {

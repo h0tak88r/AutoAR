@@ -49,6 +49,7 @@ func (r *endedAnchorsRows) Next(dest []driver.Value) error {
 }
 
 func TestEndedIntentsLoadsAnchors(t *testing.T) {
+	t.Parallel()
 	conn := &endedAnchorsConnector{}
 	d := &DB{DB: sql.OpenDB(conn)}
 	t.Cleanup(func() { _ = d.Close() })

@@ -41,12 +41,12 @@ var plannerControlOverviewKeys = []string{
 	"paused_intents", "paused_intents_total", "paused_intents_error", "paused_work_instruction",
 	"wait_candidates", "wait_candidates_has_more", "wait_candidates_error",
 	"frontier_open", "done_intents_total",
-	"findings_total", "finding_list", "facts", "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "coverage",
+	"findings_total", "finding_list", "facts", "stagnation_warning", "unlocked_chains", "gap_chains", "hypothesis_reassessment", "coverage",
 	"capabilities_held", "capabilities_required", "capabilities_closed",
 	"capabilities_held_total", "capabilities_required_total", "capabilities_closed_total",
 	"gate_constants", "open_hypotheses", "closed_hypotheses", "mutation_leases",
 	"gate_constants_total", "open_hypotheses_total", "closed_hypotheses_total",
-	"host_cooldowns", "host_budget", "source_exposure", "attack_state",
+	"host_cooldowns", "host_budget", "verify_budget", "source_exposure", "attack_state",
 }
 
 // compactPlannerControlOverview returns the allowlisted control-state subset of a

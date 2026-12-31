@@ -34,10 +34,12 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/signal"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -49,6 +51,11 @@ const (
 	stateOpen       = "open"
 	stateClosed     = "closed"
 	stateUnknown    = "inconclusive"
+
+	// Reasons of the ports that have no answer because the run reached
+	// scanBudget or was stopped: never probed, or cut off during the probe.
+	reasonNotScanned = "not-scanned"
+	reasonTimeLimit  = "time-limit"
 )
 
 // Test seams.
@@ -83,6 +90,7 @@ type options struct {
 	openOnly   bool
 	inFlight   int
 	maxRate    float64
+	cutOff     string // what ended a run that has unscanned ports
 }
 
 type result struct {
@@ -94,10 +102,15 @@ type result struct {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+	// The runner ends a call that is over its timeout with SIGTERM and kills it 5
+	// seconds later. The default timeout of a Bash call is shorter than
+	// scanBudget, so the scan stops on the signal and still prints its report.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
 }
 
-func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "-V" || args[0] == "--version" {
 		fmt.Fprintf(stdout, "nmap (ARTEX task-proxy TCP connect scan)\nRuns TCP connect scans through the task egress proxy (ALL_PROXY).\n%s\n%s\n", supportedHelp, bypassNote)
 		return 0
@@ -116,7 +129,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 
 	start := time.Now()
-	results := scan(proxy, opts)
+	results := scan(ctx, proxy, opts)
+	opts.cutOff = fmt.Sprintf("reached its time limit of %s", scanBudget)
+	if ctx.Err() != nil {
+		opts.cutOff = "was stopped from outside, for example by the timeout of the call,"
+	}
 	reachedProxy := false
 	for _, r := range results {
 		reachedProxy = reachedProxy || r.proxy
@@ -136,6 +153,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			_, _ = stdout.Write(raw)
 		} else if err := os.WriteFile(opts.xmlPath, raw, 0o644); err != nil {
 			fmt.Fprintf(stderr, "nmap (ARTEX task-proxy scan): write %s: %v\n", opts.xmlPath, err)
+		}
+	}
+	if opts.xmlPath == "-" {
+		for _, t := range opts.targets {
+			_, _ = io.WriteString(stderr, unscannedNote(opts.cutOff, t, results))
 		}
 	}
 	if !reachedProxy {
@@ -400,14 +422,14 @@ func proxyAddr(getenv func(string) string) (string, error) {
 	return net.JoinHostPort(u.Hostname(), port), nil
 }
 
-func scan(proxy string, o *options) []result {
+func scan(parent context.Context, proxy string, o *options) []result {
 	var jobs []result
 	for _, t := range o.targets {
 		for _, p := range o.ports {
-			jobs = append(jobs, result{target: t, port: p, state: stateUnknown, reason: "not-scanned"})
+			jobs = append(jobs, result{target: t, port: p, state: stateUnknown, reason: reasonNotScanned})
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), scanBudget)
+	ctx, cancel := context.WithTimeout(parent, scanBudget)
 	defer cancel()
 	var interval time.Duration
 	if o.maxRate > 0 {
@@ -430,7 +452,7 @@ func scan(proxy string, o *options) []result {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
 		}
-		if ctx.Err() != nil {
+		if timeUp(ctx) {
 			break
 		}
 		wg.Add(1)
@@ -442,6 +464,14 @@ func scan(proxy string, o *options) []result {
 	}
 	wg.Wait()
 	return jobs
+}
+
+// timeUp reports whether the run is over: out of time or stopped. It compares the clock too:
+// a connection has the same deadline, and its timeout can come just before
+// ctx.Err reports the end.
+func timeUp(ctx context.Context) bool {
+	end, ok := ctx.Deadline()
+	return ctx.Err() != nil || ok && !time.Now().Before(end)
 }
 
 // replyState maps a SOCKS5 CONNECT reply code (RFC 1928) to the port state
@@ -476,8 +506,8 @@ func probe(ctx context.Context, proxy, target string, port int) (state, reason s
 	var d net.Dialer
 	c, err := d.DialContext(pctx, "tcp", proxy)
 	if err != nil {
-		if ctx.Err() != nil {
-			return stateUnknown, "time-limit", false
+		if timeUp(ctx) {
+			return stateUnknown, reasonTimeLimit, false
 		}
 		if pctx.Err() != nil {
 			return stateUnknown, "proxy-timeout", false
@@ -488,11 +518,13 @@ func probe(ctx context.Context, proxy, target string, port int) (state, reason s
 	if dl, ok := pctx.Deadline(); ok {
 		_ = c.SetDeadline(dl)
 	}
+	// End a read that waits for the proxy as soon as the run is stopped.
+	defer context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Unix(1, 0)) })()
 	fail := func(err error) (string, string, bool) {
 		var ne net.Error
 		switch {
-		case ctx.Err() != nil:
-			return stateUnknown, "time-limit", true
+		case timeUp(ctx):
+			return stateUnknown, reasonTimeLimit, true
 		case errors.As(err, &ne) && ne.Timeout():
 			return stateUnknown, "proxy-timeout", true
 		}
@@ -542,14 +574,49 @@ func serviceName(services map[int]string, port int) string {
 	return "unknown"
 }
 
+// unscannedNote names the ports of target that were cut off when the run ended,
+// as a -p list for the next run. It is "" when every port was probed.
+func unscannedNote(cutOff, target string, results []result) string {
+	var ports []int
+	for _, r := range results {
+		if r.target == target && (r.reason == reasonNotScanned || r.reason == reasonTimeLimit) {
+			ports = append(ports, r.port)
+		}
+	}
+	if len(ports) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("NOT SCANNED: %d port(s) of %s. The run %s before it had an answer for them, so nothing is known about them. Scan them in another run: -p %s\n",
+		len(ports), target, cutOff, portSpec(ports))
+}
+
+// portSpec writes sorted ports in the form that -p takes, such as 22,80,8000-8100.
+func portSpec(ports []int) string {
+	var parts []string
+	for i := 0; i < len(ports); {
+		j := i
+		for j+1 < len(ports) && ports[j+1] == ports[j]+1 {
+			j++
+		}
+		part := strconv.Itoa(ports[i])
+		if j > i {
+			part += "-" + strconv.Itoa(ports[j])
+		}
+		parts = append(parts, part)
+		i = j + 1
+	}
+	return strings.Join(parts, ",")
+}
+
 const inconclusiveNote = "INCONCLUSIVE: these ports got no connection through the task proxy and no refusal from the target. The proxy denies an out-of-scope or denylisted address and cannot reach a filtered or unreachable host, so they are unknown, not closed or filtered."
 
 func renderNormal(proxy string, o *options, results []result, services map[int]string, took time.Duration, reachedProxy bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Starting nmap (ARTEX task-proxy TCP connect scan) through the task proxy %s\n", proxy)
-	hostsOpen := 0
+	hostsOpen, unscanned := 0, false
 	for _, t := range o.targets {
 		var open, closed, unknown []result
+		probedUnknown := 0
 		for _, r := range results {
 			if r.target != t {
 				continue
@@ -561,6 +628,9 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 				closed = append(closed, r)
 			default:
 				unknown = append(unknown, r)
+				if r.reason != reasonNotScanned && r.reason != reasonTimeLimit {
+					probedUnknown++
+				}
 			}
 		}
 		fmt.Fprintf(&b, "Nmap scan report for %s\n", t)
@@ -599,8 +669,12 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 				fmt.Fprintf(&b, "%-9s %-12s %-15s %s\n", strconv.Itoa(r.port)+"/tcp", r.state, serviceName(services, r.port), r.reason)
 			}
 		}
-		if len(unknown) > 0 {
-			fmt.Fprintf(&b, "%d port(s) %s\n", len(unknown), inconclusiveNote)
+		if probedUnknown > 0 {
+			fmt.Fprintf(&b, "%d port(s) %s\n", probedUnknown, inconclusiveNote)
+		}
+		if note := unscannedNote(o.cutOff, t, results); note != "" {
+			unscanned = true
+			b.WriteString(note)
 		}
 		switch {
 		case len(open) > 0:
@@ -617,7 +691,11 @@ func renderNormal(proxy string, o *options, results []result, services map[int]s
 	if !reachedProxy {
 		fmt.Fprintf(&b, "The task proxy %s was not reached: no target was reached and the whole scan is INCONCLUSIVE. %s\n", proxy, bypassNote)
 	}
-	fmt.Fprintf(&b, "Scan done: %d address(es), %d with an open port, %d port(s) each, in %.2f seconds\n", len(o.targets), hostsOpen, len(o.ports), took.Seconds())
+	end := "Scan done"
+	if unscanned {
+		end = "Scan INCOMPLETE"
+	}
+	fmt.Fprintf(&b, "%s: %d address(es), %d with an open port, %d port(s) each, in %.2f seconds\n", end, len(o.targets), hostsOpen, len(o.ports), took.Seconds())
 	return b.String()
 }
 

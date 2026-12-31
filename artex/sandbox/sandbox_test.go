@@ -550,6 +550,24 @@ func TestComposeCostBudgetEnvForwarding(t *testing.T) {
 	}
 }
 
+func TestComposeCDPHarvestEnvForwarding(t *testing.T) {
+	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml"} {
+		raw, err := os.ReadFile("../" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var project struct {
+			Services map[string]struct{ Environment map[string]string }
+		}
+		if err := yaml.Unmarshal(raw, &project); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		if got, want := project.Services["artex"].Environment["ARTEX_CDP_HARVEST"], "${ARTEX_CDP_HARVEST:-}"; got != want {
+			t.Errorf("%s: artex environment ARTEX_CDP_HARVEST = %q, want %q", file, got, want)
+		}
+	}
+}
+
 // TestComposeRunnerSocketIsConfigurable covers the rootless Podman case (#742):
 // the host side follows ARTEX_DOCKER_SOCK while the in-container path does not.
 func TestComposeRunnerSocketIsConfigurable(t *testing.T) {

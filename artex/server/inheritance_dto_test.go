@@ -9,6 +9,7 @@ import (
 )
 
 func TestInheritedDTOProvenance(t *testing.T) {
+	t.Parallel()
 	createdAt := time.Date(2026, time.August, 19, 12, 0, 0, 0, time.UTC)
 	node := &db.Node{
 		ID:           41,
@@ -49,6 +50,7 @@ func TestInheritedDTOProvenance(t *testing.T) {
 }
 
 func TestInheritedIntentResultOnlyAllowsHistory(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"done", "blocked", "exhausted", "stopped"} {
 		if !inheritedIntentResult(state) {
 			t.Errorf("terminal state %q should be inherited history", state)
@@ -62,6 +64,7 @@ func TestInheritedIntentResultOnlyAllowsHistory(t *testing.T) {
 }
 
 func TestInheritedGraphSnapshotFiltersLiveIntentsAndEdges(t *testing.T) {
+	t.Parallel()
 	nodes := []*db.Node{
 		{ID: 1, Kind: db.KindFact, State: "confirmed"},
 		{ID: 2, Kind: db.KindIntent, State: "running"},
@@ -97,6 +100,7 @@ func TestInheritedGraphSnapshotFiltersLiveIntentsAndEdges(t *testing.T) {
 }
 
 func TestFindingProvenanceInTask(t *testing.T) {
+	t.Parallel()
 	task := &Task{ID: "10", SourceTaskIDs: []int64{7, 8}}
 
 	local := int64(10)

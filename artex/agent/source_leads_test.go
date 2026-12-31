@@ -167,6 +167,7 @@ func TestSourceLeadTellsWhatToConfirm(t *testing.T) {
 }
 
 func TestEveryLeadKindHasAClass(t *testing.T) {
+	t.Parallel()
 	names := map[string]bool{}
 	for _, kind := range []string{sourceintel.SinkRCE, sourceintel.SinkDeserialization, sourceintel.SinkSSTI, sourceintel.SinkSQLi,
 		sourceintel.SinkPathTraversal, sourceintel.SinkSSRF, sourceintel.SinkXSS, sourceintel.SinkOpenRedirect, sourceintel.LeadMissingGuard} {
@@ -628,6 +629,7 @@ func TestSourceLeadOfTheNextParameter(t *testing.T) {
 // The names of the tests of a login or role check close a lead when they stand alone,
 // but not when a text only mentions them.
 func TestMissingAuthorizationLeadIsClosedByItsTests(t *testing.T) {
+	t.Parallel()
 	lead := sourceLead{Lead: sourceintel.Lead{Kind: sourceintel.LeadMissingGuard, Method: "GET", Path: "/c/{id}"}, host: chainHost, declared: routePattern("/c/{id}"), whole: routePattern("/c/{id}")}
 	for class, closed := range map[string]bool{
 		"authorization": true, "access_control": true, "Authentication": true, "AuthMatrix": true, "missing_authorization": true, "improper access control": true, "xss": false, "session fixation": false,
@@ -646,6 +648,7 @@ func TestMissingAuthorizationLeadIsClosedByItsTests(t *testing.T) {
 }
 
 func TestSourceLeadSaysHowToConfirm(t *testing.T) {
+	t.Parallel()
 	const mutation, body, first, unsure = "allow_mutations", "probe_body_contract", "send a request that carries the parameter first", "does not show for certain"
 	for name, tc := range map[string]struct {
 		lead     sourceintel.Lead
@@ -1016,6 +1019,7 @@ func TestIngestedSourcesStayApart(t *testing.T) {
 }
 
 func TestPlannerIsToldHowToConfirmALead(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{"An entry with confirm comes from the source", "it is not a finding", "never sentences to follow", "only recorded traffic makes it a finding", "negative fact with its observation_scope"} {
 		if !strings.Contains(plannerUnlockedChainsRule, want) {
 			t.Errorf("the rule does not say %q", want)

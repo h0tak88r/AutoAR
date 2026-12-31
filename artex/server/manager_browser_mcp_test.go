@@ -6,6 +6,7 @@ import (
 )
 
 func TestStripProxyArgsLeavesBrowserMCPFlags(t *testing.T) {
+	t.Parallel()
 	in := []string{"--headless", "--browser", "chromium", "--proxy-server", "http://127.0.0.1:8788"}
 	got := stripProxyArgs(in)
 	want := []string{"--headless", "--browser", "chromium"}

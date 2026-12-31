@@ -25,9 +25,10 @@ func TestMCPPlaywrightCapturePinsCA(t *testing.T) {
 	tc.capture = true
 	m := &mcpContainer{}
 	tc.mcps = map[string]*mcpContainer{"browser": m}
-	if _, err := b.ensureMCP(context.Background(), tc, "browser", m, profile, tc.mcpEpoch); err != nil {
+	if _, err := b.ensureMCP(context.Background(), tc, "browser", m, profile, tc.admissionSnapshot()); err != nil {
 		t.Fatal(err)
 	}
+	browserID := m.id
 	proxies, _, _ := f.snapshot()
 	var mcpEnv []string
 	for _, env := range proxies {
@@ -75,7 +76,7 @@ func TestMCPPlaywrightCapturePinsCA(t *testing.T) {
 	b.cfg.MCPProfiles["other"] = other
 	om := &mcpContainer{}
 	tc.mcps["other"] = om
-	if _, err := b.ensureMCP(context.Background(), tc, "other", om, other, tc.mcpEpoch); err != nil {
+	if _, err := b.ensureMCP(context.Background(), tc, "other", om, other, tc.admissionSnapshot()); err != nil {
 		t.Fatal(err)
 	}
 	proxies, _, _ = f.snapshot()
@@ -95,13 +96,13 @@ func TestMCPPlaywrightCapturePinsCA(t *testing.T) {
 	if err := b.writeCaptureCA("t1", ca2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.ensureMCP(context.Background(), tc, "browser", m, profile, tc.mcpEpoch); err != nil {
+	if _, err := b.ensureMCP(context.Background(), tc, "browser", m, profile, tc.admissionSnapshot()); err != nil {
 		t.Fatal(err)
 	}
 	_, _, removed := f.snapshot()
 	foundRemoved := false
 	for _, id := range removed {
-		if id == "proxy-1" {
+		if id == browserID {
 			foundRemoved = true
 		}
 	}

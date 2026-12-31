@@ -17,6 +17,8 @@ func TestPayloadsOfTheProbeToolsAreNoTargets(t *testing.T) {
 		"verify_sqli":         `{` + probed + `,"param":"u"}`,
 		"verify_timing":       `{` + probed + `,"param":"u","payload":"https://evil.example.net/?d={delay}"}`,
 		"probe_body_contract": `{` + probed + `,"candidates":["role"],"allow_mutations":true}`,
+		"verify_graphql":      `{` + probed + `,"query":"{me(url:\"https://evil.example.net/\"){id}}","variables":{"u":"http://127.0.0.1:8080/"}}`,
+		"verify_jwt_oidc":     `{` + probed + `,"token":"Authorization"}`,
 	} {
 		if r := g.requests(tool, g.check(tool, input)); r.Host != "app.example.com" || r.Port != 443 {
 			t.Errorf("%s asks for %s:%d", tool, r.Host, r.Port)

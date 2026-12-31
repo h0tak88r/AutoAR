@@ -44,6 +44,7 @@ func TestWaitBlocksUntilDetachedInflightEnds(t *testing.T) {
 }
 
 func TestWaitCancelsRuntimeWithShutdown(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	rt := e.registerTaskRoutines(context.Background(), "t1", 1)
 	if rt == nil {
@@ -64,6 +65,7 @@ func TestWaitCancelsRuntimeWithShutdown(t *testing.T) {
 }
 
 func TestPauseCancelsWithNamedCause(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	execCtx := e.execContextFor(context.Background(), "t1")
 	workCtx, workCancel := context.WithCancelCause(execCtx)
@@ -75,6 +77,7 @@ func TestPauseCancelsWithNamedCause(t *testing.T) {
 }
 
 func TestKillWorkCancelsOnlyThatWorkWithNamedCause(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	execCtx := e.execContextFor(context.Background(), "t1")
 	workCtx, workCancel := context.WithCancelCause(execCtx)
@@ -93,6 +96,7 @@ func TestKillWorkCancelsOnlyThatWorkWithNamedCause(t *testing.T) {
 }
 
 func TestControlWorkCarriesUserActionCause(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		action string
 		code   string
@@ -123,6 +127,7 @@ func TestControlWorkCarriesUserActionCause(t *testing.T) {
 }
 
 func TestControlWorkReturnsSettlementError(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	e.registerWork(42, cancel)
@@ -138,6 +143,7 @@ func TestControlWorkReturnsSettlementError(t *testing.T) {
 }
 
 func TestControlWorkWaitHonorsContextAndReleasesReservation(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	_, cancel := context.WithCancelCause(context.Background())
 	e.registerWork(42, cancel)
@@ -158,6 +164,7 @@ func TestControlWorkWaitHonorsContextAndReleasesReservation(t *testing.T) {
 }
 
 func TestControlWorkRejectsConcurrentController(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	e.registerWork(42, cancel)
@@ -178,6 +185,7 @@ func TestControlWorkRejectsConcurrentController(t *testing.T) {
 }
 
 func TestSettleDrainAndGoalMetCausesAreDistinct(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		cause *agent.AbortCause
 		code  string
@@ -195,6 +203,7 @@ func TestSettleDrainAndGoalMetCausesAreDistinct(t *testing.T) {
 }
 
 func TestExecContextWhilePausedCarriesRaceGuardCause(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.Pause("t1", agent.AbortPausedByUser)
 	ctx := e.execContextFor(context.Background(), "t1")
@@ -207,6 +216,7 @@ func TestExecContextWhilePausedCarriesRaceGuardCause(t *testing.T) {
 }
 
 func TestResumeYieldsFreshContext(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	old := e.execContextFor(context.Background(), "t1")
 	e.Pause("t1", agent.AbortPausedByUser)
@@ -220,6 +230,7 @@ func TestResumeYieldsFreshContext(t *testing.T) {
 }
 
 func TestTaskPauseCauseSurvivesImmediateResume(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	task := &Task{ID: "t1", notify: make(chan struct{}, 1)}
 	old := e.execContextFor(context.Background(), task.ID)
@@ -237,6 +248,7 @@ func TestTaskPauseCauseSurvivesImmediateResume(t *testing.T) {
 }
 
 func TestDeleteCancellationReturnsRunningIntentToFrontier(t *testing.T) {
+	t.Parallel()
 	if !taskExecutionPaused(agent.AbortTaskDeleted) {
 		t.Fatal("delete cancellation must settle a running intent as open so AbortDelete can resume it")
 	}
@@ -246,6 +258,7 @@ func TestDeleteCancellationReturnsRunningIntentToFrontier(t *testing.T) {
 }
 
 func TestResumeDoesNotClearDeleteBarrier(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	task := &Task{ID: "t1", notify: make(chan struct{}, 1)}
 	e.paused.Store(task.ID, true)
@@ -257,6 +270,7 @@ func TestResumeDoesNotClearDeleteBarrier(t *testing.T) {
 }
 
 func TestBootstrapAdmissionClearsQueuedPauseBarrier(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

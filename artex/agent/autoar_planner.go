@@ -136,12 +136,12 @@ func (t *ToolSet) wholeQueue(out map[string]any, first []*db.Node) {
 		return // frontier_open still has the true number
 	}
 	for _, n := range rest {
-		shown = append(shown, map[string]any{"id": n.ID, "priority": n.Priority, "summary": checkText(summaryOf(n), queueText)})
+		shown = append(shown, map[string]any{"id": n.ID, "priority": n.Priority, "summary": checkText(graphSummaryOf(n), queueText)})
 	}
 	out["open_intents"] = shown
 }
 
-func summaryOf(n *db.Node) string {
+func graphSummaryOf(n *db.Node) string {
 	var p struct {
 		Summary string `json:"summary"`
 	}

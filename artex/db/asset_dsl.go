@@ -333,7 +333,7 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		return "(" + strings.Join(parts, " OR ") + ")", nil
 	}
 
-	// task_id: $N = ANY(task_ids)
+	// task_id: exact integer, one of task_ids
 	if f == "task_id" {
 		n, err := strconv.ParseInt(e.Value, 10, 64)
 		if err != nil {
@@ -341,7 +341,7 @@ func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
 		}
 		switch e.Op {
 		case "=", "==":
-			return b.next(n) + " = ANY(task_ids)", nil
+			return taskAssetFilter(b.next(n)), nil
 		case "!=":
 			return "NOT (" + b.next(n) + " = ANY(task_ids))", nil
 		default:
@@ -567,7 +567,7 @@ func (s *AssetStore) dslFilter(dsl, typ string, taskID, companyID int64) (string
 	}
 	if taskID > 0 {
 		args = append(args, taskID)
-		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+		where += " AND " + taskAssetFilter(fmt.Sprintf("$%d", len(args)))
 	}
 	if companyID > 0 {
 		args = append(args, companyID)

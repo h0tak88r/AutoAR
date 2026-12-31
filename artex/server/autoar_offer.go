@@ -23,10 +23,11 @@ import (
 // and come back by themselves once there is what they need. The tools table and the skills
 // that an admin shows to an agent stay as they are.
 
-// deadTool reports whether a built-in tool answers every call with an error here. The original
-// leaves the tools of Ghidra out itself (DropUnconfiguredGhidraTools).
+// deadTool reports whether a built-in tool does nothing here: path_access answers every call
+// with an error, and only the sandbox sends connections into the tunnels that the pivot tools
+// record. The original leaves the tools of Ghidra out itself (DropUnconfiguredGhidraTools).
 func deadTool(t *db.Tool) bool {
-	return t.System && t.Key == "path_access" && !agent.SandboxRequired()
+	return t.System && !agent.SandboxRequired() && slices.Contains([]string{"path_access", "register_pivot", "list_pivots", "remove_pivot"}, t.Key)
 }
 
 // skillNeeds is what a skill lacks here, or "". connected says whether an MCP server is there,

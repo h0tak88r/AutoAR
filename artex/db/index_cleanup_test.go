@@ -12,6 +12,7 @@ import (
 const indexCleanupMigration = "0057_upstream_0049_drop_unused_indexes.sql"
 
 func TestUnusedIndexesRemoved(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "index_cleanup")
 	d, err := Open(dsn)
 	if err != nil {
@@ -150,7 +151,8 @@ func TestUnusedIndexesRemoved(t *testing.T) {
 }
 
 func TestUsageFallbackRequiresCoveringIndex(t *testing.T) {
-	_, d := openScratch(t, "usage_fallback")
+	t.Parallel()
+	d := openScratchMigratedDB(t, "usage_fallback")
 	for _, tc := range []struct{ model, fallback string }{
 		{"(model)", "(task_id)"},
 		{"(model, task_id)", "(task_id)"},
@@ -205,11 +207,8 @@ func TestUsageFallbackRequiresCoveringIndex(t *testing.T) {
 }
 
 func TestRepairInvalidUsageIndexes(t *testing.T) {
-	d, err := Open(scratchDSN(t, "invalid_usage_indexes"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "invalid_usage_indexes")
 	if _, err := d.Exec(`
 		INSERT INTO llm_usage(task_id, model, exploration_id)
 		VALUES ('task', 'model', 1), ('task', 'model', 1)`); err != nil {
@@ -253,7 +252,8 @@ func TestRepairInvalidUsageIndexes(t *testing.T) {
 }
 
 func TestCleanupPreservesCustomizedIndexes(t *testing.T) {
-	_, d := openScratch(t, "custom_indexes")
+	t.Parallel()
+	d := openScratchMigratedDB(t, "custom_indexes")
 	for _, tc := range []struct{ change, name, definition string }{
 		{"table", "idx_server_logs_id", "ON assets(id DESC)"},
 		{"sort order", "idx_server_logs_id", "ON server_logs(id)"},
@@ -301,7 +301,8 @@ func TestCleanupPreservesCustomizedIndexes(t *testing.T) {
 }
 
 func TestIndexCleanupConcurrentAlter(t *testing.T) {
-	dsn, d := openScratch(t, "alter_index")
+	t.Parallel()
+	dsn, d := openScratchMigratedDBWithDSN(t, "alter_index")
 	cleaner, pid := openSingleConnectionTestDB(t, dsn)
 	migrate := func() error { return cleaner.execEmbeddedMigration(indexCleanupMigration) }
 	for _, tc := range []struct {

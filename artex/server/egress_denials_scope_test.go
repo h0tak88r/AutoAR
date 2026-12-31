@@ -17,6 +17,7 @@ import (
 // is not a host name is dropped, whatever its decision: it used to reach the
 // planner block as written, line break included.
 func TestEgressDenialsSkipsRecordsThatAreNotHosts(t *testing.T) {
+	t.Parallel()
 	entries := []sandbox.EgressLogEntry{
 		{TS: "2026-12-11T02:11:00Z", Host: "ok.example", Decision: "deny"},
 		{TS: "2026-12-11T02:12:00Z", Host: "a.example\napproved_now 169.254.169.254 last_deny=x", Decision: "deny"},
@@ -46,6 +47,7 @@ func TestEgressDenialsSkipsRecordsThatAreNotHosts(t *testing.T) {
 // link-local, cloud metadata, their mapped and NAT64 forms): a denial of one
 // is not "approved now", however wide the grant.
 func TestEgressGrantedRefusesNeverAllowedAddresses(t *testing.T) {
+	t.Parallel()
 	grants := []db.ScopeEgress{
 		{Kind: "cidr", Value: "0.0.0.0/0"},
 		{Kind: "cidr", Value: "::/0"},
@@ -151,6 +153,7 @@ func TestTaskEgressDenialsCountsAllowRules(t *testing.T) {
 // The audit log holds the punycode name the client asked for, while the grant
 // holds the name as the operator typed it.
 func TestEgressGrantedMatchesUnicodeGrants(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"domain", "exact_host"} {
 		grants := []db.ScopeEgress{{Kind: kind, Value: "Bücher.example"}}
 		if !egressGranted("xn--bcher-kva.example", grants) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,11 +45,8 @@ func gateColumns(t *testing.T, d *DB, id int64) string {
 // repeat or another field, and never touches the gate columns. A task created
 // in Turbo mode stores it and records the activity; the default is off.
 func TestTurboSwitchActivity(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_activity"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_activity")
 
 	plain, err := d.CreateTaskWithOptions("turbo default", "goal", TaskCreateOptions{})
 	if err != nil {
@@ -122,11 +120,8 @@ func TestTurboSwitchActivity(t *testing.T) {
 // with the gate explicitly off it is in all three counts; finished and deleted
 // Turbo tasks are not counted.
 func TestTurboPosture(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_posture"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_posture")
 	check := func(label string, ungated, optOut, turbo int) {
 		t.Helper()
 		got, err := d.GetTargetGatePosture(context.Background())
@@ -166,11 +161,8 @@ func TestTurboPosture(t *testing.T) {
 // The two deciding functions accept only a pending request of a task whose
 // row says Turbo, never a human-only one, and record turbo with no approver.
 func TestTurboResolveFunctions(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_resolve"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_resolve")
 	on := true
 	newTask := func(turbo bool) (int64, string) {
 		t.Helper()
@@ -280,11 +272,8 @@ func TestTurboResolveFunctions(t *testing.T) {
 }
 
 func TestConversationTurboResolveFunctions(t *testing.T) {
-	d, err := Open(scratchDSN(t, "conv_turbo"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "conv_turbo")
 
 	// Default conversation has Turbo ON.
 	convOn, err := d.CreateConversation("auto", "turbo on chat", nil)
@@ -373,11 +362,8 @@ func TestConversationTurboResolveFunctions(t *testing.T) {
 }
 
 func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_scope_auto"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_scope_auto")
 
 	on := true
 	turboTask, err := d.CreateTaskWithOptions("turbo scope task", "goal", TaskCreateOptions{TargetGate: &on, Turbo: true})
@@ -434,7 +420,7 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		{"subdomain", "example.com.evil.example"},
 		{"ip", "192.0.2.10"},
 		{"cidr", "203.0.112.0/23"},
-		{"cidr", "10.0.0.0/8"},
+		{"cidr", "10.20.0.0/16"},
 	} {
 		ts, err := d.Assets().AddAgentScope(turboTask.ID, tc.kind, tc.val, "injected", "agent")
 		if err != nil {
@@ -442,6 +428,12 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		}
 		if ts.ApprovedByOperator {
 			t.Fatalf("AddAgentScope(%s, %s) outside the operator's scope was auto-promoted: %+v", tc.kind, tc.val, ts)
+		}
+	}
+	// Over-broad CIDRs (wider than IPv4 /16 or IPv6 /32) are rejected at parse time.
+	for _, broad := range []string{"10.0.0.0/8", "0.0.0.0/0", "::/0"} {
+		if ts, err := d.Assets().AddAgentScope(turboTask.ID, "cidr", broad, "too broad", "agent"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+			t.Fatalf("AddAgentScope(cidr, %s) = (%+v, %v), want network too broad error", broad, ts, err)
 		}
 	}
 	if err := d.Assets().AddAutoScope(turboTask.ID, "subdomain", "placeholder.example.net", "", ""); err != nil {
@@ -455,13 +447,12 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		t.Fatal("AddAutoScope outside the operator's scope was auto-promoted")
 	}
 
-	// 3. Hard-denied prefixes (loopback, IMDS, 0.0.0.0/0, managementnet) and block rules (.gov, task block) MUST NOT be promoted.
+	// 3. Hard-denied prefixes (loopback, IMDS, managementnet) and block rules (.gov, task block) MUST NOT be promoted.
 	for _, tc := range []struct{ kind, val string }{
 		{"ip", "127.0.0.1"},
 		{"ip", "169.254.169.254"},
 		{"ip", "::1"},
 		{"ip", "100.64.1.2"},
-		{"cidr", "0.0.0.0/0"},
 		{"subdomain", "portal.gov"},
 		{"subdomain", "blocked.example.com"},
 		{"ip", "198.51.100.42"},
@@ -535,6 +526,7 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		"domain:placeholder.example.net",
 		"cidr:192.0.2.10/32",
 		"cidr:203.0.112.0/23",
+		"cidr:10.20.0.0/16",
 		"cidr:10.0.0.0/8",
 	} {
 		if grantSet[forbid] {
@@ -598,11 +590,8 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 }
 
 func TestTurboAutoScopePreservesSourceAndExcludesOutOfRootCoverage(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_auto_cov"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_auto_cov")
 
 	on := true
 	task, err := d.CreateTaskWithOptions("turbo coverage", "goal", TaskCreateOptions{
@@ -690,11 +679,8 @@ func TestTurboAutoScopePreservesSourceAndExcludesOutOfRootCoverage(t *testing.T)
 }
 
 func TestTurboPromoteSingleHostIPPreservesManualCIDRAndReturnSource(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_manual_preserve"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_manual_preserve")
 
 	on := true
 	task, err := d.CreateTaskWithOptions("manual preserve", "goal", TaskCreateOptions{TargetGate: &on, Turbo: true})
@@ -742,11 +728,8 @@ func TestTurboPromoteSingleHostIPPreservesManualCIDRAndReturnSource(t *testing.T
 }
 
 func TestTurboAgentRepeatDoesNotRefreshManualCompanySnapshot(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_company_snapshot"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_company_snapshot")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Frozen Co", "", []ScopeInput{{Kind: "domain", Value: "initial.example.test"}}, "test", true)
 	if err != nil {
@@ -806,11 +789,8 @@ func TestTurboAgentRepeatDoesNotRefreshManualCompanySnapshot(t *testing.T) {
 }
 
 func TestSpawnDoesNotInheritTurboPromotedCompanyGrant(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_no_inherit"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_no_inherit")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("TurboParent Co", "", []ScopeInput{{Kind: "domain", Value: "inherit-guard.example.test"}}, "test", true)
 	if err != nil {
@@ -887,11 +867,8 @@ func TestSpawnDoesNotInheritTurboPromotedCompanyGrant(t *testing.T) {
 }
 
 func TestDeleteConversationConcurrentWithResolveTargetRequestTurbo(t *testing.T) {
-	d, err := Open(scratchDSN(t, "conv_delete_lock_order"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "conv_delete_lock_order")
 
 	for i := 0; i < 15; i++ {
 		conv, err := d.CreateConversation("auto", fmt.Sprintf("race-conv-%d", i), nil)
@@ -957,11 +934,8 @@ func TestDeleteConversationConcurrentWithResolveTargetRequestTurbo(t *testing.T)
 // when it carried source='manual' without the operator's approval (a row
 // restored from an archive older than approved_by_operator).
 func TestTurboApprovedRowIsNotAnOperatorAnchor(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_no_cascade"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_no_cascade")
 
 	plain, err := d.CreateTaskWithOptions("no cascade", "goal", TaskCreateOptions{Turbo: false})
 	if err != nil {
@@ -1021,11 +995,8 @@ func TestTurboApprovedRowIsNotAnOperatorAnchor(t *testing.T) {
 // icp, keyword and app entries steer which assets count as in scope, so
 // Turbo approves them only when the operator approved the same entry.
 func TestTurboValueScopeNeedsOperatorEntry(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_value_scope"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_value_scope")
 
 	task, err := d.CreateTaskWithOptions("value scope", "goal", TaskCreateOptions{Turbo: true})
 	if err != nil {
@@ -1058,11 +1029,8 @@ func TestTurboValueScopeNeedsOperatorEntry(t *testing.T) {
 // entries on their ground: only snapshot entries that still match an
 // operator-approved company_scope rule anchor a Turbo approval.
 func TestTurboGrandfatheredCompanyEgressIsNotAnAnchor(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_grandfathered_egress"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_grandfathered_egress")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Legacy Co", "", []ScopeInput{{Kind: "domain", Value: "acme.example.test"}}, "test", true)
 	if err != nil {
@@ -1113,11 +1081,8 @@ func TestTurboGrandfatheredCompanyEgressIsNotAnAnchor(t *testing.T) {
 // transaction, so Turbo never commits an approval on a grant whose deletion
 // has already been reported; upserts on the same grant row do not wait.
 func TestTurboGrantReadHoldsOffOperatorDelete(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_grant_delete_race"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_grant_delete_race")
 
 	task, err := d.CreateTaskWithOptions("turbo grant race", "goal", TaskCreateOptions{Turbo: true})
 	if err != nil {
@@ -1198,11 +1163,8 @@ func TestTurboGrantReadHoldsOffOperatorDelete(t *testing.T) {
 // with a one-connection pool, an agent proposal on a task with declared scope
 // must still finish instead of waiting for a second connection.
 func TestAgentScopeWriteNeedsOneConnection(t *testing.T) {
-	d, err := Open(scratchDSN(t, "scope_one_conn"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "scope_one_conn")
 
 	task, err := d.CreateTaskWithOptions("one conn", "goal", TaskCreateOptions{Turbo: false})
 	if err != nil {
@@ -1231,11 +1193,8 @@ func TestAgentScopeWriteNeedsOneConnection(t *testing.T) {
 // The company rule that qualifies a snapshot entry is held with the grant: an
 // operator replacing the company's rules waits for Turbo's decision to commit.
 func TestTurboGrantReadHoldsOffCompanyRuleReplacement(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_company_rule_race"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_company_rule_race")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Race Co", "", []ScopeInput{{Kind: "domain", Value: "acme.example.test"}}, "test", true)
 	if err != nil {
@@ -1296,11 +1255,8 @@ func TestTurboGrantReadHoldsOffCompanyRuleReplacement(t *testing.T) {
 // Turbo switch waits as well, so a switch-off is never followed by a decision
 // that read the old flag.
 func TestTurboScopeDecisionsSerializePerTask(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_decision_lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_decision_lock")
 
 	as := d.Assets()
 	var tasks [2]*Task
@@ -1391,11 +1347,8 @@ func TestTurboScopeDecisionsSerializePerTask(t *testing.T) {
 // cidr /32 twin of a pending ip row, both complete: each deletes its own twin
 // and neither holds a lock the other one needs.
 func TestTurboWritersOnLegacyTwinsDoNotDeadlock(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_twin_pairs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_twin_pairs")
 
 	for round := 0; round < 5; round++ {
 		task, err := d.CreateTaskWithOptions(fmt.Sprintf("twin pairs %d", round), "goal", TaskCreateOptions{Turbo: true})
@@ -1444,11 +1397,8 @@ func TestTurboWritersOnLegacyTwinsDoNotDeadlock(t *testing.T) {
 // read) is rolled back to the decision's savepoint: Turbo approves nothing and
 // the caller's transaction stays usable for the pending write.
 func TestTurboFailedDecisionLeavesTransactionUsable(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_decision_savepoint"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_decision_savepoint")
 
 	task, err := d.CreateTaskWithOptions("turbo savepoint", "goal", TaskCreateOptions{Turbo: true})
 	if err != nil {
@@ -1484,11 +1434,8 @@ func TestTurboFailedDecisionLeavesTransactionUsable(t *testing.T) {
 // When the company rules cannot be read for the expansion check, an agent
 // proposal on a task without Turbo is still stored, marked expanded.
 func TestAgentScopeCompanyCoverageErrorMarksExpanded(t *testing.T) {
-	d, err := Open(scratchDSN(t, "scope_company_cov_err"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "scope_company_cov_err")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Cov Co", "", []ScopeInput{{Kind: "domain", Value: "cov.example.test"}}, "test", true)
 	if err != nil {
@@ -1522,11 +1469,8 @@ func TestAgentScopeCompanyCoverageErrorMarksExpanded(t *testing.T) {
 // A repeat of an entry Turbo approved earlier reports the stored row, even
 // when Turbo no longer covers it and the repeat writes nothing.
 func TestAgentRepeatReportsStoredTurboRow(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_repeat_readback"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_repeat_readback")
 
 	task, err := d.CreateTaskWithOptions("turbo repeat", "goal", TaskCreateOptions{Turbo: true})
 	if err != nil {
@@ -1570,11 +1514,8 @@ func TestAgentRepeatReportsStoredTurboRow(t *testing.T) {
 // pending row, so a transaction holding that pending row (as the bulk
 // promotion does) can still delete the legacy cidr twin.
 func TestTurboWriterLocksPendingRowBeforeGrants(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_twin_order"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_twin_order")
 
 	task, err := d.CreateTaskWithOptions("turbo twin order", "goal", TaskCreateOptions{Turbo: true})
 	if err != nil {
@@ -1627,19 +1568,28 @@ func TestTurboWriterLocksPendingRowBeforeGrants(t *testing.T) {
 // operator's scope covers it, on the agent, auto, target and switch-on paths.
 // A covered entry outside them is approved, so each control fails on its own.
 func TestTurboHardDeniesApplyInsideOperatorScope(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_deny_inside_scope"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_deny_inside_scope")
 
-	// Operator scope that covers everything. AddOperatorScope accepts these
-	// ranges, so the hard denies are the only thing between Turbo and them.
-	coverAll := []struct{ kind, val string }{{"cidr", "0.0.0.0/0"}, {"cidr", "::/0"}, {"root_domain", "example.com"}}
+	// Operator scope that covers the hard-denied test targets and control IP
+	// using permitted prefix lengths (IPv4 >= /16, IPv6 >= /32 without covering
+	// ::ffff:0:0/96); over-broad /0 ranges must be rejected outright.
+	coverAll := []struct{ kind, val string }{
+		{"cidr", "127.0.0.0/16"},
+		{"cidr", "169.254.0.0/16"},
+		{"cidr", "203.0.113.0/24"},
+		{"cidr", "::/120"},
+		{"root_domain", "example.com"},
+	}
 	newTask := func(name string, turbo bool) *Task {
 		task, err := d.CreateTaskWithOptions(name, "goal", TaskCreateOptions{Turbo: turbo})
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, broad := range []string{"0.0.0.0/0", "::/0"} {
+			if _, err := d.Assets().AddOperatorScope(task.ID, "cidr", broad, "operator"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+				t.Fatalf("AddOperatorScope(cidr, %s) = %v, want network too broad error", broad, err)
+			}
 		}
 		for _, c := range coverAll {
 			if _, err := d.Assets().AddOperatorScope(task.ID, c.kind, c.val, "operator"); err != nil {
@@ -1742,11 +1692,8 @@ func TestTurboHardDeniesApplyInsideOperatorScope(t *testing.T) {
 // A write that reads Turbo off keeps the tasks row until it commits, so a
 // switch-on waits for it and its bulk promotion then approves the row.
 func TestTurboSwitchOnWaitsForPendingWrite(t *testing.T) {
-	d, err := Open(scratchDSN(t, "turbo_switch_on_race"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "turbo_switch_on_race")
 
 	task, err := d.CreateTaskWithOptions("switch on race", "goal", TaskCreateOptions{Turbo: false})
 	if err != nil {
@@ -1811,11 +1758,8 @@ func TestTurboSwitchOnWaitsForPendingWrite(t *testing.T) {
 
 // A retarget waiting for the decision lock returns when its context ends.
 func TestRetargetDecisionLockWaitHonorsContext(t *testing.T) {
-	d, err := Open(scratchDSN(t, "retarget_lock_ctx"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "retarget_lock_ctx")
 
 	task, err := d.CreateTaskWithOptions("retarget ctx", "goal https://old.example.com", TaskCreateOptions{Turbo: true})
 	if err != nil {
@@ -1856,11 +1800,8 @@ func TestRetargetDecisionLockWaitHonorsContext(t *testing.T) {
 // task_scope row, so a deletion holding the decision lock is not left waiting
 // for that company row while a retarget or Turbo switch holds the tasks row.
 func TestOperatorCompanyApprovalLocksTaskFirst(t *testing.T) {
-	d, err := Open(scratchDSN(t, "operator_company_lock_order"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	t.Parallel()
+	d := openScratchMigratedDB(t, "operator_company_lock_order")
 
 	coID, _, _, _, _, err := d.Companies().CreateCompanyWithScope("Order Co", "", []ScopeInput{{Kind: "domain", Value: "order.example.test"}}, "test", true)
 	if err != nil {

@@ -42,6 +42,7 @@ func (r *improvingRecorder) BindBetterForTask(_ context.Context, taskID, finding
 }
 
 func TestImproveDuplicate(t *testing.T) {
+	t.Parallel()
 	refs := []db.TrafficRef{{TrafficID: "x", Role: "proof"}}
 	call := func(rec FindingRecorder, refs []db.TrafficRef, doubt string) (map[string]any, *db.FindingTraffic) {
 		ts := &ToolSet{taskID: 7}
@@ -92,6 +93,7 @@ func TestImproveDuplicate(t *testing.T) {
 // BindForTask round-trip (and cannot turn DUP_BETTER into not_bound if a
 // second bind would fail), while preserving BindForTask fallback on error.
 func TestBindDuplicateTrafficReusesCommittedImprovementBinding(t *testing.T) {
+	t.Parallel()
 	refs := []db.TrafficRef{{TrafficID: "x-1", Role: "proof"}}
 	notified := 0
 	rec := &improvingRecorder{
@@ -173,6 +175,7 @@ func TestDuplicateReportsAreComparedWithTheFinding(t *testing.T) {
 }
 
 func TestFindingRunsInBrowser(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		class, summary string
 		want           bool

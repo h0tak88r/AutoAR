@@ -31,6 +31,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		{"findings", "GET /api/exploration/findings?task_id={id}", "q severity status page:int limit", "item of the finding actions is the finding_id"},
 		{"finding", "GET /api/exploration/findings/{item}", "", ""},
 		{"retests", "GET /api/exploration/findings/{item}/retests", "", ""},
+		{"proof", "GET /api/exploration/findings/{item}/poc-bundle", "", "the recorded requests that prove a finding, and a script that sends them"},
 		{"lineage", "GET /api/exploration/findings/{item}/lineage", "", "the steps that led to a finding"},
 		{"lessons", "GET /api/tasks/{id}/lessons + GET /api/tasks/{id}/dreamer/candidates + GET /api/tasks/{id}/dreamer/settings", "", "what was learned"},
 		{"commands", "GET /api/commands?task={id} + GET /api/commands/stats?task={id}", "q page:page0 limit>size", "what its agents ran"},
@@ -118,6 +119,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		{"coverage_waive", "POST /api/tasks/{id}/coverage/waive", "cells! reason!", ""},
 		{"finding_edit", "PATCH /api/exploration/findings/{item}", "name kind>vulnclass severity status report_state", ""},
 		{"finding_retest", "POST /api/exploration/findings/{item}/retests", "text>notes", ""},
+		{"finding_replay", "POST /api/exploration/findings/{item}/verify-replay", "allow_mutating", "sends the requests of its proof again, without a model, and compares the answers; a proof that needs a sign-in is replayed on the page"},
 		{"finding_deepen", "POST /api/exploration/findings/{item}/deepen", "text>description!", "a new check that goes on from a finding"},
 		{"finding_delete", "DELETE /api/exploration/findings/{item}", "confirm:same!", "for good"},
 		{"lessons_extract", "POST /api/tasks/{id}/lessons/extract", "", ""},
@@ -188,6 +190,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		"turbo":        boolProp("true gives approvals by itself, but opens no new host"),
 		"hunt":         huntFormProp,
 
+		"allow_mutating":  boolProp("true: finding_replay may send requests that change something on the target. Only when the person decided it"),
 		"auto_open_hosts": boolProp("true: a new host that the AutoAi run asks for opens at once, without a person. What is excluded, private, refused or closed again by a person stays closed"),
 		"bug_hunt":        boolProp(bugHuntSays),
 		"no_accounts":     boolProp("true: the program allows no accounts, so the AutoAi run signs in nowhere and never asks for an account, a sign-in, a code or a session"),
@@ -479,7 +482,7 @@ var huntSetupTool = &huntTool{name: "hunt_setup",
 		{"", "", "", "System settings"},
 		{"status", "GET /api/hunt/engine/status", "", "whether the AutoAi engine runs, and what waits"},
 		{"settings", "GET /api/settings + GET /api/settings/noise", "", ""},
-		{"settings_set", "PUT /api/settings", "workers task_concurrency_enabled task_concurrency_limit traffic_capture traffic_retention_days agent_traffic_binding llm_record noise_profile " +
+		{"settings_set", "PUT /api/settings", "workers task_concurrency_enabled task_concurrency_limit traffic_capture traffic_retention_days side_question_retention_days agent_traffic_binding llm_record noise_profile " +
 			"web_search_enabled web_search_backend web_search_proxy global_proxy proxy_check_url python_interpreter llm_pool_enabled llm_pool_bind_fallback constraints_inject_planner constraints_inject_worker " +
 			"triage_profile_id triage_min_confidence noa_compaction notify_enabled notify_public_base_url notify_digest_interval_min notify_summary_max_runes notify_assets_max_shown", ""},
 		{"web_search_test", "POST /api/settings/web-search/test", "web_search_backend web_search_proxy", ""},
@@ -537,6 +540,7 @@ var huntSetupTool = &huntTool{name: "hunt_setup",
 		{"browser_start", "POST /api/browser/start", "task_id:int", "the shared one"},
 		{"browser_do", "POST /api/browser/control?id={id}", "do>action! target", "do=take | release | select_tab | goto | back | forward | reload | new_tab | close_tab"},
 		{"usage", "GET /api/tokens/usage + GET /api/tokens/daily + GET /api/tokens/conversations + GET /api/llm/context/summary", "days", "tokens of all AutoAi runs"},
+		{"model_times", "GET /api/llm/telemetry", "hours task>task_id", "how long the models take to begin their answers; hours=1, 6 or 24"},
 		{"stats", "GET /api/stats + GET /api/exploration/findings/stats + GET /api/exploration/findings/retests/active + GET /api/jepa/status", "", ""},
 		{"model_calls", "GET /api/llm/records", "model session task page:page0 limit>size", "recorded calls of the models"},
 		{"model_call", "GET /api/llm/records/{item}", "", ""},
@@ -611,7 +615,7 @@ var huntKeeps = map[string]struct{ list, of string }{
 }
 
 // huntLongTexts are the actions whose texts are the point: they are not cut like those of a list.
-var huntLongTexts = map[string]bool{"agent": true, "prompt_versions": true, "evidence_body": true, "file": true, "judge": true, "lessons": true, "asked": true, "check_asked": true, "chat_asked": true}
+var huntLongTexts = map[string]bool{"agent": true, "prompt_versions": true, "evidence_body": true, "file": true, "judge": true, "lessons": true, "proof": true, "asked": true, "check_asked": true, "chat_asked": true}
 
 // huntHidesKeys names the reads whose page shows an admin passwords, keys or code with keys.
 func huntHidesKeys(tool, action string) bool {
@@ -659,7 +663,11 @@ var huntNotOverMCP = func() map[string]string {
 	}
 	add("the sign-in of the engine's own pages, which AutoAR replaces",
 		"POST /api/auth/change-password", "POST /api/auth/init", "POST /api/auth/login", "POST /api/auth/logout", "GET /api/auth/status", "GET /api/me")
+	add("of the original only: with AutoAR the engine does not have it",
+		"GET /api/traffic/sessions", "POST /api/traffic/sessions", "DELETE /api/traffic/sessions", "DELETE /api/traffic/sessions/{label}",
+		"POST /api/tasks-heavy", "GET /api/sandbox/worker-memory-profiles")
 	add("a check for the container, hunt_setup action=status says whether the engine runs", "GET /api/health", "GET /api/ready")
+	add("the search field of the page, whose list has goals in part: hunt_runs action=list has them whole", "GET /api/tasks/search")
 	add("only AutoAR itself calls it, never a page",
 		"GET /api/autoar/assets", "POST /api/autoar/assets", "POST /api/autoar/browser-hint", "POST /api/autoar/browser-scope", "POST /api/autoar/finding-question", "GET /api/autoar/updates", "POST /api/autoar/models-back", "PUT /api/autoar/limits")
 	add("the page's button for several at once: the action for one of them does the same",

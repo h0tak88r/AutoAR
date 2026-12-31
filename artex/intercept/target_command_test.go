@@ -6,6 +6,7 @@ import "testing"
 // to the destination, so the gate must not ask for an approval for it. Real
 // destinations on the same command line stay targets.
 func TestExtractTargetsSkipsRequestBodyData(t *testing.T) {
+	t.Parallel()
 	api := Target{TargetDomain, "api.example.com", 443}
 	plain := Target{TargetDomain, "app.example.com", 80}
 	proxy := Target{TargetDomain, "proxy.example.com", 8080}
@@ -108,6 +109,7 @@ func TestExtractTargetsSkipsRequestBodyData(t *testing.T) {
 // The same fail-closed rule covers end-of-options, script-like program names,
 // unknown options and non-literal words outside a proven data-value slot.
 func TestExtractTargetsCurlWgetOptionFailClosed(t *testing.T) {
+	t.Parallel()
 	evil := Target{TargetDomain, "evil.example.com", 443}
 	api := Target{TargetDomain, "api.example.com", 443}
 	ua := Target{TargetDomain, "ua.example.com", 443}
@@ -143,6 +145,7 @@ func TestExtractTargetsCurlWgetOptionFailClosed(t *testing.T) {
 // or that uses an expansion, keeps the conservative scan: a URL-shaped value
 // in it still reaches the gate.
 func TestExtractTargetsRequestBodyDataFallback(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		cmd  string

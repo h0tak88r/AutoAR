@@ -12,6 +12,7 @@ import (
 // A NOA budget refusal is deterministic: the engine must not rerun the intent,
 // whether the sentinel arrives bare or wrapped.
 func TestWorkerModelErrorRetrySkipsNoaBudget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error

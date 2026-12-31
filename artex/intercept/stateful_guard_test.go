@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestStatefulTargetGuardTableDriven(t *testing.T) {
@@ -534,6 +536,7 @@ func TestLeaseStatusesSortingAndStaleFlag(t *testing.T) {
 // forms curl and wget accept (attached -d values, --json, -T, --post-data,
 // --method) do.
 func TestClassifyHTTPActionCommandFlags(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		command  string
 		mutating bool
@@ -576,6 +579,7 @@ func TestClassifyHTTPActionCommandFlags(t *testing.T) {
 // A first read-only curl -f call is not refused for a missing baseline, and it
 // records the baseline.
 func TestStatefulGuardAllowsCurlFailFlagWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 	input := json.RawMessage(`{"command":"curl -f https://target.lab.local/health"}`)
@@ -596,6 +600,7 @@ func TestStatefulGuardAllowsCurlFailFlagWithoutBaseline(t *testing.T) {
 // the dash, lets them through as read-only, which skips the baseline gate and
 // records the mutation itself as the baseline.
 func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		command  string
 		mutating bool
@@ -651,6 +656,7 @@ func TestClassifyHTTPActionAttachedShortOptionValues(t *testing.T) {
 // An attached-value upload is refused for a missing baseline instead of being
 // recorded as the read-only baseline for the host.
 func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 	input := json.RawMessage(`{"command":"curl -Tshell.php https://target.lab.local/upload/"}`)
@@ -667,6 +673,7 @@ func TestStatefulGuardRefusesAttachedValueUploadWithoutBaseline(t *testing.T) {
 // for a missing baseline instead of being recorded as the read-only baseline
 // for the host, the same double fail-open the attached-body-flag case guards.
 func TestStatefulGuardRefusesClusteredMethodFlagWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 	input := json.RawMessage(`{"command":"curl -sSX POST https://target.lab.local/api/promote"}`)
@@ -683,6 +690,7 @@ func TestStatefulGuardRefusesClusteredMethodFlagWithoutBaseline(t *testing.T) {
 // missing baseline instead of being recorded as the read-only baseline for
 // the host, the same double fail-open the clustered method case guards.
 func TestStatefulGuardRefusesClusteredBodyFlagWithoutBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 	input := json.RawMessage(`{"command":"curl -sd a=1 https://target.lab.local/api"}`)
@@ -699,6 +707,7 @@ func TestStatefulGuardRefusesClusteredBodyFlagWithoutBaseline(t *testing.T) {
 // found only when the code is decoded. Such a call needs a baseline and never
 // becomes one; a GET records it.
 func TestStatefulGuardReadsPyExecCode(t *testing.T) {
+	t.Parallel()
 	const host = "target.lab.local"
 	wrap := func(params json.RawMessage) json.RawMessage {
 		out, _ := json.Marshal(map[string]any{"tool_name": "py_exec", "params": params})
@@ -737,6 +746,7 @@ func TestStatefulGuardReadsPyExecCode(t *testing.T) {
 // A multi-host mutating command blocked on a later host must not leak leases
 // for earlier free hosts, while preserving any lease the caller already held.
 func TestCheckStatefulToolMultiHostLeaseAcquisitionIsAtomic(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	g.RecordBaseline("task-1", "a.lab.local")
 	g.RecordBaseline("task-1", "b.lab.local")
@@ -825,6 +835,7 @@ func TestWaitForMutationLeaseCancelledDoesNotAcquire(t *testing.T) {
 }
 
 func TestClassifyHTTPActionADBCommandsAndCompoundMutations(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		tool      string
@@ -1003,6 +1014,7 @@ func TestClassifyHTTPActionADBCommandsAndCompoundMutations(t *testing.T) {
 }
 
 func TestStatefulGuardAllowsADBDeeplinkWithoutPoisoningBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 
@@ -1027,6 +1039,7 @@ func TestStatefulGuardAllowsADBDeeplinkWithoutPoisoningBaseline(t *testing.T) {
 }
 
 func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
+	t.Parallel()
 	readOnlyCases := []struct {
 		name      string
 		command   string
@@ -1228,10 +1241,12 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 			noBaseline: true,
 		},
 		{
-			// A query or header item stays read-only when only its value
-			// comes from an expansion: the separator is already fixed.
-			name:      "httpie_query_item_expanded_value",
-			command:   `http -F https://target.lab.local/api q==$QUERY`,
+			// A query or header item stays read-only when only its
+			// quoted value comes from an expansion: the separator is
+			// already fixed and the value stays one word. The
+			// unquoted form word-splits, so it is mutating below.
+			name:      "httpie_query_item_quoted_expanded_value",
+			command:   `http -F https://target.lab.local/api q=="$QUERY"`,
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
@@ -1338,6 +1353,12 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 		{"httpie_implicit_post_expanded_file_item", `http https://target.lab.local/upload avatar@$FILE`},
 		{"httpie_implicit_post_expanded_item", `http -F https://target.lab.local/api $ITEM`},
 		{"xh_implicit_post_expanded_value", `xh https://target.lab.local/api name=$VALUE`},
+		// An unquoted expansion behind a fixed query or header
+		// prefix still word-splits: QUERY or TOKEN holding a
+		// space adds a further item the prefix does not fix,
+		// and that item can be a body field inferring a POST.
+		{"httpie_query_item_unquoted_expanded_value", `http -F https://target.lab.local/api q==$QUERY`},
+		{"httpie_header_item_unquoted_expanded_value", `http https://target.lab.local/api Authorization:Bearer$TOKEN`},
 		// Local-only modes keep the explicit method result.
 		{"httpie_offline_explicit_post", `http --offline POST https://target.lab.local/api name=test`},
 		{"xh_curl_explicit_post", `xh --curl POST https://target.lab.local/api name=test`},
@@ -1377,6 +1398,7 @@ func TestClassifyHTTPActionReadOnlyPipelinesAndPositiveControls(t *testing.T) {
 }
 
 func TestCheckStatefulToolClassifiesWireToolRequests(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire", 7)
 
@@ -1399,6 +1421,7 @@ func TestCheckStatefulToolClassifiesWireToolRequests(t *testing.T) {
 }
 
 func TestWireStatefulClassificationUsesOnlyDeclaredURLsAndToolShapes(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-shape", 7)
 
@@ -1445,6 +1468,7 @@ func TestWireStatefulClassificationUsesOnlyDeclaredURLsAndToolShapes(t *testing.
 }
 
 func TestWireStatefulMutationHostsOnlyRequireBaselineAndLease(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-mix", 7)
 	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://a.example.test/"}`), "", "")
@@ -1469,6 +1493,7 @@ func TestWireStatefulMutationHostsOnlyRequireBaselineAndLease(t *testing.T) {
 }
 
 func TestStatefulLeaseConflictMarksCoordinationError(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	now := time.Date(2026, 12, 25, 13, 0, 0, 0, time.UTC)
 	g.SetClock(func() time.Time { return now })
@@ -1517,6 +1542,7 @@ func TestStatefulLeaseConflictMarksCoordinationError(t *testing.T) {
 }
 
 func TestCoordinationErrorIsScopedToCall(t *testing.T) {
+	t.Parallel()
 	run := WithCoordinationErrorMarks(t.Context())
 	call := WithCoordinationCall(run, "first")
 	for range 2 {
@@ -1534,6 +1560,7 @@ func TestCoordinationErrorIsScopedToCall(t *testing.T) {
 }
 
 func TestCheckStatefulBaselineDoesNotAcquireWireLease(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-preflight", 7)
 	RecordStatefulReadOnly(ctx, "RawHTTP", json.RawMessage(`{"method":"GET","url":"http://a.example.test/"}`), "", "")
@@ -1547,6 +1574,7 @@ func TestCheckStatefulBaselineDoesNotAcquireWireLease(t *testing.T) {
 }
 
 func TestWireStatefulClassifiesRawWireAndRequestSequences(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-raw", 7)
 
@@ -1638,6 +1666,7 @@ func TestWireStatefulClassifiesRawWireAndRequestSequences(t *testing.T) {
 }
 
 func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-custom", 7)
 	req := json.RawMessage(`{"method":"MOVE","url":"http://app.example.test/resource"}`)
@@ -1650,6 +1679,7 @@ func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
 }
 
 func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-placeholder", 9)
 
@@ -1672,10 +1702,19 @@ func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.
 		}
 	}
 
-	// Non-default positive timeout_ms on top-level conflicts with requests, while nonpositive default does not.
-	conflictTimeout := json.RawMessage(`{"timeout_ms":100,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
-	if err := CheckStatefulTool(ctx, "RawHTTP", conflictTimeout, "", ""); err == nil || !strings.Contains(err.Error(), "not both") {
-		t.Fatalf("non-default timeout_ms with requests = %v", err)
+	// Top-level timeout_ms is allowed as a shared default alongside requests/desync_probe,
+	// while a real top-level request field (such as url) still conflicts.
+	sharedTimeoutReqs := json.RawMessage(`{"timeout_ms":100,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", sharedTimeoutReqs, "", ""); err != nil {
+		t.Fatalf("top-level timeout_ms with requests rejected: %v", err)
+	}
+	sharedTimeoutDesync := json.RawMessage(`{"timeout_ms":20000,"desync_probe":{"carrier":{"method":"GET","url":"http://app.example.test/x"},"smuggled":{"method":"GET","url":"http://app.example.test/y"},"follower":{"method":"GET","url":"http://app.example.test/z"}}}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", sharedTimeoutDesync, "", ""); err == nil || strings.Contains(err.Error(), "not both") {
+		t.Fatalf("top-level timeout_ms with desync_probe should hit baseline check, not shape conflict: %v", err)
+	}
+	conflictURL := json.RawMessage(`{"url":"http://app.example.test/other","requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", conflictURL, "", ""); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("top-level url with requests = %v", err)
 	}
 	defaultNegTimeout := json.RawMessage(`{"timeout_ms":-1,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
 	if err := CheckStatefulTool(ctx, "RawHTTP", defaultNegTimeout, "", ""); err != nil {
@@ -1687,6 +1726,7 @@ func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.
 // it must not record the baseline that a later HTTP mutation checks, while a
 // real HTTP read in the same compound command still does.
 func TestStatefulGuardSQLMapDirectDoesNotRecordBaseline(t *testing.T) {
+	t.Parallel()
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
 
@@ -1765,6 +1805,7 @@ func TestStatefulGuardSQLMapDirectDoesNotRecordBaseline(t *testing.T) {
 // an HTTP assignment sharing a statement, a variable name, or a loop
 // variable with a database connection keeps its host.
 func TestStatefulGuardLocalOnlyAndSQLMapAssignmentFiltering(t *testing.T) {
+	t.Parallel()
 	classify := func(command string) ([]string, bool) {
 		input, _ := json.Marshal(map[string]string{"command": command})
 		return ClassifyHTTPAction("Bash", input, "", "")
@@ -1884,6 +1925,7 @@ func TestStatefulGuardLocalOnlyAndSQLMapAssignmentFiltering(t *testing.T) {
 // parent host is not required; reads before the assignment, or
 // after a conditional one, can still reach the parent value.
 func TestStatefulGuardNestedShellPositionalAndChildAssignment(t *testing.T) {
+	t.Parallel()
 	classify := func(command string) ([]string, bool) {
 		input, _ := json.Marshal(map[string]string{"command": command})
 		return ClassifyHTTPAction("Bash", input, "", "")
@@ -1976,6 +2018,7 @@ func TestStatefulGuardNestedShellPositionalAndChildAssignment(t *testing.T) {
 // guaranteed loop item, do replace the parent value, so the earlier
 // preview-only value still drops there.
 func TestStatefulGuardTemporaryAndConditionalAssignmentsKeepParentHost(t *testing.T) {
+	t.Parallel()
 	classify := func(command string) ([]string, bool) {
 		input, _ := json.Marshal(map[string]string{"command": command})
 		return ClassifyHTTPAction("Bash", input, "", "")
@@ -2038,6 +2081,7 @@ func TestStatefulGuardTemporaryAndConditionalAssignmentsKeepParentHost(t *testin
 }
 
 func TestADBShellTrailingValueFlagsDoNotPanic(t *testing.T) {
+	t.Parallel()
 	cases := []string{
 		`adb shell -e`,
 		`adb exec-out -e`,
@@ -2059,6 +2103,512 @@ func TestADBShellTrailingValueFlagsDoNotPanic(t *testing.T) {
 		hosts, mutating := ClassifyHTTPAction("Bash", input, "", "")
 		if !mutating || len(hosts) != 1 || hosts[0] != "example.com" {
 			t.Fatalf("%q: hosts=%v mutating=%v, want [example.com] mutating", cmd, hosts, mutating)
+		}
+	}
+}
+
+// TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts verifies that hosts
+// appearing only inside curl/curlie/wget request bodies or request headers do
+// not trigger false pre-mutation baseline blocks or record bogus read-only
+// baselines, while real destination URLs, proxies, multi-URL targets, nested
+// command substitutions, method-override headers, and ExtractTargets scope
+// extraction remain intact.
+func TestStatefulGuardIgnoresHTTPClientBodyAndHeaderHosts(t *testing.T) {
+	t.Parallel()
+	classify := func(command string) ([]string, bool) {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		return ClassifyHTTPAction("Bash", input, "", "")
+	}
+
+	mutatingOnlyTarget := []string{
+		// Body payload URLs in simple commands, pipelines, attached/clustered
+		// short flags, long data flags, JSON, form, and wrapped curl.
+		`curl -s -X POST http://10.250.3.40/wifi_settings -d 'url=http://127.0.0.1:8001/'`,
+		`curl -s -X POST http://10.250.3.40/wifi_settings -d 'url=http://127.0.0.1:8001/' | head -c 500`,
+		`curl -sSd 'url=http://127.0.0.1:8001/' http://10.250.3.40/wifi_settings`,
+		`curl -sSdurl=http://127.0.0.1:8001/ http://10.250.3.40/wifi_settings`,
+		`curl -s --data-raw '{"callback":"http://169.254.169.254/latest/meta-data/"}' http://10.250.3.40/api`,
+		`curl -s --data-urlencode='next=http://127.0.0.1:8001/' http://10.250.3.40/api`,
+		`curl -s --json '{"url":"http://127.0.0.1:8001/"}' http://10.250.3.40/api`,
+		`curl -s -F 'target=http://127.0.0.1:8001/' http://10.250.3.40/upload`,
+		`curl -s --expand-data='url=http://127.0.0.1:8001/' http://10.250.3.40/api`,
+		`timeout 10 curl -s -X POST http://10.250.3.40/api -d 'url=http://127.0.0.1:8001/'`,
+		`curlie -X POST http://10.250.3.40/api -d 'url=http://127.0.0.1:8001/'`,
+		// Header/metadata hosts alongside POST or X-HTTP-Method-Override.
+		`curl -s -X POST http://10.250.3.40/reset -H 'Host: internal.router' -H 'Origin: http://127.0.0.1:8001' -e 'http://127.0.0.1/ref' -A 'Probe (+http://127.0.0.1/)' -b 'next=http://127.0.0.1/' -d 'a=1'`,
+		`curl -s http://10.250.3.40/api -H 'X-HTTP-Method-Override: POST' -H 'Host: internal.router'`,
+		`curl -s --header='Host: internal.router' -X POST http://10.250.3.40/api`,
+		// Variable holding only the payload body is dropped; destination URL variable is kept
+		// when placed after options, behind --url, or with a fixed non-dash prefix.
+		`BODY='url=http://127.0.0.1:8001/'; TARGET='http://10.250.3.40/wifi_settings'; curl -s -X POST -d "$BODY" "$TARGET"`,
+		`BODY='url=http://127.0.0.1:8001/'; TARGET='http://10.250.3.40/wifi_settings'; curl -s -X POST --url "$TARGET" -d "$BODY"`,
+		`BODY='url=http://127.0.0.1:8001/'; ENDPOINT='wifi_settings'; curl -s -X POST "http://10.250.3.40/$ENDPOINT" -d "$BODY"`,
+		`BODY='url=http://127.0.0.1:8001/'; curl -s -X POST http://10.250.3.40/wifi_settings -d"$BODY"`,
+		`bash -c 'curl -s -X POST http://10.250.3.40/api -d "$1"' sh 'url=http://127.0.0.1:8001/'`,
+		// Stdin heredoc body fed via --data-binary @-.
+		"curl -s -X POST http://10.250.3.40/api --data-binary @- <<'EOF'\n{\"url\":\"http://127.0.0.1:8001/\"}\nEOF",
+		// wget / wget2 body and header options.
+		`wget -q --post-data 'url=http://127.0.0.1:8001/' --header 'Host: internal.router' --referer 'http://127.0.0.1/' -U 'Bot (+http://127.0.0.1/)' http://10.250.3.40/api`,
+		`wget2 --body-data='url=http://127.0.0.1:8001/' --header='Origin: http://127.0.0.1/' http://10.250.3.40/api`,
+		// Inside adb shell.
+		`adb shell "curl -s -X POST http://10.250.3.40/api -d 'url=http://127.0.0.1:8001/'"`,
+	}
+	for _, cmd := range mutatingOnlyTarget {
+		hosts, mutating := classify(cmd)
+		if !mutating || len(hosts) != 1 || hosts[0] != "10.250.3.40" {
+			t.Errorf("%s: hosts=%v mutating=%v, want [10.250.3.40] mutating=true", cmd, hosts, mutating)
+		}
+		// With a baseline only on 10.250.3.40, the mutation must succeed (not
+		// falsely demand a baseline on 127.0.0.1 / internal.router).
+		g := NewStatefulTargetGuard()
+		g.RecordBaseline("task-1", "10.250.3.40")
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": cmd})
+		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err != nil {
+			t.Errorf("%s: unexpectedly blocked with target baseline present: %v", cmd, err)
+		}
+	}
+
+	// Read-only curl with hosts only in headers or --url-query must stay
+	// read-only and must not record a bogus baseline for the header/query host.
+	readOnlyOnlyTarget := []string{
+		`curl -s http://10.250.3.40/page -H 'Referer: http://127.0.0.1:8001/' -H 'Host: internal.router'`,
+		`curl -s --url-query 'next=http://127.0.0.1:8001/' http://10.250.3.40/search`,
+		`curl -s --no-location -H 'Origin: http://127.0.0.1:8001' http://10.250.3.40/page`,
+	}
+	for _, cmd := range readOnlyOnlyTarget {
+		hosts, mutating := classify(cmd)
+		if mutating || len(hosts) != 1 || hosts[0] != "10.250.3.40" {
+			t.Errorf("%s: hosts=%v mutating=%v, want [10.250.3.40] mutating=false", cmd, hosts, mutating)
+		}
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": cmd})
+		RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+		if !g.HasBaseline("task-1", "10.250.3.40") || g.HasBaseline("task-1", "127.0.0.1") || g.HasBaseline("task-1", "internal.router") {
+			t.Errorf("%s: unexpected baselines recorded", cmd)
+		}
+	}
+
+	// Real destination hosts, proxies, multi-URL targets, nested $(...) inside
+	// -d, arguments after --, and wget -d (debug flag, not data) must all be kept.
+	mustKeepBoth := []struct {
+		cmd      string
+		want     []string
+		mutating bool
+	}{
+		{
+			cmd:      `curl -s -X POST http://10.250.3.40/a --url http://10.250.3.41/b -d 'url=http://127.0.0.1:8001/'`,
+			want:     []string{"10.250.3.40", "10.250.3.41"},
+			mutating: true,
+		},
+		{
+			cmd:      `curl -s -X POST http://10.250.3.40/a -d "$(curl -s http://10.250.3.41/token)"`,
+			want:     []string{"10.250.3.40", "10.250.3.41"},
+			mutating: true,
+		},
+		{
+			cmd:      `curl -s -X POST -x http://10.250.3.41:8080 http://10.250.3.40/a -d 'url=http://127.0.0.1:8001/'`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			cmd:      `curl -s -X POST -d 'url=http://127.0.0.1:8001/' -- http://10.250.3.40/a http://10.250.3.41/b`,
+			want:     []string{"10.250.3.40", "10.250.3.41"},
+			mutating: true,
+		},
+		{
+			cmd:      `wget -d http://10.250.3.40/a --header 'Host: internal.router' http://10.250.3.41/b`,
+			want:     []string{"10.250.3.40", "10.250.3.41"},
+			mutating: false,
+		},
+		{
+			// Variable reused in both destination and payload must be kept.
+			cmd:      `U='http://10.250.3.40/api'; curl -s -X POST "$U" -d "ref=$U"`,
+			want:     []string{"10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Unknown option fails closed (keeps body host conservatively).
+			cmd:      `curl --definitely-unknown-flag -X POST http://10.250.3.40/api -d 'url=http://127.0.0.1:8001/'`,
+			want:     []string{"10.250.3.40", "127.0.0.1"},
+			mutating: true,
+		},
+		{
+			// Non-literal value option whose expansion may be empty fails closed.
+			cmd:      `curl -o"$OUT" -d 'http://127.0.0.1:8001/' http://10.250.3.40/api`,
+			want:     []string{"127.0.0.1", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Attached empty expansion on a stripped short option can shift subsequent
+			// option boundaries (-d consumes -H, turning 10.250.3.41 into a URL).
+			cmd:      `EMPTY=; curl -d"$EMPTY" -H http://10.250.3.41/ http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Unquoted parameter expansion, brace expansion, and array expansion in a
+			// stripped option value can split into extra URL arguments at runtime.
+			cmd:      `BODY='x http://10.250.3.41/'; curl -d $BODY http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			cmd:      `curl -d {a,http://10.250.3.41/} http://10.250.3.40/ | cat`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			cmd:      `ARR=(x http://10.250.3.41/); curl -d "${ARR[@]}" http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Config heredoc inside adb shell must remain intact even when headers are filtered.
+			cmd:      "adb shell \"curl -K - -H 'X-Test: value' <<'EOF'\nurl=http://10.250.3.41/\nrequest=POST\nEOF\"",
+			want:     []string{"10.250.3.41"},
+			mutating: true,
+		},
+		{
+			// Non-body stdin consumers such as curl --variable ...@- must preserve heredocs.
+			cmd:      "curl --variable u@- --expand-url '{{u:trim}}' --data-binary @- <<'EOF'\nhttp://10.250.3.41/\nEOF",
+			want:     []string{"10.250.3.41"},
+			mutating: true,
+		},
+		{
+			// Destination variables passed through exec wrappers must stay live when the
+			// child curl command only filters body/header options.
+			cmd:      `U='http://10.250.3.41/'; find . -maxdepth 0 -exec sh -c "curl -d x '$U'" \;`,
+			want:     []string{"10.250.3.41"},
+			mutating: true,
+		},
+		{
+			cmd:      `U='http://10.250.3.41/'; find . -maxdepth 0 -exec curl -H 'X-Test: 1' "$U" \;`,
+			want:     []string{"10.250.3.41"},
+			mutating: false,
+		},
+		{
+			// Nested multi-word array expansion inside ${VAR:-"${ARR[@]}"} fails closed.
+			cmd:      `ARR=(x http://10.250.3.41/); BODY=; curl -d "${BODY:-"${ARR[@]}"}" http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Bare "-" prefix before expansion ("-$OPT") could become -d at runtime.
+			cmd:      `OPT=d; curl -X POST "-$OPT" -H http://10.250.3.41/ http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Unknown expanded word without a fixed non-dash prefix before a stripped
+			// option fails closed (OPT=-d shifts -H into body data).
+			cmd:      `OPT=-d; curl -X POST "$OPT" -H http://10.250.3.41/ http://10.250.3.40/`,
+			want:     []string{"10.250.3.41", "10.250.3.40"},
+			mutating: true,
+		},
+		{
+			// Here-string destinations supplying config/URLs directly or via read must be preserved.
+			cmd:      `curl -d a -K- <<< 'url=https://dest.com'`,
+			want:     []string{"dest.com"},
+			mutating: true,
+		},
+		{
+			cmd:      `wget --post-data=a -i - <<< https://dest.com`,
+			want:     []string{"dest.com"},
+			mutating: true,
+		},
+		{
+			cmd:      `read U <<< https://dest.com; curl -d x "$U"`,
+			want:     []string{"dest.com"},
+			mutating: true,
+		},
+		{
+			// eval with outer-expanded destination variable and live curl keeps U even
+			// after an earlier skipped preview on the same variable.
+			cmd:      `U='http://10.250.3.41/'; http --offline "$U" name=test; eval "curl -d x '$U'"`,
+			want:     []string{"10.250.3.41"},
+			mutating: true,
+		},
+	}
+	for _, tc := range mustKeepBoth {
+		hosts, mutating := classify(tc.cmd)
+		if mutating != tc.mutating {
+			t.Errorf("%s: mutating=%v, want %v", tc.cmd, mutating, tc.mutating)
+		}
+		if len(hosts) != len(tc.want) {
+			t.Errorf("%s: hosts=%v, want %v", tc.cmd, hosts, tc.want)
+			continue
+		}
+		gotSet := make(map[string]bool, len(hosts))
+		for _, h := range hosts {
+			gotSet[h] = true
+		}
+		for _, w := range tc.want {
+			if !gotSet[w] {
+				t.Errorf("%s: hosts=%v missing %q", tc.cmd, hosts, w)
+			}
+		}
+	}
+
+	// Verify missing baseline blocks for the preserved destination hosts above.
+	for _, tc := range []struct {
+		cmd  string
+		host string
+	}{
+		{"adb shell \"curl -K - -H 'X-Test: value' <<'EOF'\nurl=http://10.250.3.41/\nrequest=POST\nEOF\"", "10.250.3.41"},
+		{"curl --variable u@- --expand-url '{{u:trim}}' --data-binary @- <<'EOF'\nhttp://10.250.3.41/\nEOF", "10.250.3.41"},
+		{`U='http://10.250.3.41/'; find . -maxdepth 0 -exec sh -c "curl -d x '$U'" \;`, "10.250.3.41"},
+		{`curl -d a -K- <<< 'url=https://dest.com'`, "dest.com"},
+		{`wget --post-data=a -i - <<< https://dest.com`, "dest.com"},
+		{`read U <<< https://dest.com; curl -d x "$U"`, "dest.com"},
+	} {
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": tc.cmd})
+		if err := CheckStatefulTool(ctx, "Bash", input, "", ""); err == nil ||
+			!strings.Contains(err.Error(), tc.host) {
+			t.Errorf("%s: expected pre-mutation baseline block for %s, got %v", tc.cmd, tc.host, err)
+		}
+	}
+
+	// Verify read-only find -exec curl records the baseline for its destination variable.
+	{
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		input, _ := json.Marshal(map[string]string{"command": `U='http://10.250.3.41/'; find . -maxdepth 0 -exec curl -H 'X-Test: 1' "$U" \;`})
+		RecordStatefulReadOnly(ctx, "Bash", input, "", "")
+		if !g.HasBaseline("task-1", "10.250.3.41") {
+			t.Fatal("read-only find -exec curl did not record baseline for 10.250.3.41")
+		}
+	}
+
+	// Verify ExtractTargets (target-gate scope enforcement) is NOT weakened for
+	// Host headers or piped commands.
+	raw, _ := json.Marshal(map[string]string{
+		"command": `curl -s -X POST http://10.250.3.40/api -H 'Host: internal.router' -d 'url=http://127.0.0.1:8001/' | head -c 500`,
+	})
+	tgHosts := map[string]bool{}
+	for _, tgt := range ExtractTargets("Bash", raw) {
+		tgHosts[tgt.Host] = true
+	}
+	if !tgHosts["10.250.3.40"] || !tgHosts["127.0.0.1"] {
+		t.Fatalf("ExtractTargets scope behavior changed unexpectedly: got %v", tgHosts)
+	}
+}
+
+// TestInterceptorMatchShutdownRebootAnchoring exercises the real seeded
+// shutdown/reboot and destructive-system-command rules end-to-end through
+// Interceptor.Match (covering both raw and AST-decoded Bash subjects).
+func TestInterceptorMatchShutdownRebootAnchoring(t *testing.T) {
+	t.Parallel()
+	rules := []db.InterceptRule{
+		{
+			ID:          1,
+			Name:        "[built-in] Shutdown / reboot",
+			Enabled:     true,
+			Priority:    100,
+			MatchTarget: "tool_input",
+			MatchType:   "regex",
+			Pattern:     db.BuiltinShutdownRebootPattern(),
+			Action:      "deny",
+		},
+		{
+			ID:          2,
+			Name:        "[built-in] Destructive system commands",
+			Enabled:     true,
+			Priority:    100,
+			MatchTarget: "tool_input",
+			MatchType:   "regex",
+			Pattern:     db.BuiltinDestructiveSystemCommandsPattern(),
+			Action:      "deny",
+		},
+	}
+
+	for _, r := range rules {
+		if needles := extractRegexNeedles(r.Pattern); len(needles) == 0 {
+			t.Fatalf("%s lost regex prefilter needles", r.Name)
+		}
+		ic := New(nil)
+		ic.SetRulesForTest([]db.InterceptRule{r})
+
+		mustDeny := []string{
+			`reboot`,
+			`shutdown -h now`,
+			`eval reboot`,
+			`eval 'sudo /sbin/shutdown -h now'`,
+			`xargs reboot`,
+			`echo x | xargs -r /sbin/reboot`,
+			`/sbin/../sbin/reboot`,
+			`r''eboot`,
+			`true&reboot`,
+			`true|reboot`,
+			`sudo systemctl reboot`,
+			`bash -c 'reboot'`,
+			`env FOO="a b" reboot`,
+			`sudo FOO='a b' reboot`,
+			`ssh root@host reboot`,
+			`docker exec c reboot`,
+			`chroot /mnt reboot`,
+			`su root -c 'reboot'`,
+			`python3 -c "import os; os.system('reboot')"`,
+			`python3 -c 'import os; os.system(r"reboot")'`,
+			`timeout --signal TERM 10 reboot`,
+			`/usr/bin/time -o /tmp/power-command-time reboot`,
+			`command -- reboot`,
+			`ssh root@host -p 22 reboot`,
+			`kubectl exec pod -c app -- reboot`,
+			`adb reboot`,
+			`adb shell reboot`,
+			`sshpass -p x ssh h reboot`,
+			`strace reboot`,
+			`gosu root reboot`,
+			`screen -dm reboot`,
+			`script -c reboot`,
+			`parallel ::: reboot`,
+			`bash -c '! reboot'`,
+			`bash -c 'if reboot; then :; fi'`,
+			`bash -c '> /tmp/power-log reboot'`,
+			`sudo bash -c '! reboot'`,
+			`bash <<< reboot`,
+			`bash <<< 'reboot'`,
+			"bash <<'EOF'\n! reboot\nEOF",
+			`sudo bash <<< reboot`,
+			`eval '! reboot'`,
+			`systemctl start reboot.target --job-mode=replace-irreversibly --no-block`,
+			`systemctl isolate reboot.target`,
+			`trap reboot EXIT`,
+			`trap 'sudo reboot' EXIT`,
+			`trap -- '! reboot' EXIT`,
+			`echo reboot | bash`,
+			`printf 'reboot\n' | sh`,
+			`bash -c bash <<< reboot`,
+			`echo reboot | bash -c bash`,
+			`eval bash <<< reboot`,
+		}
+		for _, cmd := range mustDeny {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			dec, ok := ic.Match("Bash", raw)
+			if !ok || dec.Action != "deny" {
+				t.Errorf("%s missed Bash command %q: ok=%v action=%q", r.Name, cmd, ok, dec.Action)
+			}
+		}
+
+		// Truncated nested-shell decoding (>16 nested parses or >4 levels)
+		// must fail conservatively (ask with timeout=deny and HumanOnly on
+		// Match; deny on MatchBuiltin) rather than returning no match.
+		tooManyNested := strings.Repeat("sh -c ':'; ", 16) + "sh -c '! reboot'"
+		tooDeepNested := `sh -c 'sh -c "sh -c '\''sh -c \"sh -c ! reboot\"'\''"'`
+		for _, cmd := range []string{tooManyNested, tooDeepNested} {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			dec, ok := ic.Match("Bash", raw)
+			if !ok || (dec.Action != "deny" && (dec.Action != "ask" || dec.TimeoutAction != "deny" || !dec.HumanOnly)) {
+				t.Errorf("%s failed open on truncated nested command %q: ok=%v dec=%+v", r.Name, cmd, ok, dec)
+			}
+			if bdec, bok := ic.MatchBuiltin("Bash", raw); !bok || bdec.Action != "deny" {
+				t.Errorf("%s MatchBuiltin failed open on truncated nested command %q: ok=%v dec=%+v", r.Name, cmd, bok, bdec)
+			}
+		}
+
+		mustAllow := []string{
+			`curl -s -X POST http://10.250.3.40/wifi_chipset/reboot`,
+			`curl -s -X POST http://10.250.3.40/api -d '{"action":"reboot"}'`,
+			`curl -s -X POST http://10.250.3.40/api <<< '{"action":"reboot"}'`,
+			`curl -H 'Content-Type: application/json' --data '{"message":"\nreboot"}' https://example.com/api`,
+			`curl -s 'http://10.250.3.40/api?a=1&reboot=true'`,
+			`for k in reboot reset; do echo $k; done`,
+			`grep -E 'shutdown|reboot' /var/log/syslog`,
+			`grep reboot <<< reboot`,
+			`echo reboot | grep reboot`,
+			`systemctl status reboot.target`,
+			`trap 'echo reboot' EXIT`,
+			`trap - EXIT`,
+			`trap -p EXIT`,
+			`trap 0 2 15`,
+			`bash -c 'echo ok' <<< reboot`,
+			`bash script.sh <<< reboot`,
+			`bash -c 'curl -s http://10.250.3.40/wifi_chipset/reboot'`,
+			`eval 'curl http://10.250.3.40/wifi_chipset/reboot'`,
+			`xargs -I{} curl http://10.250.3.40/{}/reboot`,
+			strings.Repeat("sh -c ':'; ", 16) + "echo ok",
+		}
+		for _, cmd := range mustAllow {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			if dec, ok := ic.Match("Bash", raw); ok {
+				t.Errorf("%s falsely matched Bash command %q: %+v", r.Name, cmd, dec)
+			}
+		}
+	}
+}
+
+func TestStatefulGuardEvalMixedOuterAndBodyVarUseKeepsHost(t *testing.T) {
+	t.Parallel()
+	cmd := `U='http://10.250.3.41/'; eval "curl -d \"\$U\" '$U'"`
+	hosts, mut, _, ok, _, _, _, _ := classifyShellCommandWithBudget(cmd, 0, newRunnerExpansionBudget())
+	if !ok || !mut {
+		t.Fatalf("expected ok=true mutating=true for %q, got ok=%v mut=%v", cmd, ok, mut)
+	}
+	found := false
+	for _, h := range hosts {
+		if h == "10.250.3.41" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected 10.250.3.41 in hosts for %q, got %v", cmd, hosts)
+	}
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+	raw, _ := json.Marshal(map[string]string{"command": cmd})
+	if err := CheckStatefulTool(ctx, "Bash", raw, "", ""); err == nil ||
+		!strings.Contains(err.Error(), "10.250.3.41") {
+		t.Fatalf("expected pre-mutation baseline block for 10.250.3.41 on %q, got %v", cmd, err)
+	}
+}
+
+// A variable that is only printed, or sent in a header or a body, names no host
+// that the command changes. The same value in a URL, or on its way to another
+// program, still needs a baseline.
+//
+// AutoAR: with names that have a dot. One without is not counted beside another host
+// (autoar_named_hosts.go).
+func TestStatefulGuardIgnoresPrintedAndSentVariables(t *testing.T) {
+	t.Setenv(StatefulGuardEnv, "on")
+	const post = ` -X POST http://10.250.3.13:41300/login`
+	for _, c := range []struct {
+		cmd  string
+		want string // the host whose baseline is missing; empty when the call passes
+	}{
+		{`for h in "10.250.3.13:41300" "app.example.com:41300" "app.example.com" "127.0.0.1:41300"; do echo "=== Host: $h"; curl -s -m 10 -H "Host: $h" -o /tmp/r1` + post + `; done`, ""},
+		{`H=app.example.com:41300; echo "=== Host: $H"; curl -s -m 10 -H "Host: $H"` + post, ""},
+		{`for h in app.example.com:41300 http://app.example.com; do printf '%s\n' "$h"; curl -s --header "Host: $h" --data-urlencode "next=$h" -F "u=$h"` + post + `; done`, ""},
+
+		{`for h in app.example.com:41300; do echo "$h"; curl -s -H "Host: $h"` + post + `; curl -s -X POST "http://$h/login"; done`, "app.example.com"},
+		{`for h in http://app.example.com:41300; do echo "$h" | xargs curl -X POST; curl -s -H "Host: $h"` + post + `; done`, "app.example.com"},
+		{`for h in http://app.example.com:41300; do echo "url=$h" > c; curl -s -H "Host: $h" -K c` + post + `; done`, "app.example.com"},
+		{`for h in http://app.example.com:41300; do u=$(echo "$h"); curl -s -H "Host: $h"` + post + `; curl -X POST "$u"; done`, "app.example.com"},
+		{`for h in http://app.example.com:41300; do echo "$h"; curl -s -H "Host: $h"` + post + `; done | xargs curl -X POST`, "app.example.com"},
+		{`for h in http://app.example.com:41300; do echo "$h"; curl -s -x "$h" -H "Host: $h"` + post + `; done`, "app.example.com"},
+		{`echo() { curl -X POST "$1"; }; for h in http://app.example.com:41300; do echo "$h"; curl -s -H "Host: $h"` + post + `; done`, "app.example.com"},
+		{`for h in http://app.example.com:41300; do printf -v u %s "$h"; curl -s -H "Host: $h"` + post + `; curl -X POST "$u"; done`, "app.example.com"},
+		{`o=-vu; for h in http://app.example.com:41300; do printf "$o" %s "$h"; curl -s -H "Host: $h"` + post + `; curl -X POST "$u"; done`, "app.example.com"},
+		{`command exec > c; for h in http://app.example.com:41300; do echo "url=$h"; done; curl -s -K c` + post, "app.example.com"},
+		{`export H=http://app.example.com:41300; echo "$H"; ./post.sh; curl -s` + post, "app.example.com"},
+		{`curl -s --request-target http://app.example.com/login` + post, "app.example.com"},
+		{`curl -s --resolve admin.example.com:80:10.250.3.13 -X POST http://admin.example.com/login`, "admin.example.com"},
+	} {
+		g := NewStatefulTargetGuard()
+		ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-1", 1)
+		read, _ := json.Marshal(map[string]string{"command": "curl -s http://10.250.3.13:41300/login"})
+		RecordStatefulReadOnly(ctx, "Bash", read, "", "")
+		input, _ := json.Marshal(map[string]string{"command": c.cmd})
+		err := CheckStatefulTool(ctx, "Bash", input, "", "")
+		if c.want == "" && err != nil {
+			t.Errorf("%s: %v, want it to pass", c.cmd, err)
+		}
+		if c.want != "" && (err == nil || !strings.Contains(err.Error(), "baseline required for host "+c.want)) {
+			t.Errorf("%s: %v, want the missing baseline of %s", c.cmd, err, c.want)
 		}
 	}
 }

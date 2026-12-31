@@ -1,15 +1,23 @@
 ---
 name: bbot-recon
-description: "Invoke this skill when a hunt task needs breadth-first recon on an authorized target: subdomain enumeration, subdomain-takeover surface, archived URLs, parameter mining, IP/ASN enrichment, or when one-shot tools (subfinder, httpx, nuclei) would need manual piping between steps. Runs bbot (recursive event-graph scanner, installed in the image) under hard program-policy gates: passive zero-touch mode when scanners are banned, active modules only when the program allows them."
+description: "Invoke this skill when a hunt task needs breadth-first recon on an authorized target: subdomain enumeration, subdomain-takeover surface, archived URLs, parameter mining, IP/ASN enrichment, or when one-shot tools (subfinder, httpx, nuclei) would need manual piping between steps. Runs bbot (recursive event-graph scanner, installed in the panel image only; not shipped in isolated worker containers) under hard program-policy gates: passive zero-touch mode when scanners are banned, active modules only when the program allows them."
 ---
 
 # bbot-recon: recursive recon under program-policy gates
 
-bbot (blacklanternsecurity/bbot, AGPL-3.0 like ARTEX, pinned v3.0.2 at
+> **Worker image availability**: `bbot` is preinstalled in the panel image
+> (`Dockerfile`, pinned **v3.1.0** at `/usr/local/bin/bbot`, venv `/opt/bbot`),
+> **not** in isolated worker containers (`Dockerfile.worker`). Always check
+> `command -v bbot` first. If `bbot` is not installed (or passive third-party
+> hosts are blocked by the task egress proxy), do not try to install it; fall
+> back to native tools (`RawHTTP`, `ffuf`, `curl`, `python3`) and record the
+> limitation as a fact.
+
+bbot (blacklanternsecurity/bbot, AGPL-3.0 like ARTEX, pinned v3.1.0 at
 `/usr/local/bin/bbot`, venv `/opt/bbot`, module dependencies preinstalled in
-the image) chains every discovery into an event graph and emits structured
-JSON. Use it for breadth. Keep the single-purpose tools (subfinder, httpx,
-katana, ffuf, nuclei) when you need exact control over individual requests or
+the panel image) chains every discovery into an event graph and emits structured
+JSON. Use it for breadth when available. Keep the single-purpose tools (subfinder,
+httpx, katana, ffuf, nuclei) when you need exact control over individual requests or
 a single host. ffuf wordlists are bundled at `/opt/wordlists/` in the image
 (`./wordlists/` locally): `common.txt`, `api.txt`, `subdomains.txt`, `params.txt`.
 
@@ -37,7 +45,7 @@ a single host. ffuf wordlists are bundled at `/opt/wordlists/` in the image
    If a module still complains about a dependency, record it as unavailable
    and continue without it: runtime pip does not work under egress allowlists.
 
-## Modes and module sets (v3.0.2, all keyless)
+## Modes and module sets (v3.1.0, all keyless)
 
 **Mode P (passive, zero-touch)**: run with seeds only (`-s`, no `-t`) so
 nothing enters scope and no module contacts the target. Sources: `crt`,

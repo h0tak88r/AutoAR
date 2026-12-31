@@ -10,6 +10,7 @@ import (
 // port and status_code are INTEGER columns, so a value outside 32 bits must be
 // rejected while the DSL is compiled, not by the database when the query runs.
 func TestValidateDSLRejectsNumericValuesOutsideInt32(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"port", "status_code", "status"} {
 		for _, op := range []string{"=", "==", "!=", ">", ">=", "<", "<="} {
 			for _, value := range []string{"2147483647", "-2147483648"} {
@@ -33,6 +34,7 @@ func TestValidateDSLRejectsNumericValuesOutsideInt32(t *testing.T) {
 // more digits than 32 bits hold. company_id and task_id are BIGINT columns and
 // take the whole 64-bit range.
 func TestValidateDSLIntegerMessagesAndBigintFields(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{"abc", "1.5", "99999999999x"} {
 		want := "field port requires an integer value: " + value
 		if err := ValidateDSL("port=" + value); err == nil || err.Error() != want {

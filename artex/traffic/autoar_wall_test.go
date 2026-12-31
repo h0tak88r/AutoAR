@@ -31,6 +31,7 @@ func TestWallAnswersTheAgents(t *testing.T) {
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "fine") }))
 	defer other.Close()
 	tr, _, proxyURL := startProxy(t)
+	proxyURL = tr.PanelProxyURL()
 	now := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
 	tr.walls.mu.Lock()
 	tr.walls.now = func() time.Time { return now } // read under the lock

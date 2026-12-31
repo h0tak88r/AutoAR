@@ -1,4 +1,4 @@
-import { duplicateDictionaryKeys, literalTranslationKeys, preservesFormatting } from "./i18n-keys.mjs";
+import { duplicateDictionaryKeys, literalTranslationKeys, placeholders, preservesFormatting } from "./i18n-keys.mjs";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,13 +36,6 @@ for (const file of files) {
   for (const key of literalTranslationKeys(file, readFileSync(file, "utf8"))) {
     if (!calls.has(key)) calls.set(key, file.slice(root.length + 1));
   }
-}
-
-function placeholders(s) {
-  return [...s.matchAll(/\{(\w+)\}/g)]
-    .map((m) => m[1])
-    .sort()
-    .join(",");
 }
 
 const allKeys = new Set(dictionaries.flatMap(([, dict]) => Object.keys(dict)));

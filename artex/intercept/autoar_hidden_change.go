@@ -169,7 +169,7 @@ func (c shellReader) programHides(prog string, rest, words []callWord, redirs []
 			return pythonHidesChange(code)
 		}
 		for _, w := range rest { // -r and -M load what the code uses
-			code += "\n" + strings.TrimPrefix(strings.TrimPrefix(wordText(w), "-M"), "-r")
+			code += "\n" + strings.TrimPrefix(strings.TrimPrefix(callWordText(w), "-M"), "-r")
 		}
 		return scriptReachesOutRe.MatchString(quietRequireRe.ReplaceAllString(code, ""))
 	case prog == "source" || prog == ".":
@@ -179,16 +179,16 @@ func (c shellReader) programHides(prog string, rest, words []callWord, redirs []
 		}
 		return file != "activate" && !strings.HasSuffix(file, ".env")
 	case prog == "find":
-		return c.depth > 3 || slices.ContainsFunc(findExecChildren(rest), func(child []callWord) bool {
-			return shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
+		return c.depth > 3 || slices.ContainsFunc(findExecChildren(rest), func(child execChild) bool {
+			return shellReader{c.depth + 1, c.declared, c.options}.hides(child.words, nil)
 		})
 	case prog == "parallel":
 		children := parallelChildren(rest)
-		return c.depth > 3 || len(children) == 0 || slices.ContainsFunc(children, func(child []callWord) bool {
-			return shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
+		return c.depth > 3 || len(children) == 0 || slices.ContainsFunc(children, func(child execChild) bool {
+			return shellReader{c.depth + 1, c.declared, c.options}.hides(child.words, nil)
 		})
 	case prog == "awk" || prog == "gawk" || prog == "mawk":
-		return slices.ContainsFunc(rest, func(w callWord) bool { return awkRunsRe.MatchString(wordText(w)) })
+		return slices.ContainsFunc(rest, func(w callWord) bool { return awkRunsRe.MatchString(callWordText(w)) })
 	case prog == "openssl":
 		return len(rest) == 0 || rest[0].Value == "" || rest[0].Value == "s_client"
 	}
@@ -204,7 +204,7 @@ func (c shellReader) clientHides(prog string, rest []callWord, hiding []string) 
 		case w.word != nil && slices.ContainsFunc(collectParamRefs(w.word), func(name string) bool { return c.options[name] }):
 			return true
 		case !w.Literal:
-			if text := wordText(w); strings.HasPrefix(text, "-X") || strings.HasPrefix(text, "--request=") || strings.HasPrefix(text, "--method=") {
+			if text := callWordText(w); strings.HasPrefix(text, "-X") || strings.HasPrefix(text, "--request=") || strings.HasPrefix(text, "--method=") {
 				return true
 			}
 		case methodFlagRe.MatchString(w.Value) && i+1 < len(rest) && !rest[i+1].Literal,
@@ -220,7 +220,7 @@ func (c shellReader) clientHides(prog string, rest []callWord, hiding []string) 
 	return false
 }
 
-func wordText(w callWord) string {
+func callWordText(w callWord) string {
 	if !w.Literal && w.word != nil {
 		return renderWordUnquotedShallow(w.word)
 	}
@@ -239,7 +239,7 @@ func inlineCode(prog string, rest []callWord, redirs []*syntax.Redirect) (code s
 		switch {
 		case known && (v == "-"+string(flag) || shortBundleCarriesPayload(v, flag) || flag == 'e' && (v == "--eval" || v == "-p" && strings.HasPrefix(prog, "node"))):
 			if i+1 < len(rest) {
-				return given(wordText(rest[i+1]))
+				return given(callWordText(rest[i+1]))
 			}
 			return "", false
 		case known && flag == 'e' && strings.HasPrefix(v, "--eval="):

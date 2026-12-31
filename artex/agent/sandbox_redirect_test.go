@@ -12,6 +12,7 @@ import (
 )
 
 func TestSandboxRedirectCheck(t *testing.T) {
+	t.Parallel()
 	pol, err := sandbox.NewEgressPolicy("rc", []string{"allowed.example"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)

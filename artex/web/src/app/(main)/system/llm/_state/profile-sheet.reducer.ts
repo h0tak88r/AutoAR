@@ -62,7 +62,7 @@ export type ProfileForm = {
   streaming: boolean;
   /** Per-reply output cap; 0 = not sent. */
   maxTokens: string;
-  /** Which field name carries the cap; the "none" sentinel = max_tokens. */
+  /** Which field name carries the cap; the unset sentinel = max_tokens. */
   maxTokensField: string;
   /** Per-request HTTP timeout in seconds; 0 = inherit server limits, -1 = no timeout. */
   requestTimeout: string;

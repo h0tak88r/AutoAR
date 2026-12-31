@@ -941,9 +941,17 @@ func mergeArchivedFindingTaskOptions(live, archived []FindingTaskOption) []Findi
 // full Markdown report), or nil when no row has that id. Unlike the list queries
 // it also selects `report` — that column is only needed on the detail page.
 func (d *DB) GetFinding(id int64) (*DBFinding, error) {
+	return d.GetFindingContext(context.Background(), id)
+}
+
+// GetFindingContext is GetFinding honoring ctx cancellation and deadlines.
+func (d *DB) GetFindingContext(ctx context.Context, id int64) (*DBFinding, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	f := &DBFinding{}
 	var aidsJSON string
-	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
+	err := d.QueryRowContext(ctx, `SELECT `+findingSelectCols+`, COALESCE(f.report, '')
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(
@@ -967,26 +975,37 @@ func (d *DB) GetFinding(id int64) (*DBFinding, error) {
 // Deleting the node cascades its edges + node_assets and nulls any activity
 // referencing it. Returns rows affected (0 = no finding with that id).
 func (d *DB) DeleteFinding(id int64) (n int64, err error) {
-	err = d.WithEvidenceTx(context.Background(), func(tx *sql.Tx) error {
-		if err := LockFindingEvidenceTx(tx, id, nil); err != nil {
-			if errors.Is(err, ErrFindingNotFound) {
-				return nil
-			}
-			return err
-		}
-		var nodeID sql.NullInt64
-		if err := tx.QueryRow(`DELETE FROM findings WHERE id=$1 RETURNING node_id`, id).Scan(&nodeID); err != nil {
-			return err
-		}
-		if nodeID.Valid {
-			if _, err := tx.Exec(`DELETE FROM exploration_nodes WHERE id=$1 AND kind='finding'`, nodeID.Int64); err != nil {
-				return err
-			}
-		}
-		n = 1
-		return nil
+	ctx := context.Background()
+	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		n, err = d.deleteFindingTx(ctx, tx, id)
+		return err
 	})
 	return
+}
+
+// AutoAR: without the original's DeleteFindings, which deletes many at once.
+func (d *DB) deleteFindingTx(ctx context.Context, tx *sql.Tx, id int64) (int64, error) {
+	if err := LockFindingEvidenceTx(tx, id, nil); err != nil {
+		if errors.Is(err, ErrFindingNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	var nodeID sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `DELETE FROM findings WHERE id=$1 RETURNING node_id`, id).Scan(&nodeID); err != nil {
+		return 0, err
+	}
+	if nodeID.Valid {
+		// Legacy triage may have left a capability-proved goal met.
+		if err := reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64, d.decoyTrafficChecker()); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM exploration_nodes WHERE id=$1 AND kind='finding'`, nodeID.Int64); err != nil {
+			return 0, err
+		}
+	}
+	return 1, nil
 }
 
 // DeleteFindingsByTask removes all findings rows of a task. The originating

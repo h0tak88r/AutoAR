@@ -1,4 +1,4 @@
-import { createTrafficPageState, trafficPageReducer } from "./traffic-page.reducer.ts";
+import { createTrafficPageState, normalizeTrafficTaskId, trafficPageReducer } from "./traffic-page.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -9,6 +9,7 @@ test("debounce applies every input trimmed and resets to the first page", () => 
   const s = reduce([
     { type: "pagination/pageChanged", page: 3 },
     input("host", " example.test "),
+    input("taskId", " 0042 "),
     input("respMax", "1024 "),
     input("since", "2026-06-01T08:00:00"),
     input("until", "2026-06-01T09:00:00"),
@@ -17,6 +18,7 @@ test("debounce applies every input trimmed and resets to the first page", () => 
   assert.deepEqual(s.filters.applied, {
     host: "example.test",
     query: "",
+    taskId: "42",
     body: "",
     path: "",
     respMin: "",
@@ -42,6 +44,7 @@ test("debounce with unchanged trimmed values returns the same state", () => {
 test("clearing advanced filters keeps host/query and resets the page only if something applied", () => {
   const filtered = reduce([
     input("host", "a.test"),
+    input("taskId", "42"),
     input("body", "token"),
     input("since", "2026-06-01T08:00:00"),
     input("until", "2026-06-01T09:00:00"),
@@ -51,6 +54,8 @@ test("clearing advanced filters keeps host/query and resets the page only if som
   ]);
   const cleared = trafficPageReducer(filtered, { type: "advancedFiltersCleared" });
   assert.equal(cleared.filters.applied.host, "a.test");
+  assert.equal(cleared.filters.input.taskId, "");
+  assert.equal(cleared.filters.applied.taskId, "");
   assert.equal(cleared.filters.input.body, "");
   assert.equal(cleared.filters.applied.body, "");
   for (const slice of [cleared.filters.input, cleared.filters.applied]) {
@@ -65,6 +70,44 @@ test("clearing advanced filters keeps host/query and resets the page only if som
   const s = trafficPageReducer(pending, { type: "advancedFiltersCleared" });
   assert.equal(s.filters.input.path, "");
   assert.equal(s.pagination.page, 3);
+});
+
+test("task ID filters preserve exact int64 values and refuse malformed or out-of-range input", () => {
+  for (const [raw, normalized] of [
+    ["", ""],
+    [" 00042 ", "42"],
+    ["0", "0"],
+    ["9223372036854775807", "9223372036854775807"],
+    ["9223372036854775808", null],
+    ["99999999999999999999", null],
+    ["-1", null],
+    ["1.5", null],
+    ["1e3", null],
+    ["x42", null],
+    ["12 34", null],
+  ]) {
+    assert.equal(normalizeTrafficTaskId(raw), normalized);
+  }
+  const applied = reduce([input("taskId", "42"), { type: "filtersDebounced" }]);
+  const invalid = reduce([input("taskId", "43x"), { type: "filtersDebounced" }], applied);
+  assert.equal(invalid.filters.input.taskId, "43x");
+  assert.equal(invalid.filters.applied.taskId, "42");
+  const cleared = reduce([input("taskId", ""), { type: "filtersDebounced" }], invalid);
+  assert.equal(cleared.filters.applied.taskId, "");
+});
+
+test("changing a task filter resets the page and the checked flows", () => {
+  const previous = reduce([
+    input("taskId", "21"),
+    { type: "filtersDebounced" },
+    { type: "pagination/pageChanged", page: 2 },
+    { type: "flowsSelectionChanged", ids: ["old"], checked: true },
+  ]);
+  const typed = reduce([input("taskId", "42")], previous);
+  assert.equal(typed.selection.size, 1);
+  const filtered = reduce([{ type: "filtersDebounced" }], typed);
+  assert.equal(filtered.pagination.page, 0);
+  assert.equal(filtered.selection.size, 0);
 });
 
 test("previous/next page clamp like the old functional updaters", () => {
@@ -82,42 +125,30 @@ test("previous/next page clamp like the old functional updaters", () => {
   assert.equal(trafficPageReducer(first, { type: "previousPageRequested" }), first);
 });
 
-test("detail lifecycle: loading resets the tab, stream exchanges open on Stream", () => {
+test("stream exchanges open on Stream once loaded", () => {
   const s = reduce([
-    { type: "inspectorChanged", patch: { tab: "replay" } },
-    { type: "detailLoadStarted" },
-    { type: "detailLoaded", detail: { req: "r", resp: "", stream_kind: "websocket" } },
-    { type: "detailLoadFinished" },
+    { type: "inspectorChanged", patch: { tab: "request" } },
+    { type: "detailLoaded", streamKind: "websocket" },
   ]);
   assert.equal(s.inspector.tab, "stream");
-  assert.equal(s.inspector.loading, false);
-  const plain = reduce([{ type: "detailLoadStarted" }, { type: "detailLoaded", detail: { req: "r", resp: "" } }]);
+  const plain = reduce([{ type: "detailLoaded" }]);
   assert.equal(plain.inspector.tab, "request");
-  const cleared = reduce([{ type: "inspectorChanged", patch: { tab: "response" } }, { type: "detailCleared" }], s);
-  assert.equal(cleared.inspector.tab, "request");
-  assert.equal(cleared.inspector.detail, null);
 });
 
-test("delete success clears selection, refetches from the first page; filter mode keeps picked hosts", () => {
+test("delete success returns to the first page; filter mode keeps picked hosts", () => {
   const base = reduce([
-    { type: "inspectorChanged", patch: { selected: { id: "x" } } },
     { type: "hostPickerChanged", patch: { selected: ["a"] } },
     { type: "hostPickerChanged", patch: { open: true } },
     { type: "pagination/pageChanged", page: 3 },
     { type: "deleteRequested", mode: "filter" },
-    { type: "request/started", key: "delete" },
   ]);
   const byFilter = trafficPageReducer(base, { type: "deleteSucceeded", mode: "filter" });
   assert.equal(byFilter.deleteMode, null);
-  assert.equal(byFilter.requests.delete.pending, true);
-  assert.equal(byFilter.inspector.selected, null);
   assert.equal(byFilter.pagination.page, 0);
-  assert.equal(byFilter.list.reloadTick, base.list.reloadTick + 1);
   assert.deepEqual(byFilter.hostPicker.selected, ["a"]);
   assert.equal(byFilter.hostPicker.open, true);
 
   const byHosts = trafficPageReducer(base, { type: "deleteSucceeded", mode: "selected" });
   assert.deepEqual(byHosts.hostPicker.selected, []);
   assert.equal(byHosts.hostPicker.open, false);
-  assert.equal(reduce([{ type: "request/finished", key: "delete" }], byHosts).requests.delete.pending, false);
 });

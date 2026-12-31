@@ -153,40 +153,37 @@ LIMIT $5`,
 	}, nil)
 }
 
-// DigestBatchDue reports whether the channel has accumulated a due batch: there are
-// pending deliveries, and the **oldest one** has reached the digest period in age.
-//
-// The decision is based on the oldest delivery's age rather than the wall clock: a freshly
-// created channel does not immediately emit a one-item "digest" just because it aligned to
-// an hour boundary, and a long-backlogged batch does not wait yet another round.
-//
-// Separate from ClaimDigestBatch because the semantics differ: this function only answers
-// "should it send", while claiming takes **all** of the channel's pending rows (including
-// those not yet of age) — otherwise one period would be split into multiple messages and
-// the digest would be pointless.
+// DigestBatchDue is a read-only preflight so idle ticks don't lock a batch.
+// A live lease or a retry in backoff cannot start a new digest. The claim
+// rechecks the age under lock, since another dispatcher can get there first.
 func (d *DB) DigestBatchDue(ctx context.Context, channelID int64, minAge time.Duration) (bool, error) {
 	var due bool
 	err := d.QueryRowContext(ctx, `SELECT EXISTS (
   SELECT 1 FROM notification_deliveries d
   JOIN notification_channels c ON c.id = d.channel_id
-  WHERE d.channel_id = $1 AND d.state IN ($2,$3) AND c.enabled
-  GROUP BY d.channel_id
-  HAVING min(d.created_at) <= now() - make_interval(secs => $4)
-)`, channelID, NotifyStatePending, NotifyStateSending, int64(minAge.Seconds())).Scan(&due)
+  WHERE d.channel_id = $1 AND d.state IN ($2,$3) AND d.next_attempt_at <= now()
+    AND c.enabled AND c.mode = $4
+    AND d.created_at <= now() - make_interval(secs => $5)
+)`, channelID, NotifyStatePending, NotifyStateSending, NotifyModeDigest, minAge.Seconds()).Scan(&due)
 	return due, err
 }
 
-// ClaimDigestBatch claims the channel's currently due pending deliveries as one digest
-// batch, at most MaxDigestBatchSize rows per batch.
+// ClaimDigestBatch claims eligible deliveries without waiting for a digest period.
+func (d *DB) ClaimDigestBatch(ctx context.Context, channelID int64, limit int, lease time.Duration) ([]*NotificationDelivery, error) {
+	return d.ClaimDueDigestBatch(ctx, channelID, limit, lease, 0)
+}
+
+// ClaimDueDigestBatch includes fresh deliveries only if a claimable delivery
+// in this batch has reached minAge. Exhausted leases still go to claimDeliveries
+// for retirement, but cannot make a fresh batch due.
 //
 // All deliveries in one batch share a batch_id, using the smallest id in the set as the
 // batch number (stable, readable, no extra sequence needed). Retries use COALESCE to keep
 // the original batch number, so "these N went out together" stays true across retries.
 //
-// Takes the first N rows by ascending id rather than random rows: the earliest-produced
-// deliveries go out first, so under a backlog there is no starvation where "new findings
-// go first and old findings queue forever".
-func (d *DB) ClaimDigestBatch(ctx context.Context, channelID int64, limit int, lease time.Duration) ([]*NotificationDelivery, error) {
+// Prioritize rows that have reached minAge before applying the limit. Concurrent
+// transactions can give an older delivery a larger ID. Return the batch in ID order.
+func (d *DB) ClaimDueDigestBatch(ctx context.Context, channelID int64, limit int, lease, minAge time.Duration) ([]*NotificationDelivery, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -204,13 +201,23 @@ func (d *DB) ClaimDigestBatch(ctx context.Context, channelID int64, limit int, l
 		limit = MaxDigestBatchSize
 	}
 	out, err := d.claimDeliveries(ctx, lease, claimQuery{
-		sql: `SELECT dd.id, dd.attempts FROM notification_deliveries dd
-JOIN notification_channels c ON c.id = dd.channel_id
-WHERE dd.channel_id = $1 AND dd.state IN ($2,$3) AND dd.next_attempt_at <= now() AND c.enabled
-ORDER BY dd.id
-FOR UPDATE OF dd SKIP LOCKED
-LIMIT $4`,
-		args: []any{channelID, NotifyStatePending, NotifyStateSending, limit},
+		sql: `WITH candidates AS (
+  SELECT dd.id, dd.attempts, dd.created_at <= now() - make_interval(secs => $7) AS mature
+  FROM notification_deliveries dd
+  JOIN notification_channels c ON c.id = dd.channel_id
+  WHERE dd.channel_id = $1 AND dd.state IN ($2,$3) AND dd.next_attempt_at <= now()
+    AND c.enabled AND c.mode = $4
+  ORDER BY mature DESC, dd.id
+  FOR UPDATE OF dd SKIP LOCKED
+  LIMIT $5
+)
+SELECT id, attempts FROM candidates
+WHERE attempts >= $6 OR EXISTS (
+  SELECT 1 FROM candidates
+  WHERE attempts < $6 AND mature
+)
+ORDER BY id`,
+		args: []any{channelID, NotifyStatePending, NotifyStateSending, NotifyModeDigest, limit, MaxNotifyAttempts, minAge.Seconds()},
 	}, func(tx *sql.Tx, ids []int64) error {
 		batchID := ids[0]
 		for _, id := range ids {
@@ -318,7 +325,8 @@ func loadDeliveriesTx(ctx context.Context, tx *sql.Tx, ids []int64) ([]*Notifica
 //
 // CompleteDeliveries records the sent prefix and refunds the unsent tail of a
 // segmented digest in one statement. A crash cannot commit just the prefix.
-func (d *DB) CompleteDeliveries(ctx context.Context, ids []int64, leaseUntil time.Time, delivered int) error {
+// note is kept with the sent rows, for a message some recipients did not get.
+func (d *DB) CompleteDeliveries(ctx context.Context, ids []int64, leaseUntil time.Time, delivered int, note string) error {
 	if delivered <= 0 || delivered > len(ids) {
 		return fmt.Errorf("invalid delivered count %d for %d deliveries", delivered, len(ids))
 	}
@@ -329,12 +337,12 @@ func (d *DB) CompleteDeliveries(ctx context.Context, ids []int64, leaseUntil tim
 	_, err := d.ExecContext(ctx, `UPDATE notification_deliveries d
 SET state = CASE WHEN item.pos <= $2 THEN $3 ELSE $4 END,
     sent_at = CASE WHEN item.pos <= $2 THEN now() ELSE NULL END,
-    last_error = CASE WHEN item.pos <= $2 THEN '' ELSE $5 END,
+    last_error = CASE WHEN item.pos <= $2 THEN $8 ELSE $5 END,
     attempts = CASE WHEN item.pos <= $2 THEN d.attempts ELSE GREATEST(d.attempts-1, 0) END,
     next_attempt_at = CASE WHEN item.pos <= $2 THEN d.next_attempt_at ELSE now() END
 FROM unnest($1::bigint[]) WITH ORDINALITY AS item(id, pos)
 WHERE d.id=item.id AND d.state=$6 AND d.next_attempt_at=$7`,
-		ids, delivered, NotifyStateSent, NotifyStatePending, reason, NotifyStateSending, leaseUntil)
+		ids, delivered, NotifyStateSent, NotifyStatePending, reason, NotifyStateSending, leaseUntil, truncateNotifyError(note))
 	return err
 }
 
@@ -437,8 +445,13 @@ JOIN notification_events e ON e.id = d.event_id`+where, args...).Scan(&total); e
 // truncateNotifyError truncates an error message to the length the column accepts.
 // Channel response bodies can be very long (especially when a generic webhook hits a
 // self-hosted service); not truncating would bloat the history list payload.
+//
+// It also cleans text PostgreSQL refuses (NUL, invalid UTF-8), such as a response
+// body in another encoding: a result that cannot be stored leaves the delivery
+// unfinished, and it is sent again.
 func truncateNotifyError(msg string) string {
 	const max = 500
+	msg = utf8Clean(msg)
 	if len(msg) <= max {
 		return msg
 	}

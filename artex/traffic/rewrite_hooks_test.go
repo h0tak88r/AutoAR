@@ -73,7 +73,7 @@ func OnResponse(req *Request, resp *Response) error {
 	}
 	tr.SetTamperHooks(hs)
 
-	pURL, _ := url.Parse(tr.ProxyAddr())
+	pURL, _ := url.Parse(tr.PanelProxyURL())
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pURL)}}
 	req, _ := http.NewRequest(http.MethodPost, target.URL+"/api/item", strings.NewReader(`{"tampered":false}`))
 	req.Header.Set("Content-Type", "application/json")

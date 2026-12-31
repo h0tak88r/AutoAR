@@ -6,6 +6,7 @@ import (
 )
 
 func TestOOBPassiveSignalIsHighCausalLeadAndEnveloped(t *testing.T) {
+	t.Parallel()
 	sig := PassiveSignalSummary{
 		Key:  "OOB_INTERACTION_CONFIRMED|app.example.test|POST|/search|ex-origin-1",
 		Kind: "OOB_INTERACTION_CONFIRMED", Severity: "high",
@@ -43,6 +44,7 @@ func TestOOBPassiveSignalIsHighCausalLeadAndEnveloped(t *testing.T) {
 }
 
 func TestWorkerTrafficBlockMentionsOOBProbe(t *testing.T) {
+	t.Parallel()
 	block := workerTrafficBlock(true)
 	for _, want := range []string{"oob_probe", "OOB_INTERACTION_CONFIRMED", "origin_exchange_id"} {
 		if !strings.Contains(block, want) {

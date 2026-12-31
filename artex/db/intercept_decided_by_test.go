@@ -8,6 +8,7 @@ import (
 // The actor whitelist is enforced in Go (there is no SQL CHECK). It must reject
 // before touching the database, so this runs without Postgres.
 func TestResolveInterceptRejectsUnknownActor(t *testing.T) {
+	t.Parallel()
 	d := &DB{}
 	for _, actor := range []string{"", "unknown", "Human", "admin"} {
 		if ok, err := d.ResolveIntercept(1, "allowed", "allow", "fixture", actor); err == nil || ok {

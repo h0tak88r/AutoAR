@@ -40,19 +40,29 @@ const OwnerUser = "artex-owner"
 // taskUser is traffic.TaskMarkerUser. Its password is "<task id>.<signature>".
 const taskUser = "artex-task"
 
+// panelUser is traffic.PanelMarkerUser. Its password is a signature.
+const panelUser = "artex-panel"
+
 // OwnerProxyURL returns the recording proxy's URL raw with the hunt or chat that uses
 // it. A URL that carries the signed mark of a task keeps it, so that the exchange is
-// recorded for the task too. raw is returned unchanged when neither is known.
+// recorded for the task too. The signature of a panel URL stays behind the owner: the
+// recording proxy lets nobody in without one. raw is returned unchanged when neither is known.
 func OwnerProxyURL(raw, taskID string, conversationID int64) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return raw
 	}
-	var owner string
+	var owner, panel string
 	switch signed, _ := u.User.Password(); {
 	case u.User.Username() == taskUser:
 		owner = signed
+	case u.User.Username() == panelUser:
+		panel = "." + signed
 	case u.User != nil:
+		return raw
+	}
+	switch {
+	case owner != "":
 	case taskID != "":
 		owner = "task-" + taskID
 	case conversationID > 0:
@@ -61,7 +71,7 @@ func OwnerProxyURL(raw, taskID string, conversationID int64) string {
 	if owner == "" {
 		return raw
 	}
-	u.User = url.UserPassword(OwnerUser, owner)
+	u.User = url.UserPassword(OwnerUser, owner+panel)
 	return u.String()
 }
 
@@ -76,6 +86,7 @@ func OwnerOf(proxyAuthorization string) string {
 // ParseOwner splits what OwnerOf returned.
 func ParseOwner(owner string) (taskID string, conversationID int64) {
 	if raw, ok := strings.CutPrefix(owner, "chat-"); ok {
+		raw, _, _ = strings.Cut(raw, ".") // the signature
 		conversationID, _ = strconv.ParseInt(raw, 10, 64)
 		return "", conversationID
 	}

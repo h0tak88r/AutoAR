@@ -20,6 +20,7 @@ func (f fakeGlobalProxyReader) GetSetting(key string) (string, bool, error) {
 }
 
 func TestManagerLoadGlobalProxyErrorFailsClosed(t *testing.T) {
+	t.Parallel()
 	dbErr := errors.New("dial tcp 127.0.0.1:5432: connect: connection refused")
 	m := &Manager{globalProxy: "http://user:s3cr3t@proxy.corp:3128"}
 
@@ -48,6 +49,7 @@ func TestManagerLoadGlobalProxyErrorFailsClosed(t *testing.T) {
 }
 
 func TestManagerLoadGlobalProxyUnsetClearsToDirect(t *testing.T) {
+	t.Parallel()
 	m := &Manager{globalProxy: "http://old.corp:3128"}
 	if err := m.loadGlobalProxy(fakeGlobalProxyReader{}); err != nil {
 		t.Fatalf("loadGlobalProxy(unset) = %v, want nil", err)
@@ -61,6 +63,7 @@ func TestManagerLoadGlobalProxyUnsetClearsToDirect(t *testing.T) {
 }
 
 func TestManagerLoadGlobalProxyValidTrimsWhitespace(t *testing.T) {
+	t.Parallel()
 	m := &Manager{}
 	raw := "  http://user:s3cr3t@proxy.corp:3128  "
 	want := "http://user:s3cr3t@proxy.corp:3128"
@@ -76,6 +79,7 @@ func TestManagerLoadGlobalProxyValidTrimsWhitespace(t *testing.T) {
 }
 
 func TestManagerLoadGlobalProxyNilStoreFailsClosed(t *testing.T) {
+	t.Parallel()
 	m := &Manager{}
 	if err := m.loadGlobalProxy(nil); err == nil {
 		t.Fatal("loadGlobalProxy(nil) returned nil, want error")

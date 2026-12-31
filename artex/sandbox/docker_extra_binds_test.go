@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -256,6 +257,8 @@ func TestWorkerExtraBindsUnsetIsNil(t *testing.T) {
 // ARTEX_NEVER_CIDRS); the egress net must resolve with a subnet or ensureTask
 // aborts before the worker is created.
 func ensureTaskBindsHandler(mounts []mountPair, workerBinds *[]string) http.HandlerFunc {
+	var netMu sync.Mutex
+	createdNets := map[string]map[string]any{}
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
@@ -267,8 +270,23 @@ func ensureTaskBindsHandler(mounts []mountPair, workerBinds *[]string) http.Hand
 				"IPAM":   map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}}},
 			}})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/networks/"):
-			w.WriteHeader(http.StatusNotFound) // force ensureNetwork to create
+			name := strings.TrimPrefix(r.URL.Path, "/networks/")
+			netMu.Lock()
+			spec, ok := createdNets[name]
+			netMu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound) // force ensureNetwork to create
+				return
+			}
+			_ = json.NewEncoder(w).Encode(spec)
 		case r.Method == http.MethodPost && r.URL.Path == "/networks/create":
+			var spec map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&spec)
+			if name, _ := spec["Name"].(string); name != "" {
+				netMu.Lock()
+				createdNets[name] = spec
+				netMu.Unlock()
+			}
 			_, _ = w.Write([]byte("{}"))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/connect"):
 			w.WriteHeader(http.StatusNoContent)

@@ -16,6 +16,7 @@ import (
 
 // Pure parameter validation: runs without Postgres.
 func TestInterceptFilterParamsDecidedBy(t *testing.T) {
+	t.Parallel()
 	for _, actor := range []string{"", "human", "rule", "model", "system"} {
 		filter, err := interceptFilterParams(url.Values{"decided_by": {actor}})
 		if err != nil || filter.DecidedBy != actor {

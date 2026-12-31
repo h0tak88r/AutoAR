@@ -31,6 +31,7 @@ func (p captureUsageProvider) Complete(ctx context.Context, req llm.CompletionRe
 }
 
 func TestCaptureRunPersistsUsageOnProviderFailure(t *testing.T) {
+	t.Parallel()
 	wantErr := errors.New("provider failed after reporting usage")
 	provider := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
 		// Follow the iterator protocol: stop immediately after yield returns false; never call it again.
@@ -57,6 +58,7 @@ func TestCaptureRunPersistsUsageOnProviderFailure(t *testing.T) {
 }
 
 func TestCaptureRunPersistsUsageOnCancellation(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{})
 	provider := captureUsageProvider{stream: func(ctx context.Context, yield func(llm.StreamEvent, error) bool) {
 		// Follow the iterator protocol: stop immediately after yield returns false; never call it again.

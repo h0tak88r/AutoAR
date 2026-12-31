@@ -28,11 +28,11 @@ func (c *exactHostConn) QueryContext(_ context.Context, query string, _ []driver
 	c.c.queries = append(c.c.queries, query)
 	switch {
 	case strings.Contains(query, "FROM task_scope_egress"):
-		return &exactHostRows{cols: []string{"kind", "value"}}, nil
+		return &exactHostRows{cols: []string{"kind", "value", "port"}}, nil
 	case strings.Contains(query, "SELECT CASE WHEN kind"):
 		return &exactHostRows{
-			cols: []string{"kind", "value"},
-			rows: [][]driver.Value{{"exact_host", "API.Example.COM."}},
+			cols: []string{"kind", "value", "port"},
+			rows: [][]driver.Value{{"exact_host", "API.Example.COM.", int64(0)}},
 		}, nil
 	case strings.Contains(query, "SELECT kind, COALESCE(domain,'')"):
 		return &exactHostRows{
@@ -62,6 +62,7 @@ func (r *exactHostRows) Next(dest []driver.Value) error {
 }
 
 func TestExactHostScopeSupport(t *testing.T) {
+	t.Parallel()
 	if !taskScopeAllowedForTurbo(nil, "exact_host", "api.example.com", "", "", nil) {
 		t.Fatal("exact_host should be allowed for Turbo when no block rules match")
 	}

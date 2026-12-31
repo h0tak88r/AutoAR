@@ -26,6 +26,7 @@ func (p *reviewCaptureProvider) Complete(ctx context.Context, req llm.Completion
 
 // Assert the actual model request, rather than merely the envelope helper.
 func TestReviewCompletionSendsCurrentCallWithoutHistory(t *testing.T) {
+	t.Parallel()
 	ctx := intercept.WithReviewContext(t.Context(), "/tmp/review-fixture", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: "clean up this test's files"})
 	ctx, trace := intercept.WithTrace(ctx, "GLOBAL_OVERVIEW_SENTINEL", []db.InterceptContextEntry{
 		{Kind: "tool_use", Tool: "Write", ToolUseID: "created", Text: `{"path":"probe.txt"}`},

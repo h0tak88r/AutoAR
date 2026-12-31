@@ -18,6 +18,7 @@ func woken(wake <-chan struct{}) bool {
 }
 
 func TestWakeWorkers(t *testing.T) {
+	t.Parallel()
 	var none *ExplorationStore
 	none.WakeWorkers() // a task without a store
 

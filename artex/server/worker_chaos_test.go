@@ -12,6 +12,7 @@ import (
 )
 
 func TestChaosConcurrentDoubleCancel(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		e := NewEngine(nil)
 		task := e.execContextFor(t.Context(), "t1")

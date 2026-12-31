@@ -47,7 +47,7 @@ export function CachePolicyPreview({ input, enabled }: { input: LLMPolicyInput; 
       aria-label={t("Provider & cache behavior")}
       aria-live="polite"
     >
-      <h3 className="font-medium">{t("Provider & cache behavior")}</h3>
+      <h3 className="font-semibold text-sm">{t("Provider & cache behavior")}</h3>
       <p className="mt-1 text-muted-foreground text-xs">
         {t("Preview of these settings; changes take effect after saving.")}
       </p>

@@ -338,6 +338,7 @@ WHERE task_id=$1 AND status='pending' AND target_key='203.0.113.7:8080'`, task.I
 // mentions a URL would ask for an approval. A tool added to these sets has to
 // be added to the gate's list of tools without a target.
 func TestHostToolsDeclareNoTarget(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	var tools []actool.CoreTool
 	tools = append(tools, s.orchestrationTools()...)

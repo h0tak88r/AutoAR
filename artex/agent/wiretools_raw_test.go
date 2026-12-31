@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +29,7 @@ func (f *fakeTransportRecorder) ObserveTransportError(taskID, method, rawURL str
 }
 
 func TestRawHTTPToolRawWireSequenceRecordsEveryResponse(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +104,7 @@ func TestRawHTTPToolRawWireSequenceRecordsEveryResponse(t *testing.T) {
 }
 
 func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +141,7 @@ func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
 }
 
 func TestRawHTTPToolRejectsOversizedSequence(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
 	requests := make([]map[string]any, 5)
@@ -154,11 +159,12 @@ func TestRawHTTPToolRejectsOversizedSequence(t *testing.T) {
 }
 
 func TestRawHTTPToolRejectsTopLevelOptionsWithRequests(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
 	in, _ := json.Marshal(map[string]any{
-		"requests":   []map[string]any{{"url": "http://127.0.0.1:1/x", "method": "GET"}},
-		"timeout_ms": 100,
+		"requests": []map[string]any{{"url": "http://127.0.0.1:1/x", "method": "GET"}},
+		"url":      "http://127.0.0.1:1/other",
 	})
 	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
 	if err != nil {
@@ -169,7 +175,73 @@ func TestRawHTTPToolRejectsTopLevelOptionsWithRequests(t *testing.T) {
 	}
 }
 
+func TestRawHTTPToolAllowsTopLevelTimeoutWithRequestsAndDesync(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			time.Sleep(400 * time.Millisecond)
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	rec := &fakeWireRecorder{}
+	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+
+	in, _ := json.Marshal(map[string]any{
+		"timeout_ms": 15000,
+		"requests": []map[string]any{
+			{"url": srv.URL + "/a", "method": "GET"},
+			{"url": srv.URL + "/b", "method": "GET"},
+		},
+	})
+	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("requests with top-level timeout_ms failed: %s", res.Flatten())
+	}
+
+	// Verify top-level timeout_ms propagates to nested requests when unset.
+	inSlow, _ := json.Marshal(map[string]any{
+		"timeout_ms": 80,
+		"requests": []map[string]any{
+			{"url": srv.URL + "/slow", "method": "GET"},
+		},
+	})
+	start := time.Now()
+	resSlow, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, inSlow, &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resSlow.IsError || time.Since(start) >= 350*time.Millisecond {
+		t.Fatalf("expected propagated timeout_ms=80 to fail fast, got isError=%v after %s: %s", resSlow.IsError, time.Since(start), resSlow.Flatten())
+	}
+
+	// desync_probe with top-level timeout_ms must not fail with a shape conflict.
+	inDesync, _ := json.Marshal(map[string]any{
+		"timeout_ms": 20000,
+		"desync_probe": map[string]any{
+			"carrier":  map[string]any{"url": "", "method": "GET"},
+			"smuggled": map[string]any{"url": srv.URL + "/s", "method": "GET"},
+			"follower": map[string]any{"url": srv.URL + "/f", "method": "GET"},
+		},
+	})
+	resDesync, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, inDesync, &actool.ToolContext{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(resDesync.Flatten(), "not both") {
+		t.Fatalf("desync_probe with top-level timeout_ms hit shape conflict: %s", resDesync.Flatten())
+	}
+	if !strings.Contains(resDesync.Flatten(), "carrier url is required") {
+		t.Fatalf("expected carrier url error after passing shape check, got: %s", resDesync.Flatten())
+	}
+}
+
 func TestRaceHTTPRejectsRawWireInH2Mode(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
 	in, _ := json.Marshal(map[string]any{
@@ -189,6 +261,7 @@ func TestRaceHTTPRejectsRawWireInH2Mode(t *testing.T) {
 }
 
 func TestRecordingWireURLUsesRawTargetPath(t *testing.T) {
+	t.Parallel()
 	req := wire.RawHTTPRequest{
 		URL:     "http://app.example.test:8080/declared",
 		RawWire: []byte("POST /actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n"),
@@ -262,6 +335,7 @@ func TestRawHTTPToolNotifiesTransportFailure(t *testing.T) {
 }
 
 func TestWireURLPreservesAbsoluteFormPathWithoutQuery(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		raw  string
 		want string

@@ -153,6 +153,7 @@ func TestTrafficReplayRouteEndToEnd(t *testing.T) {
 }
 
 func TestGetTrafficExposesRewriteStats(t *testing.T) {
+	t.Parallel()
 	// Traffic disabled: rewrite object still present with zero counters.
 	sOff := &Server{m: &Manager{}}
 	wOff := httptest.NewRecorder()

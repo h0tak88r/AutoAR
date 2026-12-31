@@ -14,6 +14,7 @@
 #
 # Needs helm, kubeconform and go (HELM and KUBECONFORM override the first
 # two). OUT keeps the rendered files and logs (default: a temporary directory).
+# HELM_CHECK_JOBS bounds parallel workers (default: 4; 1 runs sequentially).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -35,6 +36,11 @@ caps caps-ipv4 "$(printf '"34.%d.0.0/20",' 0 1 2 3 4 5 6 7 | sed 's/,$//')" "$(p
 caps caps-ipv6 "$(printf '"fd00:%d::/48",' 0 1 2 3 4 5 6 | sed 's/,$//'),\"34.0.0.0/20\"" "$(printf '"fd01::%d/128",' 1 2 3 4 5 6 7 8 | sed 's/,$//')"
 HELM=${HELM:-helm}
 KUBECONFORM=${KUBECONFORM:-kubeconform}
+HELM_CHECK_JOBS=${HELM_CHECK_JOBS:-4}
+if [[ ! $HELM_CHECK_JOBS =~ ^[1-9][0-9]*$ ]]; then
+	echo "FAIL: HELM_CHECK_JOBS must be a positive integer (got '$HELM_CHECK_JOBS')" >&2
+	exit 2
+fi
 mkdir -p "$OUT/req" "$OUT/kc-cache"
 rm -f "$OUT"/req/*.json "$OUT"/check-*.log
 # The chart needs 1.31+; the newest minor kubeconform has schemas for.
@@ -48,22 +54,79 @@ failed=0
 fail() { echo "FAIL: $*"; failed=$((failed + 1)); }
 render() { "$HELM" template rel "$CHART" -n artex "$@"; }
 
-echo "== lint, render and schema-check each value set"
-for set in "${SETS[@]}"; do
-	f=$VALUES/$set.yaml
-	"$HELM" lint --strict "$CHART" -f "$f" >"$OUT/lint-$set.log" 2>&1 || fail "helm lint $set: $(tail -5 "$OUT/lint-$set.log")"
-	for v in "${VERSIONS[@]}"; do
-		r=$OUT/$set-$v.yaml
-		if ! render -f "$f" --kube-version "$v" >"$r" 2>"$r.err"; then
-			fail "render $set $v: $(cat "$r.err")"
-			continue
+# Bounded worker pool: each task writes stdout/stderr to $JOBDIR/<id>.out,
+# its exit status to $JOBDIR/<id>.rc, and one line per failure to
+# $JOBDIR/<id>.fails so callers replay logs and sum failures deterministically
+# without mutating parent-shell variables inside subshells.
+JOBDIR=$(mktemp -d)
+cleanup_jobs() {
+	local pid pgid
+	while IFS= read -r pid; do
+		if [ -n "$pid" ]; then
+			pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+			if [ "$pgid" = "$pid" ]; then
+				kill -TERM -- "-$pid" 2>/dev/null || true
+			else
+				kill -TERM "$pid" 2>/dev/null || true
+			fi
 		fi
-		render -f "$f" --kube-version "$v" | cmp -s - "$r" || fail "render $set $v: output differs between two runs"
+	done < <(jobs -pr 2>/dev/null || true)
+	wait 2>/dev/null || true
+	rm -rf "$JOBDIR"
+}
+trap cleanup_jobs EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+POOL_IDS=()
+pool_running=0
+pool_reset() {
+	POOL_IDS=()
+}
+task_fail() {
+	local fails_file=$1
+	shift
+	echo "FAIL: $*"
+	if ! printf '1\n' >>"$fails_file"; then
+		echo "FAIL: failed to record failure in $fails_file" >&2
+		return 1
+	fi
+}
+task_lint() {
+	local fails=$1 set=$2
+	local f="$VALUES/$set.yaml"
+	if ! "$HELM" lint --strict "$CHART" -f "$f" >"$OUT/lint-$set.log" 2>&1; then
+		task_fail "$fails" "helm lint $set: $(tail -5 "$OUT/lint-$set.log")" || return 1
+	fi
+	return 0
+}
+task_render() {
+	local fails=$1 set=$2 v=$3
+	local f="$VALUES/$set.yaml"
+	local r="$OUT/$set-$v.yaml"
+	if ! render -f "$f" --kube-version "$v" >"$r" 2>"$r.err"; then
+		task_fail "$fails" "render $set $v: $(cat "$r.err")" || return 1
+		return 0
+	fi
+	: >"$JOBDIR/rendered-$set-$v.ok" || return 1
+	if ! render -f "$f" --kube-version "$v" | cmp -s - "$r"; then
+		task_fail "$fails" "render $set $v: output differs between two runs" || return 1
+	fi
+	return 0
+}
+task_kubeconform_version() {
+	local fails=$1 v=$2
+	local cache="$OUT/kc-cache/$v"
+	mkdir -p "$cache" || return 1
+	local set r ok try fail_rc=0
+	for set in "${SETS[@]}"; do
+		[ -f "$JOBDIR/rendered-$set-$v.ok" ] || continue
+		r="$OUT/$set-$v.yaml"
 		# kubeconform retries each download itself; a schema it still could
 		# not fetch is fetched again on the next try (the cache keeps the rest).
 		ok=0
 		for try in 1 2 3; do
-			if "$KUBECONFORM" -strict -summary -kubernetes-version "$v" -cache "$OUT/kc-cache" \
+			if "$KUBECONFORM" -strict -summary -kubernetes-version "$v" -cache "$cache" \
 				-schema-location "$SCHEMAS/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json" \
 				"$r" >"$r.kc" 2>&1; then
 				ok=1
@@ -72,23 +135,183 @@ for set in "${SETS[@]}"; do
 			grep -qE 'failed downloading schema|error while downloading schema' "$r.kc" || break
 			[ "$try" = 3 ] || sleep $((try * 10))
 		done
-		[ "$ok" = 1 ] || fail "kubeconform $set $v: $(grep -v '^Summary' "$r.kc" | head -5)"
-		echo "$set $v: $(tail -1 "$r.kc")"
+		{
+			if [ "$ok" != 1 ]; then
+				task_fail "$fails" "kubeconform $set $v: $(grep -v '^Summary' "$r.kc" | head -5)" || fail_rc=1
+			fi
+			echo "$set $v: $(tail -1 "$r.kc")"
+		} >"$JOBDIR/kc-$set-$v.out" || fail_rc=1
 	done
+	return "$fail_rc"
+}
+task_build_chartcheck() {
+	go build -C "$ROOT/deploy/helm/test/chartcheck" -o "$OUT/chartcheck" .
+}
+task_refuse() {
+	local fails=$1 name=$2 want=$3
+	shift 3
+	if render "$@" >/dev/null 2>"$OUT/refuse-$name.err"; then
+		task_fail "$fails" "$name: rendered" || return 1
+	elif grep -qF -- "$want" "$OUT/refuse-$name.err"; then
+		echo "refused: $name"
+	else
+		task_fail "$fails" "$name: refused for another reason: $(head -c 300 "$OUT/refuse-$name.err")" || return 1
+	fi
+	return 0
+}
+task_chartcheck_env() {
+	local name=$1 rendered=$2 service_ip=$3
+	"$OUT/chartcheck" env "$rendered" artex "$service_ip" >"$OUT/req/$name-env.json"
+}
+task_chartcheck() {
+	local fails=$1 set=$2
+	local flag=()
+	if [[ $set == *+svcout ]]; then flag=(-svcout); fi
+	if "$OUT/chartcheck" check "${flag[@]}" "$OUT/${set%+svcout}-1.31.0.yaml" "$VALUES/${set%+svcout}.yaml" "$OUT/req/$set-requests.json" >"$OUT/check-$set.log" 2>&1; then
+		echo "$set: $(tail -1 "$OUT/check-$set.log")"
+	else
+		task_fail "$fails" "chartcheck $set: $(grep -E '^FAIL|^panic' "$OUT/check-$set.log" | head -20; tail -1 "$OUT/check-$set.log")" || return 1
+	fi
+	return 0
+}
+_pool_dispatch() {
+	local fn=$1 fails_file=$2
+	shift 2
+	case "$fn" in
+		lint) task_lint "$fails_file" "$@" ;;
+		render) task_render "$fails_file" "$@" ;;
+		kc) task_kubeconform_version "$fails_file" "$@" ;;
+		build) task_build_chartcheck ;;
+		refuse) task_refuse "$fails_file" "$@" ;;
+		env) task_chartcheck_env "$@" ;;
+		check) task_chartcheck "$fails_file" "$@" ;;
+		*) echo "unknown task: $fn" >&2; return 1 ;;
+	esac
+}
+_pool_worker_cleanup() {
+	local sig_rc=$1
+	local worker_pid=$BASHPID
+	local pgid jpid
+	trap '' TERM INT
+	pgid=$(ps -o pgid= -p "$worker_pid" 2>/dev/null | tr -d ' ' || true)
+	if [ "$pgid" = "$worker_pid" ]; then
+		kill -TERM -- "-$worker_pid" 2>/dev/null || true
+	fi
+	if command -v pkill >/dev/null 2>&1; then
+		pkill -TERM -P "$worker_pid" 2>/dev/null || true
+	fi
+	while IFS= read -r jpid; do
+		if [ -n "$jpid" ]; then
+			if command -v pkill >/dev/null 2>&1; then
+				pkill -TERM -P "$jpid" 2>/dev/null || true
+			fi
+			kill -TERM "$jpid" 2>/dev/null || true
+		fi
+	done < <(jobs -p 2>/dev/null || true)
+	wait 2>/dev/null || true
+	exit "$sig_rc"
+}
+_pool_exec() {
+	local id=$1 fn=$2
+	shift 2
+	local out="$JOBDIR/$id.out"
+	local rc_file="$JOBDIR/$id.rc"
+	local fails_file="$JOBDIR/$id.fails"
+	local rc=0 child
+	set +m
+	trap - EXIT
+	trap '_pool_worker_cleanup 130' INT
+	trap '_pool_worker_cleanup 143' TERM
+	: >"$fails_file"
+	_pool_dispatch "$fn" "$fails_file" "$@" >"$out" 2>&1 &
+	child=$!
+	wait "$child" || rc=$?
+	printf '%d\n' "$rc" >"$rc_file"
+}
+pool_run() {
+	local id=$1
+	shift
+	POOL_IDS+=("$id")
+	while [ "$pool_running" -ge "$HELM_CHECK_JOBS" ]; do
+		wait -n || true
+		pool_running=$((pool_running - 1))
+	done
+	set -m
+	_pool_exec "$id" "$@" </dev/null &
+	set +m
+	pool_running=$((pool_running + 1))
+}
+pool_wait_all() {
+	while [ "$pool_running" -gt 0 ]; do
+		wait -n || true
+		pool_running=$((pool_running - 1))
+	done
+}
+pool_replay() {
+	local id=$1
+	local out="$JOBDIR/$id.out"
+	local rc_file="$JOBDIR/$id.rc"
+	local fails_file="$JOBDIR/$id.fails"
+	local n=0 rc=""
+	if [ -s "$out" ]; then
+		cat "$out"
+	fi
+	if [ -f "$fails_file" ]; then
+		while IFS= read -r _; do
+			n=$((n + 1))
+		done <"$fails_file"
+		failed=$((failed + n))
+	fi
+	if [ ! -f "$rc_file" ]; then
+		fail "task $id did not finish cleanly"
+	else
+		IFS= read -r rc <"$rc_file" || rc=1
+		if [ "$rc" != "0" ]; then
+			fail "task $id failed with exit status $rc"
+		fi
+	fi
+}
+
+echo "== lint, render and schema-check each value set"
+pool_reset
+for set in "${SETS[@]}"; do
+	pool_run "lint-$set" lint "$set"
+	for v in "${VERSIONS[@]}"; do
+		pool_run "render-$set-$v" render "$set" "$v"
+	done
+done
+pool_wait_all
+
+# Run one kubeconform worker per Kubernetes version against its own cache
+# directory ($OUT/kc-cache/$v) so concurrent processes never race on cache
+# writes while still reusing every downloaded schema across all value sets.
+# Build chartcheck in the same wave so 7 version jobs + 1 build saturate a
+# 4-worker pool cleanly.
+pool_reset
+pool_run "build-chartcheck" build
+for v in "${VERSIONS[@]}"; do
+	pool_run "kc-$v" kc "$v"
+done
+pool_wait_all
+
+for set in "${SETS[@]}"; do
+	pool_replay "lint-$set"
+	for v in "${VERSIONS[@]}"; do
+		pool_replay "render-$set-$v"
+		if [ -f "$JOBDIR/kc-$set-$v.out" ]; then
+			cat "$JOBDIR/kc-$set-$v.out"
+		fi
+	done
+done
+for v in "${VERSIONS[@]}"; do
+	pool_replay "kc-$v"
 done
 
 echo "== inputs the chart refuses"
 refuse() {
-	local name=$1 want=$2
-	shift 2
-	if render "$@" >/dev/null 2>"$OUT/refuse-$name.err"; then
-		fail "$name: rendered"
-	elif grep -qF -- "$want" "$OUT/refuse-$name.err"; then
-		echo "refused: $name"
-	else
-		fail "$name: refused for another reason: $(head -c 300 "$OUT/refuse-$name.err")"
-	fi
+	pool_run "refuse-$1" refuse "$@"
 }
+pool_reset
 M=(-f "$VALUES/minimal.yaml")
 refuse defaults 'minItems'
 refuse kube130 'incompatible with Kubernetes v1.30' "${M[@]}" --kube-version 1.30.9
@@ -123,27 +346,66 @@ nine=$(printf '"10.%d.0.0/16",' 1 2 3 4 5 6 7 8 9)
 refuse cluster-cidrs-9 'maxItems' "${M[@]}" --set-json "sandbox.clusterCIDRs=[${nine%,}]"
 refuse api-cidrs-9 'maxItems' "${M[@]}" --set-json "networkPolicy.apiServerCIDRs=[${nine%,}]"
 refuse denied-cidrs-9 'maxItems' "${M[@]}" --set-json "sandbox.proxyDeniedCIDRs=[${nine%,}]"
+pool_wait_all
+for id in "${POOL_IDS[@]}"; do
+	pool_replay "$id"
+done
 
 echo "== admission policies against the requests the backend makes"
-go build -C "$ROOT/deploy/helm/test/chartcheck" -o "$OUT/chartcheck" .
+build_rc=1
+if [ -f "$JOBDIR/build-chartcheck.rc" ]; then
+	IFS= read -r build_rc <"$JOBDIR/build-chartcheck.rc" || build_rc=1
+fi
+if [ "$build_rc" -ne 0 ]; then
+	if [ -s "$JOBDIR/build-chartcheck.out" ]; then
+		cat "$JOBDIR/build-chartcheck.out" >&2
+	fi
+	exit "$build_rc"
+fi
+pool_reset
 for set in "${SETS[@]}"; do
-	"$OUT/chartcheck" env "$OUT/$set-1.31.0.yaml" artex "${SERVICE_IP[$set]}" >"$OUT/req/$set-env.json"
+	pool_run "env-$set" env "$set" "$OUT/$set-1.31.0.yaml" "${SERVICE_IP[$set]}"
 done
 # A Service IP outside both CIDR lists: the backend adds it to ARTEX_NEVER_CIDRS
 # and the policies refuse its egress proxy pods (fail closed).
-"$OUT/chartcheck" env "$OUT/minimal-1.31.0.yaml" artex 192.0.2.10 >"$OUT/req/minimal+svcout-env.json"
+pool_run "env-minimal+svcout" env minimal+svcout "$OUT/minimal-1.31.0.yaml" 192.0.2.10
+pool_wait_all
+for id in "${POOL_IDS[@]}"; do
+	env_rc=1
+	if [ -f "$JOBDIR/$id.rc" ]; then
+		IFS= read -r env_rc <"$JOBDIR/$id.rc" || env_rc=1
+	fi
+	if [ "$env_rc" -ne 0 ]; then
+		if [ -s "$JOBDIR/$id.out" ]; then
+			cat "$JOBDIR/$id.out" >&2
+		fi
+		exit "$env_rc"
+	fi
+done
 (cd "$ROOT" && ARTEX_CHART_CHECK_DIR=$OUT/req go test ./sandbox -run '^TestKubeChartRequests$' -count=1 -v) >"$OUT/requests.log" 2>&1 || true
 if ! grep -q '^--- PASS: TestKubeChartRequests ' "$OUT/requests.log"; then
 	fail "TestKubeChartRequests did not pass: $(tail -20 "$OUT/requests.log")"
 fi
+# Schedule the heaviest CIDR-cap sets first so they do not form a long tail
+# on the last worker slot, then replay results in canonical SETS order.
+CHECK_ORDER=()
 for set in "${SETS[@]}" minimal+svcout; do
-	flag=()
-	if [[ $set == *+svcout ]]; then flag=(-svcout); fi
-	if "$OUT/chartcheck" check "${flag[@]}" "$OUT/${set%+svcout}-1.31.0.yaml" "$VALUES/${set%+svcout}.yaml" "$OUT/req/$set-requests.json" >"$OUT/check-$set.log" 2>&1; then
-		echo "$set: $(tail -1 "$OUT/check-$set.log")"
-	else
-		fail "chartcheck $set: $(grep -E '^FAIL|^panic' "$OUT/check-$set.log" | head -20; tail -1 "$OUT/check-$set.log")"
+	if [[ $set == caps-* ]]; then
+		CHECK_ORDER+=("$set")
 	fi
+done
+for set in "${SETS[@]}" minimal+svcout; do
+	if [[ $set != caps-* ]]; then
+		CHECK_ORDER+=("$set")
+	fi
+done
+pool_reset
+for set in "${CHECK_ORDER[@]}"; do
+	pool_run "check-$set" check "$set"
+done
+pool_wait_all
+for set in "${SETS[@]}" minimal+svcout; do
+	pool_replay "check-$set"
 done
 
 echo "== $failed failed (logs in $OUT)"

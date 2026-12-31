@@ -12,6 +12,7 @@ import (
 // dialled, by name or by address. With the gate off it dials the allowed
 // address, never the name. Without an allowed address it dials nothing.
 func TestPinnedDialerDirectAtDialsOnlyTheComparedAddress(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		gateOff bool

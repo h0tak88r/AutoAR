@@ -15,6 +15,7 @@ import (
 )
 
 func TestBuildRaceBucketsMinorityFirstAndDispersion(t *testing.T) {
+	t.Parallel()
 	var attempts []RawHTTPResult
 	for i := 0; i < 158; i++ {
 		attempts = append(attempts, RawHTTPResult{
@@ -93,6 +94,7 @@ func scriptConnServer(t *testing.T, total int, respond func(n int, data []byte) 
 }
 
 func TestRaceHTTPMultiRoundsAndBetweenRounds(t *testing.T) {
+	t.Parallel()
 	addr, closeFn := scriptConnServer(t, 5, func(_ int, _ []byte) string {
 		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 	})
@@ -116,6 +118,7 @@ func TestRaceHTTPMultiRoundsAndBetweenRounds(t *testing.T) {
 }
 
 func TestRaceHTTPBetweenSendCheckFailureIsNotTransportError(t *testing.T) {
+	t.Parallel()
 	addr, closeFn := scriptConnServer(t, 3, func(_ int, _ []byte) string {
 		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 	})
@@ -141,6 +144,7 @@ func TestRaceHTTPBetweenSendCheckFailureIsNotTransportError(t *testing.T) {
 }
 
 func TestRaceHTTPTotalRequestCap(t *testing.T) {
+	t.Parallel()
 	dialed := 0
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialed++
@@ -168,6 +172,7 @@ func TestRaceHTTPTotalRequestCap(t *testing.T) {
 }
 
 func TestWireResponseShapeDechunksBeforeSkeleton(t *testing.T) {
+	t.Parallel()
 	headers := []Header{{Name: "Content-Type", Value: "application/json"}, {Name: "Transfer-Encoding", Value: "chunked"}}
 	a := RawHTTPResult{StatusCode: 200, Headers: headers, Body: []byte("7\r\n{\"a\":1}\r\n0\r\n\r\n")}
 	b := RawHTTPResult{StatusCode: 200, Headers: headers, Body: []byte("7\r\n{\"b\":1}\r\n0\r\n\r\n")}
@@ -184,6 +189,7 @@ func TestWireResponseShapeDechunksBeforeSkeleton(t *testing.T) {
 }
 
 func TestNormalizeDesyncPartRejectsSchemeLessRelativeURL(t *testing.T) {
+	t.Parallel()
 	carrier := RawHTTPRequest{Method: "POST", URL: "http://127.0.0.1:9/car", Body: []byte("x")}
 	req := DesyncProbeRequest{
 		Carrier:  carrier,
@@ -196,6 +202,7 @@ func TestNormalizeDesyncPartRejectsSchemeLessRelativeURL(t *testing.T) {
 }
 
 func TestCompileDesyncProbeExactFramingAndVHosts(t *testing.T) {
+	t.Parallel()
 	carrier := RawHTTPRequest{
 		Method: "POST", URL: "http://127.0.0.1:9/car",
 		Headers: []Header{{Name: "Host", Value: "internal.vhost.invalid"}, {Name: "X-Carrier", Value: "1"}},
@@ -259,6 +266,7 @@ func TestCompileDesyncProbeExactFramingAndVHosts(t *testing.T) {
 }
 
 func TestDesyncProbeRawWireFollowerConnectsToCarrierAuthority(t *testing.T) {
+	t.Parallel()
 	addr, closeFn := scriptConnServer(t, 2, func(n int, _ []byte) string {
 		base := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nbase"
 		if n == 0 {
@@ -300,6 +308,7 @@ func TestDesyncProbeRawWireFollowerConnectsToCarrierAuthority(t *testing.T) {
 }
 
 func TestDesyncProbePinnedVHostAndFollowerDeviation(t *testing.T) {
+	t.Parallel()
 	var dialAddrs []string
 	var mu sync.Mutex
 	addr, closeFn := scriptConnServer(t, 3, func(n int, data []byte) string {
@@ -351,11 +360,13 @@ func TestDesyncProbePinnedVHostAndFollowerDeviation(t *testing.T) {
 }
 
 func TestCompileDesyncProbeValidation(t *testing.T) {
+	t.Parallel()
 	baseCarrier := RawHTTPRequest{Method: "POST", URL: "http://127.0.0.1:9/car", Body: []byte("x")}
 	baseSmuggled := RawHTTPRequest{Method: "GET", URL: "/admin"}
 	baseFollower := RawHTTPRequest{Method: "GET", URL: "/witness"}
 
 	t.Run("variants_exceeds_max", func(t *testing.T) {
+		t.Parallel()
 		variants := append(append([]string(nil), DefaultDesyncVariants...), DesyncCLTE)
 		_, err := CompileDesyncProbe(DesyncProbeRequest{
 			Carrier: baseCarrier, Smuggled: baseSmuggled, Follower: baseFollower, Variants: variants,
@@ -366,6 +377,7 @@ func TestCompileDesyncProbeValidation(t *testing.T) {
 	})
 
 	t.Run("carrier_raw_wire_rejected", func(t *testing.T) {
+		t.Parallel()
 		carrier := baseCarrier
 		carrier.RawWire = []byte("POST /car HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\nx")
 		_, err := CompileDesyncProbe(DesyncProbeRequest{
@@ -377,6 +389,7 @@ func TestCompileDesyncProbeValidation(t *testing.T) {
 	})
 
 	t.Run("head_vs_non_head_mismatch_rejected", func(t *testing.T) {
+		t.Parallel()
 		_, err := CompileDesyncProbe(DesyncProbeRequest{
 			Carrier:  baseCarrier,
 			Smuggled: RawHTTPRequest{Method: "HEAD", URL: "/admin"},
@@ -407,6 +420,7 @@ func TestCompileDesyncProbeValidation(t *testing.T) {
 }
 
 func TestDesyncProbeSendCheckPostDialAndAbortsRemainingVariants(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -525,7 +539,9 @@ func (c *scriptedReadConn) LocalAddr() net.Addr              { return &net.TCPAd
 func (c *scriptedReadConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
 
 func TestReadDesyncResponsesSlowFollowerAndPartialErrorPropagation(t *testing.T) {
+	t.Parallel()
 	t.Run("slow_follower_beyond_idle_window_succeeds", func(t *testing.T) {
+		t.Parallel()
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -573,6 +589,7 @@ func TestReadDesyncResponsesSlowFollowerAndPartialErrorPropagation(t *testing.T)
 	})
 
 	t.Run("mid_body_error_preserves_partial_and_propagates", func(t *testing.T) {
+		t.Parallel()
 		dials := 0
 		dial := func(ctx context.Context, network, target string) (net.Conn, error) {
 			dials++
@@ -614,6 +631,7 @@ func TestReadDesyncResponsesSlowFollowerAndPartialErrorPropagation(t *testing.T)
 	})
 
 	t.Run("follower_timeout_propagates_with_transport_error", func(t *testing.T) {
+		t.Parallel()
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -667,6 +685,7 @@ func TestReadDesyncResponsesSlowFollowerAndPartialErrorPropagation(t *testing.T)
 }
 
 func TestSetCookieNamesSkipsMalformedWithoutEquals(t *testing.T) {
+	t.Parallel()
 	got := setCookieNames([]Header{
 		{Name: "Set-Cookie", Value: "good=1; Path=/"},
 		{Name: "Set-Cookie", Value: "malformed-secret-value"},
@@ -681,6 +700,7 @@ func TestSetCookieNamesSkipsMalformedWithoutEquals(t *testing.T) {
 }
 
 func TestWireResponseShapeDechunksBareLFChunks(t *testing.T) {
+	t.Parallel()
 	headers := []Header{{Name: "Content-Type", Value: "application/json"}, {Name: "Transfer-Encoding", Value: "chunked"}}
 	lf := RawHTTPResult{StatusCode: 200, Headers: headers, Body: []byte("7\n{\"a\":1}\n0\n\n")}
 	plain := RawHTTPResult{StatusCode: 200, Headers: []Header{{Name: "Content-Type", Value: "application/json"}}, Body: []byte(`{"a":1}`)}
@@ -704,6 +724,7 @@ func (c *closeHookConn) Close() error {
 }
 
 func TestRaceHTTPCancelsBetweenRounds(t *testing.T) {
+	t.Parallel()
 	addr, closeFn := scriptConnServer(t, 6, func(_ int, _ []byte) string {
 		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 	})
@@ -752,6 +773,7 @@ func TestRaceHTTPCancelsBetweenRounds(t *testing.T) {
 }
 
 func TestApplyRaceBodyBudgetCapsRetainedBody(t *testing.T) {
+	t.Parallel()
 	chunk := bytes.Repeat([]byte("a"), 600)
 	attempts := []RawHTTPResult{
 		{StatusCode: 200, Body: append([]byte(nil), chunk...), ResponseBody: append([]byte(nil), chunk...)},

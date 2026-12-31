@@ -12,6 +12,7 @@ import (
 // not exploitable on its own, but it advertised cross-origin access on an
 // authenticated API.
 func TestCorsOnlyAllowsSameOrigin(t *testing.T) {
+	t.Parallel()
 	reached := false
 	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reached = true
@@ -70,6 +71,7 @@ func TestCorsOnlyAllowsSameOrigin(t *testing.T) {
 }
 
 func TestCorsGetForwardsWithoutWildcard(t *testing.T) {
+	t.Parallel()
 	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(200)
 	}))
@@ -90,6 +92,7 @@ func TestCorsGetForwardsWithoutWildcard(t *testing.T) {
 // though the origin differs. A remote page, or a loopback page against a
 // remote API host, must stay refused.
 func TestCorsAllowsLoopbackDevOrigin(t *testing.T) {
+	t.Parallel()
 	h := cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(200)
 	}))

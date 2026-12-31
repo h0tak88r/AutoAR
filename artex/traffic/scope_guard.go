@@ -2,10 +2,12 @@ package traffic
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -86,6 +88,13 @@ func (t *Traffic) guardRequest(f *mproxy.Flow, gate RequestGate) bool {
 		t.refuseRequest(f, status, text)
 	}
 	return status == 0
+}
+
+// verifyOwner checks the signature behind an owner without one of its own (egress.OwnerProxyURL).
+func (t *Traffic) verifyOwner(owner string) bool {
+	_, sign, _ := strings.Cut(owner, ".")
+	want := t.signPanelToken()
+	return want != "" && subtle.ConstantTimeCompare([]byte(sign), []byte(want)) == 1
 }
 
 // identifyRequest puts on a request of WebFetch what its hunt's program demands

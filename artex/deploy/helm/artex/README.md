@@ -23,10 +23,12 @@ behind its own egress-proxy pod. No container runtime socket is mounted.
   default tag: set `images.tag`, or a tag or digest per image. 0.7.2 is the first release with the
   backend; its four images are on GHCR. Take the chart from the same release or checkout as the
   images: its admission policies admit only the objects that version of the runner builds. The
-  worker filesystem policy (`sandbox.landlock`) and the world model sidecar came after 0.7.2: until
-  a release has them, build the images from this checkout (`Dockerfile`, `Dockerfile.runner`,
-  `Dockerfile.worker`, `Dockerfile.egress-proxy`, and `Dockerfile.jepa` for the sidecar), push them
-  to a registry the nodes can pull from, and set `images.<image>.repository` and the tag.
+  worker filesystem policy (`sandbox.landlock`), shared SELinux MCS level (`sandbox.selinuxLevel`),
+  heavy worker memory profiles, and the world model sidecar (`jepa.enabled`) require 0.7.3 or later
+  (their five images are on GHCR). To run an unreleased checkout instead, build the images from this
+  checkout (`Dockerfile`, `Dockerfile.runner`, `Dockerfile.worker`, `Dockerfile.egress-proxy`, and
+  `Dockerfile.jepa` for the sidecar), push them to a registry the nodes can pull from, and set
+  `images.<image>.repository` and the tag.
 - **Landlock on the nodes that run task pods**, for the worker filesystem policy: Linux 5.13 or
   later with `CONFIG_SECURITY_LANDLOCK` and `landlock` in the LSM list. Truncation is restricted
   only from Linux 6.2. Each worker pod applies the policy on its own node and under its
@@ -122,7 +124,7 @@ the node network, here a k3d docker network):
 
 ```yaml
 images:
-  tag: "0.7.2" # the release of the chart, or the tag of your own build
+  tag: "0.7.3" # the release of the chart, or the tag of your own build
 existingSecret: artex-secrets
 sandbox:
   clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16", "172.18.0.0/16"]
@@ -135,6 +137,48 @@ or `off`), `sandbox.worker.cpuLimit` and `memoryLimit` (2 CPUs and 2Gi per worke
 CPU limit must be at least the worker's 100m request, in millicores such as `500m` or cores with at
 most three decimals such as `0.5`), `sandbox.runtimeClassName` and `jepa`.
 `deploy/helm/test/values/` has more examples.
+
+### Optional heavy workers
+
+Use a higher limit for tasks with short memory peaks. For example, with the
+following values a standard worker requests 128Mi and has a 2Gi limit. A heavy
+worker also requests 128Mi and can use up to 6Gi. The request still
+counts toward node placement while the pod is idle.
+
+```yaml
+sandbox:
+  worker:
+    memoryLimit: 2Gi
+    heavyMemoryMiB: 6144
+```
+
+`heavyMemoryMiB` defaults to zero (off). Enabling it requires 512–32768 MiB
+and a smaller `memoryLimit` in whole Mi or Gi, at least 128Mi. Increase
+`sandbox.worker.heavyMemoryRequestMiB` separately (128 through the heavy limit)
+when the scheduler should account for more memory per resident heavy pod.
+The chart sets both values on the runner and admits the heavy label only
+on worker pods with that exact request and limit. Upgrade the chart and
+runner together. Existing pods keep their limits until replaced. If no node
+can fit the request, a pod can remain Pending until the runner's
+`sandbox.podReadyTimeout` expires.
+
+On stop, the runner keeps a known idle heavy worker warm. If a command
+is still in flight or its outcome is unknown after a runner restart, the
+runner removes the worker pod before releasing the slot. Workspace files
+survive on the volume.
+
+If a pod creation response is lost, the runner keeps the task and its
+network policies until it can identify the pod and confirm removal by UID.
+An empty list alone cannot rule out a late creation. If the request never
+commits, stop new admissions and confirm the request has settled and no
+task pods remain before restarting the runner to reconcile inventory.
+
+A client must explicitly request the [heavy profile](../../../docs/SANDBOX.md#worker-memory-profiles).
+Enabling the runner limit alone does not queue tasks. Only panels that
+support heavy task scheduling honor `panel.env.ARTEX_HEAVY_TASK_CONCURRENCY`.
+On those panels set it to a string from `"1"` to `"100"` to limit active
+heavy tasks. Omitting it or setting `"0"` disables the extra cap. Leave
+memory for resident pods, proxies and node services.
 
 ## 3. Install
 

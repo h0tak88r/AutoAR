@@ -43,6 +43,20 @@ func (e *Engine) scopeProblem() string {
 	return e.guardProblem()
 }
 
+// scopeRefuses says that t may not start now, and keeps it paused with the reason.
+func (e *Engine) scopeRefuses(t *Task) bool {
+	problem := e.scopeProblem()
+	if problem == "" {
+		return false
+	}
+	log.Printf("[scope] refusing to start task %s: %s", t.ID, problem)
+	// A task that is paused already needs no second reason.
+	if _, was := e.paused.Swap(t.ID, true); !was && t.Store != nil {
+		_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: "Not started: " + problem})
+	}
+	return true
+}
+
 // stopUnrecorded pauses the hunts and ends the chats that run when an admin
 // switches traffic capture off.
 func (s *Server) stopUnrecorded() {
@@ -105,7 +119,7 @@ func (s *Server) resumeRecorded() {
 		if !s.engine.beginTaskOperation(t.ID) {
 			continue // being deleted
 		}
-		_, err := s.admitTaskLocked(t, "resume", true, false, false)
+		_, err := s.admitTaskLocked(t, "resume", admission{ctx: s.ctx, stopGen: t.stopGen.Load(), readiness: s.engine.sandboxReadiness(s.ctx)}, true, false, false)
 		s.engine.decInflight(t.ID)
 		if err != nil {
 			log.Printf("[scope] task %s: resume it now that traffic capture is on: %v", t.ID, err)

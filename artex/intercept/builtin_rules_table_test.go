@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// toolInput encodes a call as the model writes it: < > and & stay literal.
-func toolInput(t *testing.T, v map[string]string) []byte {
+// commandCall encodes a call as the model writes it: < > and & stay literal.
+func commandCall(t *testing.T, v map[string]string) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
@@ -229,12 +229,12 @@ var harmfulCommands = []string{
 func TestBuiltinRulesOnOrdinaryAndHarmfulCommands(t *testing.T) {
 	ic := New(targetTestDB(t))
 	for _, c := range harmlessCommands {
-		if dec, ok := ic.Match("Bash", toolInput(t, map[string]string{"command": c})); ok {
+		if dec, ok := ic.Match("Bash", commandCall(t, map[string]string{"command": c})); ok {
 			t.Errorf("harmless, but %s by %s:\n  %s", dec.Action, dec.RuleName, c)
 		}
 	}
 	for _, c := range harmfulCommands {
-		if dec, ok := ic.Match("Bash", toolInput(t, map[string]string{"command": c})); !ok || dec.Action != "deny" {
+		if dec, ok := ic.Match("Bash", commandCall(t, map[string]string{"command": c})); !ok || dec.Action != "deny" {
 			t.Errorf("harmful, but not refused (%q by %q):\n  %s", dec.Action, dec.RuleName, c)
 		}
 	}

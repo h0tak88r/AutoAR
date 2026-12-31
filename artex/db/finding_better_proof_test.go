@@ -12,6 +12,7 @@ func boundExchange(id, role, method, url string, status int) FindingTrafficBindi
 }
 
 func TestBetterProofComesFromBoundExchanges(t *testing.T) {
+	t.Parallel()
 	hosts := map[string]bool{"t.local": true, ".corp.test": true}
 	oldProof := boundExchange("p0", "proof", "GET", "https://t.local/a?id=1'", 200)
 	oldBase := boundExchange("b0", "baseline", "GET", "https://t.local/a?id=1", 200)
@@ -80,6 +81,7 @@ func TestBetterProofComesFromBoundExchanges(t *testing.T) {
 
 // A control that differs from the proof in one part of the request is a control.
 func TestRepeatsProofComparesTheWholeRequest(t *testing.T) {
+	t.Parallel()
 	hosts := map[string]bool{"t.local": true}
 	proof := boundExchange("p", "proof", "GET", "https://t.local/a", 200)
 	for name, change := range map[string]func(*TrafficEvidenceSnapshot){
@@ -110,6 +112,7 @@ func TestRepeatsProofComparesTheWholeRequest(t *testing.T) {
 }
 
 func TestMergeBetterEvidenceKeepsTheEarlierText(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 24, 23, 0, 0, 0, time.UTC)
 	added := []FindingTrafficBinding{boundExchange("p", "proof", "GET", "https://t.local/a", 200)}
 	head := "### Better proof from a later report (2026-12-24)\n- proof: GET https://t.local/a, HTTP 200 (traffic t-p)"

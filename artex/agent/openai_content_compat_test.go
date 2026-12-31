@@ -14,6 +14,7 @@ import (
 )
 
 func TestOpenAIContentCompatTransportNonStreaming(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"resp-1","choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"hidden"}],"closed":true},{"type":"text","text":"hel"},{"type":"text","text":"lo"}],"reasoning_content":"kept"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}`))
@@ -55,6 +56,7 @@ func TestOpenAIContentCompatTransportNonStreaming(t *testing.T) {
 }
 
 func TestOpenAIContentCompatCompleteAndConnection(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			t.Errorf("path = %q", r.URL.Path)
@@ -166,6 +168,7 @@ func TestOpenAIContentCompatStream(t *testing.T) {
 }
 
 func TestOpenAIContentCompatPlainStringAndMalformedLinesThrough(t *testing.T) {
+	t.Parallel()
 	plainJSON := `{"choices":[{"message":{"role":"assistant","content":"plain text"}}]}`
 	sse := "event: message\n: keep\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"plain\"}}]}\n\ndata: not-json\n\ndata: [DONE]\n\n"
 	cases := []struct {

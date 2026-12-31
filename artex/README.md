@@ -9,6 +9,8 @@
 
 # ARTEX
 
+[English](README.md) · [Bahasa Indonesia](README.id.md) · [Deutsch](README.de.md) · [简体中文](README.zh-CN.md)
+
 **Autonomous penetration testing that keeps its receipts.**
 
 
@@ -275,6 +277,11 @@ worker remains confined to the intent it claimed.
   user namespaces. A renderer exploit is therefore contained only by the container and the executor
   uid, which can read every task's transcripts and workspaces: open only pages you are prepared to
   expose to that, and keep the image current with Chromium security releases.
+  While an agent of a task drives the shared browser, ARTEX also notes which XHR, fetch, GraphQL,
+  event stream and WebSocket routes its pages ask for on the hosts approved for the task.
+  `traffic_surface` lists the ones without a recorded exchange as `browser_only`, for example a
+  request the browser blocked. Only route templates and names are kept, in memory;
+  `ARTEX_CDP_HARVEST=off` turns this off.
 - **Verified findings**: findings carry a POE level, a verification status and a note; a finding is
   `verified` only when a bound proof/response and verbatim evidence quotes support it. Gzip/deflate
   bodies are decoded before the quote check. The findings table supports bulk status updates, and
@@ -371,9 +378,18 @@ worker remains confined to the intent it claimed.
 - **Optional Ghidra static analysis**: a self-hosted sidecar gives the agent `ghidra_*` tools to
   decompile functions, extract strings and rank attack surface in native binaries; see
   [`docs/ghidra.md`](docs/ghidra.md).
+- **Metadata of compiled programs**: `ingest_binary_surface` reads architecture, hardening checks,
+  imports and embedded addresses of ELF, PE and Mach-O files without a sidecar and without running
+  them; see [`docs/binary-surface.md`](docs/binary-surface.md).
+- **Directory exports**: `ingest_ad_surface` reads files of BloodHound, certipy and ldapdomaindump
+  offline and computes who reaches the domain administrators, with the reason and the fix of each
+  step; see [`docs/ad-graph.md`](docs/ad-graph.md).
 - **Web search**: the agent's search tool uses Brave, Tavily or the opt-in Keenable backend,
   configured in **System → Settings** with the key encrypted at rest; search can also egress
   through its own proxy.
+- **Cloud and Kubernetes exports**: `ingest_cloud_surface` reads permission exports of AWS, Google
+  Cloud, Azure and Kubernetes offline and computes who reaches administrator rights, also from a
+  cluster into a cloud; see [`docs/cloud-graph.md`](docs/cloud-graph.md).
 - **Single binary**: the Next.js UI is embedded with `go:embed`; PostgreSQL is the only external
   dependency.
 
@@ -410,7 +426,7 @@ Build from a checkout with Docker Compose:
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
+cp .env.example .env            # set POSTGRES_PASSWORD, ARTEX_RUNNER_TOKEN (openssl rand -hex 32), optionally an LLM key
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
@@ -476,7 +492,7 @@ built-in skills are used.
 #### Compose stack from the prebuilt image
 
 `docker-compose.ghcr.yml` runs the same ARTEX + PostgreSQL stack from the released image, with no
-checkout build. It pins `0.7.1` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
+checkout build. It pins `0.7.3` unless `ARTEX_IMAGE_TAG` overrides it. Download the file and
 `.env.example` for the initial installation:
 
 ```bash
@@ -511,8 +527,8 @@ docker compose -f docker-compose.ghcr.yml --profile build-only pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-`ARTEX_IMAGE_TAG` defaults to `0.7.1` in `docker-compose.ghcr.yml`; set it to a newer tag (for
-example `ARTEX_IMAGE_TAG=v0.7.2`) to pin explicitly, or to `latest` to float. To use
+`ARTEX_IMAGE_TAG` defaults to `0.7.3` in `docker-compose.ghcr.yml`; set it to a published tag (for
+example `ARTEX_IMAGE_TAG=0.7.3`) to pin explicitly, or to `latest` to float. To use
 custom skills, copy them into a host directory and add `- ./skills:/app/skills` to the `artex`
 volumes, which overrides the built-in `/app/skills`, and `- ./skills:/app/skills:ro` to the
 `artex-runner` volumes, so sandboxed commands read the same skills.
@@ -694,6 +710,24 @@ root, paste the key, then click the **↻** button next to *Model* to load the p
 catalog (`GET /v1/models`) and pick a model; models the provider adds later appear on the
 next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
 console.
+
+For a copyable generic example, an OpenAI-compatible gateway at
+`https://api.provider.example/v1` uses standard Bearer authentication. In **System → LLM**,
+create a profile with format **OpenAI**, Base URL `https://api.provider.example/v1`, and your
+API key, then refresh the model catalog and pick a model the gateway exposes. Or configure
+it from the environment:
+
+```bash
+export ARTEX_LLM_PROVIDER=openai
+export ARTEX_LLM_BASE_URL=https://api.provider.example/v1
+export ARTEX_LLM_MODEL="<model-id-from-the-catalog>"
+export OPENAI_API_KEY="<your-api-key>"
+```
+
+The `.example` domain is a reserved placeholder: substitute the `/v1` base URL, key, and
+model id of your OpenAI-compatible gateway. The gateway's data-retention policy is its
+own — check it before sending task data. See [LLM data retention](docs/llm-data-retention.md)
+for what ARTEX stores locally.
 
 **Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
 exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
@@ -946,22 +980,33 @@ server {
     server_name your.domain.com;
     # ssl_certificate / ssl_certificate_key ...
 
+    # Shared by the UI and API locations.
+    # 512 MiB combined file limit plus 1 MiB of multipart metadata.
+    client_max_body_size 513m;
+    proxy_request_buffering off;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+    # SSE essentials: buffering off, long timeouts, HTTP/1.1
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+
     location / {
-        # 512 MiB combined file limit plus 1 MiB of multipart metadata.
-        client_max_body_size 513m;
-        proxy_request_buffering off;
-
+        # Optional extra gate for the UI; uncomment both after creating the password file.
+        # auth_basic "ARTEX console";
+        # auth_basic_user_file /etc/nginx/artex.htpasswd;
         proxy_pass http://127.0.0.1:8787;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
 
-        # SSE essentials: buffering off, long timeouts, HTTP/1.1
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 3600s;
-        proxy_http_version 1.1;
-        proxy_set_header Connection "";
+    location /api/ {
+        # Keep ARTEX's Bearer authentication even if nginx Basic Auth is inherited.
+        auth_basic off;
+        proxy_pass http://127.0.0.1:8787;
     }
 }
 ```
@@ -990,6 +1035,20 @@ referrer policy and a `frame-ancestors 'self'` CSP; console documents additional
 known to be HTTPS: directly over TLS, or via `X-Forwarded-Proto: https` from a trusted proxy. The
 same list above enables it, so with nginx in front, the 443 server answers with HSTS after you set
 `ARTEX_TRUSTED_PROXIES`.
+
+**Optional HTTP Basic Auth for the UI**: if nginx requires Basic Auth on `/api/`, it rejects the
+console's `Authorization: Bearer <token>` header with `401`. The console treats the `401` as an
+expired session and redirects to `/login` in a loop. Enable `auth_basic` only in `location /` as
+shown above. The sibling `location /api/` explicitly disables nginx Basic Auth, not ARTEX session
+authentication. ARTEX still requires a Bearer token on protected API routes, including SSE.
+
+This example does not restrict API access by client IP. To add a network-level restriction, configure
+an IP allowlist yourself (for example, with nginx `allow`/`deny` rules or a firewall), or use a VPN or
+mutual TLS. ARTEX does not configure an inbound IP allowlist. `ARTEX_TRUSTED_PROXIES` only controls
+which peers ARTEX trusts for forwarded headers: `X-Forwarded-For` for client IP resolution and
+`X-Forwarded-Proto` for forwarded protocol detection. When the connection to ARTEX is plain HTTP,
+ARTEX treats the request as HTTPS and sends `Strict-Transport-Security` only if a trusted proxy
+supplies `X-Forwarded-Proto: https` (see `server/security_headers.go`).
 
 **Embedding the console**: set `ARTEX_FRAME_ANCESTORS` to a comma-separated list of HTTPS parent
 origins (for example `https://console.example.com`) to let a control plane show the console in an

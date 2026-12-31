@@ -42,6 +42,7 @@ type toolActivityMeta struct {
 	PlatformRefused   bool   `json:"platform_refused,omitempty"`
 	PlatformRefusal   string `json:"platform_refusal,omitempty"`
 	CoordinationError bool   `json:"coordination_error,omitempty"`
+	Interrupted       bool   `json:"interrupted,omitempty"`
 }
 
 func (m toolActivityMeta) raw() json.RawMessage {
@@ -167,6 +168,9 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				meta.HookRefused = hookRefusals.consume(call.name, out)
 				if !meta.HookRefused {
 					meta.PlatformRefusal, meta.PlatformRefused = hookRefusals.consumePlatformRefusal(call.name, out)
+				}
+				if ctx.Err() != nil && !meta.HookRefused && !meta.PlatformRefused {
+					meta.Interrupted = true
 				}
 				// The guard checks the wrapper, while a deferred handler checks
 				// its own name. Consume only the mark from the path that ran.

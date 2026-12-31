@@ -50,6 +50,7 @@ func raceCite(b *raceBatch, attempts ...int) []citedExchange {
 }
 
 func TestImpactRace(t *testing.T) {
+	t.Parallel()
 	ok, no := raceAnswer{status: 200, body: `{"credit":10,"id":41}`}, raceAnswer{status: 409, body: "used"}
 	ok2 := raceAnswer{status: 200, body: `{"credit":10,"id":42}`}
 	control := func(status int) citedExchange {
@@ -122,6 +123,7 @@ func TestImpactRace(t *testing.T) {
 
 // Two requests are the same only when they are sent alike.
 func TestNewRaceBatchTellsRequestsApart(t *testing.T) {
+	t.Parallel()
 	base := func() (wire.RawHTTPRequest, wire.RawHTTPResult) {
 		return wire.RawHTTPRequest{Method: "POST", URL: "https://app.test/a"}, wire.RawHTTPResult{StatusCode: 200, RequestHead: []byte("h"), RequestBody: []byte("b")}
 	}
@@ -144,6 +146,7 @@ func TestNewRaceBatchTellsRequestsApart(t *testing.T) {
 // Two answers that differ only far behind their beginning count as one answer: to
 // compare more would hold the tool for seconds.
 func TestNewRaceBatchComparesABoundedAnswer(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x", maxRaceAnswer)
 	for body, same := range map[string]bool{long[1:] + "y": false, long + "y": true} {
 		b := testBatch("POST", 2, raceAnswer{status: 200, body: long + "z"}, raceAnswer{status: 200, body: body})
@@ -154,6 +157,7 @@ func TestNewRaceBatchComparesABoundedAnswer(t *testing.T) {
 }
 
 func TestRaceRegistryBounds(t *testing.T) {
+	t.Parallel()
 	var r raceRegistry
 	add := func(task, id string) {
 		r.add(&raceBatch{task: task, attempts: []raceAttempt{{exchangeID: id}}})

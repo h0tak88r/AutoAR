@@ -62,23 +62,63 @@ function SelectContent({
   children,
   position = "item-aligned",
   align = "center",
+  onKeyDown,
+  onPointerMoveCapture,
+  onPointerOutCapture,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
+  // WebKit can fire pointerout and pointermove when keyboard scrolling moves
+  // wrapped rows under a stationary mouse. Keep Radix from moving focus back
+  // to the hovered item before the user presses Enter.
+  const keyboardScroll = React.useRef(false)
+  function preserveKeyboardFocus(event: React.PointerEvent<HTMLDivElement>) {
+    const stationary = event.movementX === 0 && event.movementY === 0
+    if (keyboardScroll.current && event.pointerType === "mouse" && stationary) {
+      event.preventDefault()
+    }
+  }
+
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Content
         data-slot="select-content"
         data-align-trigger={position === "item-aligned"}
-        className={cn("relative z-50 max-h-(--radix-select-content-available-height) min-w-36 origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95", position ==="popper"&&"data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1", className )}
+        className={cn(
+          "relative z-50 origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "min-w-[min(9rem,var(--radix-select-content-available-width,calc(100dvw-20px)))]",
+          // Radix leaves 10px per edge but can size its wrapper for five tall
+          // rows. Inherit top: 0 when pinned there. With top: auto, bottom
+          // shifts the list down by just the excess height of the wrapper.
+          position === "popper"
+            ? "max-h-(--radix-select-content-available-height) max-w-(--radix-select-content-available-width) data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1"
+            : "top-[inherit] bottom-[min(0px,calc(100dvh-20px-100%))] max-h-[calc(100dvh-20px)]! max-w-[calc(100dvw-20px)]",
+          className
+        )}
         position={position}
         align={align}
+        onKeyDown={(event) => {
+          onKeyDown?.(event)
+          keyboardScroll.current =
+            !event.defaultPrevented &&
+            ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key) &&
+            event.currentTarget.matches(":hover")
+        }}
+        onPointerOutCapture={(event) => {
+          onPointerOutCapture?.(event)
+          preserveKeyboardFocus(event)
+        }}
+        onPointerMoveCapture={(event) => {
+          onPointerMoveCapture?.(event)
+          preserveKeyboardFocus(event)
+          keyboardScroll.current = false
+        }}
         {...props}
       >
         <SelectScrollUpButton />
         <SelectPrimitive.Viewport
           data-position={position}
           className={cn(
-            "data-[position=popper]:h-(--radix-select-trigger-height) data-[position=popper]:w-full data-[position=popper]:min-w-(--radix-select-trigger-width)",
+            "data-[position=popper]:h-(--radix-select-trigger-height) data-[position=popper]:w-full data-[position=popper]:min-w-[min(var(--radix-select-content-available-width),var(--radix-select-trigger-width))]",
             position === "popper" && ""
           )}
         >
@@ -112,7 +152,7 @@ function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "relative flex w-full cursor-default items-center gap-1.5 rounded-md py-1 pe-8 ps-1.5 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        "relative flex w-full cursor-default items-center gap-1.5 rounded-md py-1 pe-8 ps-1.5 text-sm wrap-anywhere outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
         className
       )}
       {...props}

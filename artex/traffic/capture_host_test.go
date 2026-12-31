@@ -3,6 +3,7 @@ package traffic
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -68,6 +69,7 @@ func chainedEgress(t *testing.T, tr *Traffic, recorder, upstream string) string 
 	}
 	direct := sandbox.NewEgressProxy(pol)
 	direct.LogPrefix, direct.FromRecorder = "capture-", true
+	direct.CaptureDirectToken = tr.CaptureToken()
 	port, err := net.ResolveTCPAddr("tcp", serve(direct))
 	if err != nil {
 		t.Fatal(err)
@@ -203,6 +205,46 @@ func hostOrigin(t *testing.T) (origin *httptest.Server, got func() string) {
 		default:
 			return ""
 		}
+	}
+}
+
+// Every HTTPS request of a task carries its task id at the recording proxy, so
+// the per-run caps (which key on the task id) apply to HTTPS too. The chained
+// marker names task 42; the stored HTTPS exchange is attributed to it.
+func TestChainedHTTPSExchangeCarriesTaskID(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prev) })
+	egress.SetProfile(egress.Profile{Name: "off"})
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "tls "+r.URL.Path)
+	}))
+	defer secure.Close()
+	tr, _, recorder := startProxy(t)
+	front := chainedEgress(t, tr, recorder, "")
+
+	pu, _ := url.Parse("http://" + front)
+	client := &http.Client{Transport: &http.Transport{
+		Proxy:             http.ProxyURL(pu),
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		DisableKeepAlives: true,
+	}, Timeout: 10 * time.Second}
+
+	resp, err := client.Get(secure.URL + "/secure-path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "tls /secure-path" {
+		t.Fatalf("HTTPS through the chain: %d %q", resp.StatusCode, body)
+	}
+
+	var task, u string
+	waitFor(t, "stored https exchange", func() bool {
+		return tr.DB().QueryRow(`SELECT task_id, url FROM exchanges WHERE url LIKE 'https://%/secure-path'`).Scan(&task, &u) == nil
+	})
+	if task != "42" {
+		t.Fatalf("HTTPS exchange %q stored for task %q, want 42: without the task id the per-run caps are skipped", u, task)
 	}
 }
 
@@ -350,26 +392,36 @@ func TestMarkerHost(t *testing.T) {
 			t.Errorf("%s chained=%v: %v %v, Host %q", c.method, c.chained, ok, err, req.Host)
 		}
 	}
+	// legFor carries the capture token to the direct leg on every chained request,
+	// with the Host override in the same marker when the request names another
+	// authority. A leg that is not a direct leg is returned unchanged.
+	wantCred := func(got *url.URL, host string) bool {
+		if got == nil || got.User == nil || got.Host != leg.Host || leg.User != nil {
+			return false
+		}
+		pw, _ := got.User.Password()
+		return got.User.Username() == HostOverrideUser && pw == directLegPass(host, "tok")
+	}
 	req := &http.Request{Method: http.MethodGet, URL: &url.URL{Host: "192.0.2.1"}, Host: "a.example"}
 	if got := (&upstreamRoute{leg: leg}).legFor(req); got != leg {
-		t.Errorf("a leg that is not a direct leg got the Host: %v", got)
+		t.Errorf("a leg that is not a direct leg got the token: %v", got)
 	}
-	if got := (&upstreamRoute{leg: leg, chained: true}).legFor(req); got.Host != leg.Host || got.User.String() != HostOverrideUser+":a.example" || leg.User != nil {
-		t.Errorf("direct leg %v (shared one: %v)", got, leg)
+	if got := (&upstreamRoute{leg: leg, chained: true, directToken: "tok"}).legFor(req); !wantCred(got, "a.example") {
+		t.Errorf("direct leg with a Host override: %v (shared one: %v)", got, leg)
 	}
 	if HostOverrideUser != sandbox.HostOverrideUser {
 		t.Error("the two sides of the direct leg use different names")
 	}
 	same := &http.Request{Method: http.MethodGet, URL: &url.URL{Host: "a.example"}, Host: "a.example"}
-	if got := (&upstreamRoute{leg: leg, chained: true}).legFor(same); got != leg {
-		t.Errorf("a request without a Host of its own has the leg %v", got)
+	if got := (&upstreamRoute{leg: leg, chained: true, directToken: "tok"}).legFor(same); got == leg || !wantCred(got, "") {
+		t.Errorf("a chained request with no Host override still carries the token: %v", got)
 	}
 	if got := hostOverride(&http.Request{Method: http.MethodConnect, URL: &url.URL{Host: "192.0.2.1:443"}, Host: "a.example"}); got != "" {
 		t.Errorf("a CONNECT has the Host %q", got)
 	}
 	call := strings.Repeat("ab", 8)
 	marker := "Basic " + base64.StdEncoding.EncodeToString([]byte(CaptureMarkerUser+":3129:tok:42:"+call+":"+enc([]byte("a.example"))))
-	if got, task, tok := (&Traffic{captureToken: "tok"}).captureDirectLeg(marker, "172.30.0.7:40000"); got == nil || task != "42" || tok != call {
+	if got, task, tok, _ := (&Traffic{captureToken: "tok"}).captureDirectLeg(marker, "172.30.0.7:40000"); got == nil || task != "42" || tok != call {
 		t.Errorf("marker with a host: leg %v, task %q, call token %q", got, task, tok)
 	}
 	if hostOverride(nil) != "" || misdirected(&mproxy.Flow{Request: &mproxy.Request{URL: req.URL}}) {

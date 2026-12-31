@@ -44,3 +44,9 @@ export function preservesFormatting(key, value) {
   const expected = formattingTags(key);
   return expected !== null && expected === formattingTags(value);
 }
+
+// Keep the literal Go template examples ({{.Title}}, {{json .Value}}) as well
+// as UI variables ({count}). Translations can reorder them but must keep repeats.
+export function placeholders(text) {
+  return (text.match(/\{\{[^{}]+\}\}|\{\w+\}/g) ?? []).sort().join(",");
+}

@@ -8,6 +8,7 @@ import (
 )
 
 func TestApplySecondModel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		window        int

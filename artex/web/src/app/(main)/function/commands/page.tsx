@@ -2,8 +2,10 @@
 
 import * as React from "react";
 
+import { useQuery } from "@tanstack/react-query";
 import { BarChart3Icon, ChevronLeftIcon, ChevronRightIcon, Loader2Icon, SearchIcon, TerminalIcon } from "lucide-react";
 
+import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -16,6 +18,7 @@ import { useRecordHistory } from "@/hooks/use-record-history";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
+import { queryKeys } from "@/lib/query/keys";
 import type { CommandRecord } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -48,10 +51,23 @@ const CMD_MAX_LEN = 80;
 
 export default function CommandsPage() {
   const [state, dispatch] = React.useReducer(commandsPageReducer, initialCommandsPageState);
-  const { filters, pagination, list, stats } = state;
+  const { filters, pagination, stats } = state;
   const { page, size } = pagination;
+  const filterParams = { task: filters.task || undefined, q: filters.debouncedQuery || undefined };
+  const listQuery = useQuery({
+    queryKey: queryKeys.commands({ ...filterParams, page, size }),
+    queryFn: () => api.commands({ ...filterParams, page, size }),
+    placeholderData: (previous, previousQuery) => {
+      const q = previousQuery?.queryKey[1];
+      return q?.task === filterParams.task && q?.q === filterParams.q ? previous : undefined;
+    },
+  });
+  const commands = (!listQuery.isError && listQuery.data?.commands) || [];
+  const total = (!listQuery.isError && listQuery.data?.total) || 0;
+  const loading = listQuery.isFetching;
+
   // Selected execution is tracked in the URL (back/forward) and synced into the reducer.
-  const [urlSelected, setUrlSelected] = useRecordHistory<CommandRecord>("command", list.items);
+  const [urlSelected, setUrlSelected] = useRecordHistory<CommandRecord>("command", commands);
   React.useEffect(() => {
     dispatch({ type: "selected", command: urlSelected });
   }, [urlSelected]);
@@ -71,45 +87,18 @@ export default function CommandsPage() {
     return () => clearTimeout(t);
   }, [filters.query]);
 
-  // Load data. Filter changes reset the page inside the reducer, so this runs once per change.
-  React.useEffect(() => {
-    let alive = true;
-    dispatch({ type: "list/loadStarted" });
-    api
-      .commands({ task: filters.task || undefined, q: filters.debouncedQuery || undefined, page, size })
-      .then((r) => {
-        if (!alive) return;
-        dispatch({ type: "list/loaded", items: r.commands ?? [], total: r.total ?? 0 });
-      })
-      .catch(() => {
-        if (!alive) return;
-        dispatch({ type: "list/loaded", items: [], total: 0 });
-      })
-      .finally(() => alive && dispatch({ type: "list/loadFinished" }));
-    return () => {
-      alive = false;
-    };
-  }, [page, size, filters.debouncedQuery, filters.task]);
-
   // Stats follow the filters and describe the same set of records as the table (without pagination).
-  React.useEffect(() => {
-    if (!stats.open) return;
-    let alive = true;
-    dispatch({ type: "statsLoadStarted" });
-    api
-      .commandStats({ task: filters.task || undefined, q: filters.debouncedQuery || undefined })
-      .then((r) => alive && dispatch({ type: "statsLoaded", items: r.stats ?? [] }))
-      .catch(() => alive && dispatch({ type: "statsLoaded", items: [] }))
-      .finally(() => alive && dispatch({ type: "statsLoadFinished" }));
-    return () => {
-      alive = false;
-    };
-  }, [stats.open, filters.debouncedQuery, filters.task]);
+  const statsQuery = useQuery({
+    queryKey: queryKeys.commandStats(filterParams),
+    queryFn: () => api.commandStats(filterParams),
+    enabled: stats.open,
+  });
+  const statsItems = (!statsQuery.isError && statsQuery.data?.stats) || [];
+  const statsLoading = statsQuery.isFetching;
 
-  const { items: commands, total, loading } = list;
-  const statsTotal = stats.items.reduce((n, s) => n + s.total, 0);
-  const statsErrors = stats.items.reduce((n, s) => n + s.errors, 0);
-  const statsMax = stats.items.reduce((n, s) => Math.max(n, s.total), 0);
+  const statsTotal = statsItems.reduce((n, s) => n + s.total, 0);
+  const statsErrors = statsItems.reduce((n, s) => n + s.errors, 0);
+  const statsMax = statsItems.reduce((n, s) => Math.max(n, s.total), 0);
   const totalPages = Math.max(1, Math.ceil(total / size));
   const rangeStart = total === 0 ? 0 : page * size + 1;
   const rangeEnd = page * size + commands.length;
@@ -222,6 +211,12 @@ export default function CommandsPage() {
                       <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
                     </TableCell>
                   </TableRow>
+                ) : listQuery.isError ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="py-12">
+                      <ReadErrorNotice error={listQuery.error} onRetry={() => void listQuery.refetch()} />
+                    </TableCell>
+                  </TableRow>
                 ) : commands.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={6} className="py-12 text-center text-sm text-muted-foreground">
@@ -283,10 +278,10 @@ export default function CommandsPage() {
               {filters.task || filters.debouncedQuery
                 ? t("All records under the current filters")
                 : t("All tool execution records")}
-              {stats.items.length > 0 && (
+              {statsItems.length > 0 && (
                 <span className="tabular-nums">
                   {" · "}
-                  {t("{tools} tools · {calls} calls", { tools: stats.items.length, calls: statsTotal })}
+                  {t("{tools} tools · {calls} calls", { tools: statsItems.length, calls: statsTotal })}
                   {statsErrors > 0 && (
                     <>
                       {" · "}
@@ -300,15 +295,19 @@ export default function CommandsPage() {
             </DialogDescription>
           </DialogHeader>
 
-          {stats.loading && stats.items.length === 0 ? (
+          {statsLoading && statsItems.length === 0 ? (
             <div className="py-10 text-center">
               <Loader2Icon className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
             </div>
-          ) : stats.items.length === 0 ? (
+          ) : statsQuery.isError ? (
+            <div className="py-10">
+              <ReadErrorNotice error={statsQuery.error} onRetry={() => void statsQuery.refetch()} />
+            </div>
+          ) : statsItems.length === 0 ? (
             <div className="py-10 text-center text-sm text-muted-foreground">{t("No stats data")}</div>
           ) : (
             <div className="-me-2 max-h-[55vh] space-y-1 overflow-auto pe-2">
-              {stats.items.map((s) => (
+              {statsItems.map((s) => (
                 <div key={s.tool} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md p-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">

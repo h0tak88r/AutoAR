@@ -12,6 +12,7 @@ import (
 // unrecognized token silently returned the unfiltered list, and the caller read it
 // as the filtered one: "no 5xx here" from a list that was never filtered by status.
 func TestParseTrafficPageQueryRefusesAFilterItCannotApply(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		q    url.Values
@@ -38,6 +39,7 @@ func TestParseTrafficPageQueryRefusesAFilterItCannotApply(t *testing.T) {
 // The filters it does accept are carried through unchanged, and an empty query is
 // no filter at all rather than a refused one.
 func TestParseTrafficPageQueryCarriesTheFiltersItAccepts(t *testing.T) {
+	t.Parallel()
 	pq, err := parseTrafficPageQuery(url.Values{
 		"status":    {"4xx"},
 		"rewritten": {"original"},
@@ -145,6 +147,7 @@ func TestTrafficPagingRefusesAPageItCannotReach(t *testing.T) {
 // for an absent page, or size=0 for a request that was served 100 rows, made the
 // pagination metadata disagree with the rows and the offset stride used.
 func TestParseTrafficPagingRefusesAPageItCannotReach(t *testing.T) {
+	t.Parallel()
 	page, size, err := parseTrafficPaging(url.Values{})
 	if err != nil {
 		t.Fatalf("absent page and size = %v, want the defaults", err)

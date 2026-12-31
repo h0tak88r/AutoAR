@@ -201,7 +201,7 @@ func sessionTestServer(t *testing.T) (*Server, func() string) {
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
 	}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey())
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	t.Cleanup(clearArtexPassword(t, m))
 	s.setupToken = "setup-ok"
@@ -412,6 +412,7 @@ func TestPasswordChangeRevokesSessions(t *testing.T) {
 // not give that login a token valid after the change: the version is read
 // before the hash.
 func TestLoginRacingPasswordChangeGetsOldVersion(t *testing.T) {
+	t.Parallel()
 	hash, err := bcrypt.GenerateFromPassword([]byte("correct-horse-1"), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
@@ -481,6 +482,7 @@ func TestLogoutRevokesAfterClientLeaves(t *testing.T) {
 // A failed session lookup never accepts the token: requireAuth answers 503
 // and sessionOK is false.
 func TestSessionStoreErrorFailsClosed(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store, loginLimit: newLoginLimiter(time.Now)}
 	artex := artexUser(t, s)
@@ -513,6 +515,7 @@ func TestSessionStoreErrorFailsClosed(t *testing.T) {
 // Session rows are read at most once per sessionRecheck and touched at most
 // once per sessionTouchInterval, however many requests use the token.
 func TestSessionReadsAndTouchesLimited(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -558,6 +561,7 @@ func TestSessionReadsAndTouchesLimited(t *testing.T) {
 // A revocation written by another process (rotate-secrets, reset-password.sh)
 // is seen once sessionRecheck has passed.
 func TestSessionRevokedElsewhereSeenAfterRecheck(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -592,6 +596,7 @@ func expireCacheEntries(s *Server) {
 // check touches the row, so the second one has no touch due: without the
 // guard nothing else would see the revocation.
 func TestLogoutDuringCheckNotCached(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -629,6 +634,7 @@ func TestLogoutDuringCheckNotCached(t *testing.T) {
 // A revocation written by another process between the row read and the
 // touch rejects the check and is not cached: the touch finds the row revoked.
 func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -657,6 +663,7 @@ func TestSessionRevokedBeforeTouchRejected(t *testing.T) {
 // When the cache is full it keeps the entries still in use (trusted or
 // recently touched) and drops the stale ones.
 func TestSessionCacheKeepsInUseEntries(t *testing.T) {
+	t.Parallel()
 	var c sessionCache
 	now := time.Now()
 	stale := now.Add(-2 * sessionTouchInterval)
@@ -682,6 +689,7 @@ func TestSessionCacheKeepsInUseEntries(t *testing.T) {
 // sessionUserAgent cuts to userAgentMaxBytes on a character boundary and
 // drops control, format and line/paragraph separator characters.
 func TestSessionUserAgent(t *testing.T) {
+	t.Parallel()
 	ua := func(v string) string {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set("User-Agent", v)
@@ -768,7 +776,7 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 		setupToken:     "setup-ok",
 	}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	t.Cleanup(clearArtexPassword(t, m))
 	w := httptest.NewRecorder()
@@ -796,6 +804,7 @@ func TestInitCreatesSessionAndRevokesOldOnes(t *testing.T) {
 // change-password answers 503, not 401, when the session store fails: the
 // console treats a 401 as a lost session.
 func TestChangePasswordStoreErrorIs503(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store, pwdLimit: newLoginLimiter(time.Now)}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -909,18 +918,21 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 }
 
 // Running the first-time setup again (the hash removed by hand) does not
-// restart the password version: a token bound to the earlier password, such
-// as a token from before session rows, which has no row to revoke, stays
-// rejected.
+// restart the password version, revokes sessions bound to the earlier
+// password, and keeps no-jti tokens refused.
 func TestSetupAgainKeepsVersionIncreasing(t *testing.T) {
-	s, _ := sessionTestServer(t)
+	s, login := sessionTestServer(t)
 	v1 := s.pwdVersion.Load()
-	old, err := signJWTVersion(s.jwtKey, v1)
+	oldSession := login()
+	if got := protectedStatus(s, oldSession); got != 200 {
+		t.Fatalf("session token before the reset: status %d", got)
+	}
+	oldLegacy, err := signJWTVersion(s.jwtKey, v1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := protectedStatus(s, old); got != 200 {
-		t.Fatalf("legacy token before the reset: status %d", got)
+	if got := protectedStatus(s, oldLegacy); got != 401 {
+		t.Fatalf("fresh install must refuse no-jti token: status %d, want 401", got)
 	}
 	if _, err := s.m.pg.Exec(`UPDATE users SET password_hash=NULL WHERE lower(username)=lower($1)`, artexUsername); err != nil {
 		t.Fatal(err)
@@ -934,7 +946,10 @@ func TestSetupAgainKeepsVersionIncreasing(t *testing.T) {
 	if v2 := s.pwdVersion.Load(); v2 <= v1 {
 		t.Errorf("version after second setup = %d, want more than %d", v2, v1)
 	}
-	if got := protectedStatus(s, old); got != 401 {
+	if got := protectedStatus(s, oldSession); got != 401 {
+		t.Errorf("session token after the second setup: status %d, want 401", got)
+	}
+	if got := protectedStatus(s, oldLegacy); got != 401 {
 		t.Errorf("legacy token after the second setup: status %d, want 401", got)
 	}
 }
@@ -964,6 +979,7 @@ func TestPasswordSaveErrorNotLeaked(t *testing.T) {
 // Handlers behind requireAuth get the principal: approver uses it instead of
 // checking the session a second time.
 func TestRequireAuthPassesPrincipal(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
@@ -1062,6 +1078,7 @@ func tokenOf(t *testing.T, w *httptest.ResponseRecorder) string {
 // have all get the same 401. A disabled user gets 403, only with the right
 // password.
 func TestLoginChecksUsersRow(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	alice := store.addUser(t, "Alice", "alice-pass-1")
 	store.addUser(t, "sso-only", "")
@@ -1159,6 +1176,7 @@ func TestLoginFailureRunsBcrypt(t *testing.T) {
 
 // A token is accepted only for the user its session row belongs to.
 func TestSessionRowUserMustMatchSubject(t *testing.T) {
+	t.Parallel()
 	store := newMemSessions()
 	alice := store.addUser(t, "Alice", "")
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
@@ -1201,7 +1219,7 @@ func TestLegacyTokenNeedsEnabledArtex(t *testing.T) {
 		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp)}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1`, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 		_, _ = m.pg.Exec(`UPDATE users SET disabled_at=NULL, username=$2 WHERE id=$1`, artex.ID, artex.Username)
 	})
 	tok, err := signJWT(s.jwtKey)
@@ -1270,7 +1288,7 @@ func TestUpgradeMovesPasswordFromSetting(t *testing.T) {
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
 	}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	hash := func(pw string) string {
 		h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.MinCost)
@@ -1473,7 +1491,7 @@ func TestEmptyHashCountsAsNoPassword(t *testing.T) {
 		authHashKey:    fmt.Sprintf("test.password_hash.%d", stamp),
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp)}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	if _, err := m.pg.Exec(`UPDATE users SET password_hash='' WHERE lower(username)=lower($1)`, artexUsername); err != nil {
 		t.Fatal(err)
@@ -1550,8 +1568,8 @@ func TestRollbackSetupKeepsKilledTokensDead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := protectedStatus(s, legacy); got != 200 {
-		t.Fatalf("legacy token at version 1: status %d", got)
+	if got := protectedStatus(s, legacy); got != 401 {
+		t.Fatalf("fresh install must refuse no-jti token at version 1: status %d, want 401", got)
 	}
 	r := httptest.NewRequest("POST", "/api/auth/change-password", strings.NewReader(`{"old_password":"correct-horse-1","new_password":"after-leak-pass-1"}`))
 	r.Header.Set("Authorization", "Bearer "+login())
@@ -1603,8 +1621,8 @@ func TestRollbackSetupRefusesTokensFromBefore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := protectedStatus(s, legacy2); got != 200 {
-		t.Fatalf("legacy token at version 2: status %d", got)
+	if got := protectedStatus(s, legacy2); got != 401 {
+		t.Fatalf("no-jti token after password rotation must be refused: status %d, want 401", got)
 	}
 	change(tokenOf(t, loginAs(s, artexUsername, "second-pass-12")), "second-pass-12", "third-pass-123") // version 3
 	if got := protectedStatus(s, legacy2); got != 401 {

@@ -6,6 +6,7 @@ import (
 )
 
 func TestIntentScheduleValidation(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []any{"tomorrow", "2026-11-14T11:12:00", "", nil, 123} {
 		if _, err := normalizeIntentSchedule(map[string]any{"not_before": raw}); err == nil {
 			t.Fatalf("accepted %v", raw)
@@ -26,6 +27,7 @@ func TestIntentScheduleValidation(t *testing.T) {
 }
 
 func TestIntentScheduleYearBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		input, want string
 		second      int64

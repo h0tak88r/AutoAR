@@ -52,12 +52,18 @@ func startPyProc(python []string, cwd string, env []string, out *os.File) (*pyPr
 }
 
 // send writes one request. The descriptor of its output goes with the first byte.
-func (p *pyProc) send(line []byte, out *os.File) {
-	_, _, _ = p.channel.WriteMsgUnix([]byte(" "), syscall.UnixRights(int(out.Fd())), nil)
+func (p *pyProc) send(line []byte, out *os.File) error {
+	if _, _, err := p.channel.WriteMsgUnix([]byte(" "), syscall.UnixRights(int(out.Fd())), nil); err != nil {
+		return err
+	}
 	go func() { _, _ = p.channel.Write(line) }() // the end of the process ends it
+	return nil
 }
 
 // killGroup kills the process group that pid leads.
 func killGroup(pid int) {
+	if pid <= 0 {
+		return
+	}
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }

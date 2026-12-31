@@ -1246,3 +1246,253 @@ func TestRiskyAPITable(t *testing.T) {
 		t.Error("the table no longer fits the per-file index type")
 	}
 }
+
+func TestCodeAnchorsHeaderAndContainerHardening(t *testing.T) {
+	_, valid := dexTSample()
+	patch32 := func(src []byte, off int, v uint32) []byte {
+		out := bytes.Clone(src)
+		binary.LittleEndian.PutUint32(out[off:], v)
+		return out
+	}
+
+	// Non-digit DEX version bytes must be rejected as not a DEX file.
+	badVer := bytes.Clone(valid)
+	copy(badVer[4:7], "abc")
+	if res := dexTScan(badVer); res == nil || res.DexFiles != 0 || !reflect.DeepEqual(res.DexSkipped, []string{"classes.dex: not a DEX file"}) {
+		t.Errorf("non-digit version: %+v", res)
+	}
+	spaceVer := bytes.Clone(valid)
+	copy(spaceVer[4:7], "   ")
+	if res := dexTScan(spaceVer); res == nil || res.DexFiles != 0 || !reflect.DeepEqual(res.DexSkipped, []string{"classes.dex: not a DEX file"}) {
+		t.Errorf("space version: %+v", res)
+	}
+
+	// file_size < dexHeaderSize and header_size < dexHeaderSize must be rejected.
+	for name, data := range map[string][]byte{
+		"zero file_size":   patch32(valid, 0x20, 0),
+		"tiny file_size":   patch32(valid, 0x20, dexHeaderSize-1),
+		"tiny header_size": patch32(valid, 0x24, dexHeaderSize-4),
+		"header > file":    patch32(valid, 0x24, uint32(len(valid)+4)),
+	} {
+		if res := dexTScan(data); res == nil || res.DexFiles != 0 || len(res.Anchors) != 0 {
+			t.Errorf("%s: unexpectedly accepted: %+v", name, res)
+		}
+	}
+
+	// DEX v041 container with non-zero header_offset or trailing concatenated bytes
+	// must be refused as an unsupported multi-file container.
+	b := newDexT()
+	b.container = true
+	logD := b.method("Landroid/util/Log;", "d")
+	b.class("Lcom/example/app/One;", "One.java").add(b, "run", dexTInvoke(0x71, logD), dexTReturnVoid)
+	single := b.build()
+	wantContainerErr := []string{"classes.dex: DEX container with several files is not supported"}
+
+	nonZeroOff := patch32(single, 0x74, 0x78)
+	if res := dexTScan(nonZeroOff); res == nil || res.DexFiles != 0 || !reflect.DeepEqual(res.DexSkipped, wantContainerErr) {
+		t.Errorf("v041 non-zero header_offset: %+v", res)
+	}
+	withTrailing := append(bytes.Clone(single), valid...)
+	if res := dexTScan(withTrailing); res == nil || res.DexFiles != 0 || !reflect.DeepEqual(res.DexSkipped, wantContainerErr) {
+		t.Errorf("v041 trailing concatenated dex: %+v", res)
+	}
+
+	// Table or code offsets past declared file_size must not read trailing bytes.
+	padded := append(bytes.Clone(valid), make([]byte, 64)...)
+	// Keep file_size equal to len(valid) while pointing string table into the trailing padding.
+	pastFileSize := patch32(padded, 0x3c, uint32(len(valid)))
+	if res := dexTScan(pastFileSize); res == nil || res.DexFiles != 0 || !reflect.DeepEqual(res.DexSkipped, []string{"classes.dex: table outside the file"}) {
+		t.Errorf("table past file_size: %+v", res)
+	}
+}
+
+func TestDexULEB128Overflow(t *testing.T) {
+	if v, next, ok := dexULEB128([]byte{0xff, 0xff, 0xff, 0xff, 0x0f}, 0); !ok || v != 0xffffffff || next != 5 {
+		t.Errorf("max uint32 ULEB128 = (%#x, %d, %v), want (0xffffffff, 5, true)", v, next, ok)
+	}
+	for _, raw := range [][]byte{
+		{0x80, 0x80, 0x80, 0x80, 0x10},
+		{0x80, 0x80, 0x80, 0x80, 0x70},
+		{0xff, 0xff, 0xff, 0xff, 0x7f},
+	} {
+		if v, _, ok := dexULEB128(raw, 0); ok {
+			t.Errorf("overflowing 5-byte ULEB128 % x accepted as %#x, want failure", raw, v)
+		}
+	}
+}
+
+func TestCodeAnchorsClassDataAliasingAndMethodDiffHardening(t *testing.T) {
+	// 1. Class-data aliasing bomb: 50 class_def_items all pointing at the same
+	// class_data_off must only scan the first class and mark duplicates unread.
+	b := newDexT()
+	cipher := b.method("Ljavax/crypto/Cipher;", "getInstance")
+	b.class("Lcom/example/app/Real;", "").add(b, "run", dexTConstString(0, b.str("DES")), dexTInvoke(0x71, cipher, 0), dexTReturnVoid)
+	const decoys = 50
+	for i := range decoys {
+		b.class(fmt.Sprintf("Lcom/example/app/Alias%02d;", i), "").noData = true
+	}
+	raw := b.build()
+	classDefs := int(binary.LittleEndian.Uint32(raw[0x64:]))
+	realDataOff := b.classDataOffs[0]
+	for i := 1; i <= decoys; i++ {
+		binary.LittleEndian.PutUint32(raw[classDefs+i*32+24:], realDataOff)
+	}
+	res := dexTScan(raw)
+	if res == nil || len(res.Anchors) != 1 {
+		t.Fatalf("class-data aliasing: %+v", res)
+	}
+	if res.Anchors[0].CallSites != 1 || res.MethodsScanned != 1 || res.ClassesUnread != decoys {
+		t.Errorf("class-data aliasing amplified scan: call_sites=%d methods_scanned=%d classes_unread=%d (want 1, 1, %d)",
+			res.Anchors[0].CallSites, res.MethodsScanned, res.ClassesUnread, decoys)
+	}
+
+	// 2. Duplicate method_idx_diff == 0 inside one class_data_item must fail
+	// closed instead of re-scanning the same method repeatedly.
+	b2 := newDexT()
+	cipher2 := b2.method("Ljavax/crypto/Cipher;", "getInstance")
+	c2 := b2.class("Lcom/example/app/Dup;", "")
+	c2.add(b2, "run", dexTInvoke(0x71, cipher2), dexTReturnVoid)
+	raw2 := b2.build()
+	// Append a crafted class_data_item with 5 virtual methods, 4 with diff=0.
+	dupOff := uint32(len(raw2))
+	var cd []byte
+	cd = append(cd, 0, 0, 0, 5) // 0 static, 0 instance, 0 direct, 5 virtual
+	cd = append(cd, dexTULEB(uint32(b2.method("Lcom/example/app/Dup;", "run")))...)
+	cd = append(cd, 1)
+	cd = append(cd, dexTULEB(b2.codeOffs[0])...)
+	for range 4 {
+		cd = append(cd, 0, 1) // diff=0 (duplicate!), access=1
+		cd = append(cd, dexTULEB(b2.codeOffs[0])...)
+	}
+	raw2 = append(raw2, cd...)
+	binary.LittleEndian.PutUint32(raw2[0x20:], uint32(len(raw2)))
+	cdDefs2 := int(binary.LittleEndian.Uint32(raw2[0x64:]))
+	binary.LittleEndian.PutUint32(raw2[cdDefs2+24:], dupOff)
+	res2 := dexTScan(raw2)
+	if res2 == nil || res2.ClassesUnread != 1 {
+		t.Fatalf("duplicate method_idx_diff: expected ClassesUnread=1, got %+v", res2)
+	}
+	if len(res2.Anchors) != 1 || res2.Anchors[0].CallSites != 1 {
+		t.Errorf("duplicate method_idx_diff amplified call_sites: %+v", res2.Anchors)
+	}
+
+	// 3. Out-of-range / uint32-wrapping method_idx_diff must fail closed.
+	b3 := newDexT()
+	cipher3 := b3.method("Ljavax/crypto/Cipher;", "getInstance")
+	b3.class("Lcom/example/app/Wrap;", "").add(b3, "run", dexTInvoke(0x71, cipher3), dexTReturnVoid)
+	raw3 := b3.build()
+	wrapOff := uint32(len(raw3))
+	var cd3 []byte
+	cd3 = append(cd3, 0, 0, 0, 2) // 2 virtual methods
+	cd3 = append(cd3, dexTULEB(uint32(b3.method("Lcom/example/app/Wrap;", "run")))...)
+	cd3 = append(cd3, 1)
+	cd3 = append(cd3, dexTULEB(b3.codeOffs[0])...)
+	cd3 = append(cd3, dexTULEB(0xffffffff)...) // wraps uint32 back to methodIdx-1!
+	cd3 = append(cd3, 1)
+	cd3 = append(cd3, dexTULEB(b3.codeOffs[0])...)
+	raw3 = append(raw3, cd3...)
+	binary.LittleEndian.PutUint32(raw3[0x20:], uint32(len(raw3)))
+	cdDefs3 := int(binary.LittleEndian.Uint32(raw3[0x64:]))
+	binary.LittleEndian.PutUint32(raw3[cdDefs3+24:], wrapOff)
+	res3 := dexTScan(raw3)
+	if res3 == nil || res3.ClassesUnread != 1 {
+		t.Fatalf("wrapping method_idx_diff: expected ClassesUnread=1, got %+v", res3)
+	}
+	if len(res3.Anchors) != 1 || res3.Anchors[0].CallSites != 1 {
+		t.Errorf("wrapping method_idx_diff scanned wrapped method: %+v", res3.Anchors)
+	}
+}
+
+func TestCodeAnchorsBytecodeTrackingHardening(t *testing.T) {
+	// 1. invoke-*/range uint16 wraparound must not wrap v65535+1 back to v0.
+	if reg, ok := dexInvokeRegister(0x74, 0x0274, 0xffff, 2); ok {
+		t.Errorf("dexInvokeRegister wraparound returned (%d, true), want (0, false)", reg)
+	}
+	if reg, ok := dexInvokeRegister(0x74, 0x0274, 0xffff, 1); ok {
+		t.Errorf("dexInvokeRegister invalid range past v65535 returned (%d, true), want (0, false)", reg)
+	}
+	if reg, ok := dexInvokeRegister(0x74, 0x0174, 0xffff, 1); !ok || reg != 0xffff {
+		t.Errorf("dexInvokeRegister valid single v65535 returned (%d, %v), want (65535, true)", reg, ok)
+	}
+
+	b := newDexT()
+	cipher := b.method("Ljavax/crypto/Cipher;", "getInstance")
+	digest := b.method("Ljava/security/MessageDigest;", "getInstance")
+	prefs := b.method("Lcom/example/app/Flow;", "getSharedPreferences")
+	c := b.class("Lcom/example/app/Flow;", "")
+
+	// Range wraparound in bytecode: v0 has "DES", invoke-virtual/range {v65535..v65536}
+	// must NOT attribute "DES" to getSharedPreferences(arg=2 -> wrapped v0).
+	c.add(b, "rangeWrap",
+		dexTConstString(0, b.str("DES")),
+		dexTInvokeRange(0x74, prefs, 0xffff, 2),
+		dexTReturnVoid)
+
+	// Wide (64-bit) destination instructions write both reg and reg+1, so loading
+	// into v0 must clear a string constant previously held in v1.
+	c.add(b, "wideConst",
+		dexTConstString(1, b.str("DES")),
+		[]uint16{0x0016, 0x0000}, // const-wide/16 v0, #0 (clobbers v0 and v1)
+		dexTInvoke(0x71, cipher, 1),
+		dexTReturnVoid)
+	c.add(b, "wideMove",
+		dexTConstString(1, b.str("RC4")),
+		[]uint16{0x2004}, // move-wide v0, v2 (clobbers v0 and v1)
+		dexTInvoke(0x71, cipher, 1),
+		dexTReturnVoid)
+	c.add(b, "wideUnary",
+		dexTConstString(1, b.str("RC2")),
+		[]uint16{0x2081}, // int-to-long v0, v2 (clobbers v0 and v1)
+		dexTInvoke(0x71, cipher, 1),
+		dexTReturnVoid)
+	// Narrow (32-bit) float-to-int v0, v2 (0x87) only clobbers v0, preserving v1.
+	c.add(b, "narrowUnary",
+		dexTConstString(1, b.str("AES/GCM/NoPadding")),
+		[]uint16{0x2087}, // float-to-int v0, v2
+		dexTInvoke(0x71, cipher, 1),
+		dexTReturnVoid)
+
+	// Unconditional control-flow terminators (return-void, goto, throw) must clear
+	// tracked constants so they cannot bleed into an unreachable/branch-target block.
+	c.add(b, "acrossReturn",
+		dexTConstString(0, b.str("DES")),
+		dexTReturnVoid,
+		dexTInvoke(0x71, cipher, 0),
+		dexTReturnVoid)
+	c.add(b, "acrossGoto",
+		dexTConstString(0, b.str("Blowfish")),
+		[]uint16{0x0128}, // goto +1
+		dexTInvoke(0x71, cipher, 0),
+		dexTReturnVoid)
+	c.add(b, "acrossThrow",
+		dexTConstString(0, b.str("MD5")),
+		[]uint16{0x0127}, // throw v1
+		dexTInvoke(0x71, digest, 0),
+		dexTReturnVoid)
+
+	// Malformed fill-array-data-payload with element_width=0 must fail closed.
+	c.add(b, "zeroElemArray",
+		[]uint16{0x0300, 0, 10, 0},
+		dexTInvoke(0x71, digest, 0),
+		dexTReturnVoid)
+
+	res := dexTScan(b.build())
+	if res == nil {
+		t.Fatal("no result")
+	}
+	if res.MethodsUnread != 1 {
+		t.Errorf("MethodsUnread = %d, want 1 (zeroElemArray)", res.MethodsUnread)
+	}
+	got := map[string][]StringCount{}
+	for _, a := range res.Anchors {
+		got[a.API] = a.StringArgs
+	}
+	want := map[string][]StringCount{
+		"javax.crypto.Cipher.getInstance":              {{Value: "AES/GCM/NoPadding", Count: 1}},
+		"java.security.MessageDigest.getInstance":      nil,
+		"android.content.Context.getSharedPreferences": nil,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("string_args = %+v, want %+v", got, want)
+	}
+}

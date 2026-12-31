@@ -17,6 +17,7 @@ import (
 // single link each, in go-mitmproxy's format (its own loader reads them back,
 // with the same root); a second Open reuses them as they are.
 func TestOpenCreatesCAFilesItself(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "traffic")
 	tr, err := Open(dir, "127.0.0.1:0")
 	if err != nil {
@@ -90,6 +91,7 @@ func TestOpenCreatesCAFilesItself(t *testing.T) {
 
 // A CA go-mitmproxy created (an older version's data directory) is used as it is.
 func TestOpenUsesExistingCA(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	caDir := filepath.Join(dir, "_ca")
 	if err := os.MkdirAll(caDir, 0o755); err != nil {
@@ -123,6 +125,7 @@ func TestOpenUsesExistingCA(t *testing.T) {
 // A key without its certificates (a start that stopped between the files) gets
 // them back from the key.
 func TestOpenRestoresMissingCertificates(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "traffic")
 	tr, err := Open(dir, "127.0.0.1:0")
 	if err != nil {
@@ -154,6 +157,7 @@ func TestOpenRestoresMissingCertificates(t *testing.T) {
 // A certificate without its key is refused, not left beside a new key it does
 // not match, and is not touched.
 func TestOpenRefusesCertificateWithoutKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	caDir := filepath.Join(dir, "_ca")
 	if err := os.MkdirAll(caDir, 0o755); err != nil {

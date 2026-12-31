@@ -14,6 +14,7 @@ import (
 // hard deny of the resolved address) and the host must be tried again.
 type EgressDeniedHost struct {
 	Host     string
+	Port     int    `json:"port,omitempty"`
 	LastDeny string // RFC 3339 time of the most recent refusal
 	Approved bool
 	// Unresolved: the host is in scope but the proxy's DNS lookup found no
@@ -117,7 +118,15 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 		case h.Approved:
 			state = "approved_now"
 		}
-		lines = append(lines, fmt.Sprintf("%s %s last_deny=%s", state, h.Host, h.LastDeny))
+		dest := h.Host
+		if h.Port > 0 && h.Port <= 65535 {
+			if strings.Contains(h.Host, ":") {
+				dest = fmt.Sprintf("[%s]:%d", h.Host, h.Port)
+			} else {
+				dest = fmt.Sprintf("%s:%d", h.Host, h.Port)
+			}
+		}
+		lines = append(lines, fmt.Sprintf("%s %s last_deny=%s", state, dest, h.LastDeny))
 	}
 	if more > 0 {
 		lines = append(lines, fmt.Sprintf("(+%d more)", more))
@@ -133,7 +142,7 @@ func renderEgressDenials(hosts []EgressDeniedHost, env dataEnvelope) string {
 	if len(pending) > 0 {
 		b.WriteString("Hosts marked not_approved stay refused until an operator approves them: do independent work meanwhile and do not conclude they are down. ")
 	}
-	b.WriteString("DNS tools inside the sandbox (dig, nslookup, host) have no resolver and answer SERVFAIL; the egress proxy resolves names, so a SERVFAIL there is not a missing record.\n")
+	b.WriteString(sandboxDNSNote + "\n")
 	b.WriteString(env.wrap(egressDenialsField, strings.Join(lines, "\n")))
 	return b.String()
 }

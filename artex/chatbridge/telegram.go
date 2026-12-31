@@ -27,13 +27,16 @@ const (
 	// client timeout must stay above it, or every idle poll ends as an error.
 	telegramPollWindow   = 25 * time.Second
 	telegramClientWindow = telegramPollWindow + 15*time.Second
-	// telegramPollLimit caps one getUpdates batch.
+	// telegramPollLimit caps one getUpdates batch. Poll asks for fewer when the
+	// batch does not fit in telegramBodyLimit.
 	telegramPollLimit = 50
 	// telegramTextLimit is where a reply is cut, in UTF-16 code units: the Bot
 	// API limit is 4096 characters counted in UTF-16, and the cut is a little
 	// earlier to leave a margin.
 	telegramTextLimit = 4000
-	// telegramBodyLimit caps a response body; 50 text updates fit well inside.
+	// telegramBodyLimit caps a response body. A single update fits well inside, but a full
+	// batch may not: the Bot API escapes every non-ASCII character as \uXXXX, so
+	// a message of 4096 Cyrillic or Chinese characters takes 24 KiB.
 	telegramBodyLimit = 1 << 20
 	// telegramCallbackDataLimit is the Bot API limit of a button's data.
 	telegramCallbackDataLimit = 64
@@ -41,10 +44,13 @@ const (
 	telegramToastLimit = 200
 )
 
+// errTelegramBodyTooLarge reports a response over telegramBodyLimit.
+var errTelegramBodyTooLarge = fmt.Errorf("the response is larger than %d bytes", telegramBodyLimit)
+
 // telegramClient is shared by every Telegram call of the bridge. It carries
 // notify's dial guard and refuses cross-host redirects: the bot token is in
 // the URL path, so following a redirect to another host would hand it over.
-var telegramClient = notify.NewGuardedClient(telegramClientWindow)
+var telegramClient = notify.NewSameOriginGuardedClient(telegramClientWindow)
 
 // A bot token is "<bot id>:<secret>". Rejecting anything else keeps a pasted
 // value with a slash or whitespace from changing the request path.
@@ -61,6 +67,7 @@ func (telegramTransport) Kind() string { return KindTelegram }
 // changing base_url requires entering the token again.
 func (telegramTransport) SecretKeys() []string      { return []string{"bot_token"} }
 func (telegramTransport) DestinationKeys() []string { return []string{"base_url"} }
+func (telegramTransport) TextLimitUTF16() int       { return telegramTextLimit }
 
 func (telegramTransport) Validate(cfg map[string]any) error {
 	token := cfgString(cfg, "bot_token")
@@ -71,6 +78,9 @@ func (telegramTransport) Validate(cfg map[string]any) error {
 		return errors.New(`the bot token should look like "123456789:AA…" as BotFather shows it`)
 	}
 	if base := cfgString(cfg, "base_url"); base != "" {
+		if err := telegramCheckBaseURL(base); err != nil {
+			return err
+		}
 		if err := notify.ValidateEndpointURL(base); err != nil {
 			return fmt.Errorf("invalid API URL: %w", err)
 		}
@@ -87,6 +97,57 @@ func (telegramTransport) Validate(cfg map[string]any) error {
 
 // User ids are positive integers.
 var telegramUserIDRe = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+
+// telegramCheckBaseURL checks base_url hygiene before dialing or persisting it:
+// base_url is a non-secret DestinationKeys field, so embedded credentials would
+// be exposed verbatim, and empty hosts, out-of-range ports, queries or fragments
+// corrupt or redirect the token path segment. Errors never echo base.
+func telegramCheckBaseURL(base string) error {
+	u, err := url.Parse(base)
+	if err != nil {
+		return errors.New("invalid API URL")
+	}
+	if u.User != nil {
+		return errors.New("invalid API URL: it must not contain a user name or password")
+	}
+	if u.Hostname() == "" {
+		return errors.New("invalid API URL: missing host name")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return errors.New("invalid API URL: the port must be between 1 and 65535")
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return errors.New("invalid API URL: the port must be between 1 and 65535")
+		}
+	}
+	if u.RawQuery != "" || u.ForceQuery || strings.Contains(base, "#") {
+		return errors.New("invalid API URL: it must not contain a query or fragment")
+	}
+	return nil
+}
+
+// telegramEndpoint appends /bot<token>/<method> to the parsed base URL with
+// query and fragment cleared so delimiters cannot swallow the token segment,
+// while preserving interior slashes and escaping in configured proxy prefixes.
+func telegramEndpoint(base, token, method string) (string, error) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	escaped := strings.TrimRight(u.EscapedPath(), "/") + "/bot" + token + "/" + method
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil {
+		return "", err
+	}
+	u.Path = decoded
+	u.RawPath = escaped
+	return u.String(), nil
+}
 
 func (telegramTransport) ValidateUserID(id string) error {
 	if !telegramUserIDRe.MatchString(id) {
@@ -160,15 +221,24 @@ func (t telegramTransport) Identity(ctx context.Context, cfg map[string]any) (Id
 func (t telegramTransport) Poll(ctx context.Context, cfg map[string]any, offset int64) ([]Update, error) {
 	req := map[string]any{
 		"timeout":         int(telegramPollWindow / time.Second),
-		"limit":           telegramPollLimit,
 		"allowed_updates": []string{"message", "callback_query"},
 	}
 	if offset > 0 {
 		req["offset"] = offset
 	}
 	var raw []telegramUpdate
-	if err := t.call(ctx, cfg, "getUpdates", req, &raw); err != nil {
-		return nil, err
+	for limit := telegramPollLimit; ; limit /= 2 {
+		req["limit"] = limit
+		err := t.call(ctx, cfg, "getUpdates", req, &raw)
+		if err == nil {
+			break
+		}
+		// The cursor only advances past updates that were read, so giving up here
+		// would get the same oversized batch again on every poll. Messages from
+		// chats that are not allowed are in it too.
+		if !errors.Is(err, errTelegramBodyTooLarge) || limit == 1 {
+			return nil, err
+		}
 	}
 	out := make([]Update, 0, len(raw))
 	for _, r := range raw {
@@ -284,11 +354,14 @@ func (t telegramTransport) call(ctx context.Context, cfg map[string]any, method 
 	if err := t.Validate(cfg); err != nil {
 		return err
 	}
-	base := strings.TrimRight(cfgString(cfg, "base_url"), "/")
+	base := cfgString(cfg, "base_url")
 	if base == "" {
 		base = telegramDefaultBase
 	}
-	endpoint := base + "/bot" + cfgString(cfg, "bot_token") + "/" + method
+	endpoint, err := telegramEndpoint(base, cfgString(cfg, "bot_token"), method)
+	if err != nil {
+		return fmt.Errorf("telegram %s: invalid API address", method)
+	}
 
 	var body io.Reader
 	if payload != nil {
@@ -313,9 +386,12 @@ func (t telegramTransport) call(ctx context.Context, cfg map[string]any, method 
 		return fmt.Errorf("telegram %s: %s", method, notify.RedactTransportError(err))
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, telegramBodyLimit))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, telegramBodyLimit+1))
 	if err != nil {
 		return fmt.Errorf("telegram %s: read response: %w", method, err)
+	}
+	if len(raw) > telegramBodyLimit {
+		return fmt.Errorf("telegram %s: %w", method, errTelegramBodyTooLarge)
 	}
 
 	var env telegramResponse[json.RawMessage]
@@ -368,11 +444,25 @@ func cfgString(cfg map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
+// TruncateUTF16 cuts s to at most n UTF-16 code units, marking the cut with an
+// ellipsis. The cut never splits a rune.
+func TruncateUTF16(s string, n int) string {
+	return truncateUTF16(s, n)
+}
+
+// UTF16Len returns the length of s in UTF-16 code units.
+func UTF16Len(s string) int {
+	return utf16Len(s)
+}
+
 // truncateUTF16 cuts s to at most n UTF-16 code units, marking the cut.
 // Telegram counts the message limit in UTF-16 units, so a character outside
 // the Basic Multilingual Plane (most emoji) counts twice. The cut never
 // splits a character.
 func truncateUTF16(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if utf16Len(s) <= n {
 		return s
 	}

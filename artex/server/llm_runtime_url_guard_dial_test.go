@@ -47,6 +47,7 @@ func TestGuardModelConfigChecksEveryDial(t *testing.T) {
 // A SOCKS5 proxy hides the destination from the guard: it is refused at save,
 // as by the connection test, and every request through it is refused.
 func TestModelRouteRefusesSOCKSProxy(t *testing.T) {
+	t.Parallel()
 	s := &Server{modelLookupIP: publicLookup}
 	cfg := agent.ConfigFrom("openai", "probe-model", "", "synthetic-key", "socks5://proxy.example:1080")
 	if err := s.checkModelRoute(context.Background(), cfg); err == nil {
@@ -61,6 +62,7 @@ func TestModelRouteRefusesSOCKSProxy(t *testing.T) {
 // A redirect that leaves the configured origin is returned, not followed, as
 // the model client does without the guard.
 func TestGuardModelConfigKeepsRedirectsOnOrigin(t *testing.T) {
+	t.Parallel()
 	s := &Server{modelLookupIP: publicLookup}
 	cfg := s.guardModelConfig(agent.ConfigFrom("openai", "probe-model", "https://model.example/v1", "synthetic-key", ""))
 	from := &http.Request{URL: &url.URL{Scheme: "https", Host: "model.example", Path: "/v1/chat/completions"}}

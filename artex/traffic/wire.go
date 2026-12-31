@@ -112,12 +112,13 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	var (
 		now         time.Time
 		id          string
+		ordinal     int64
 		reqB, respB storedBody
 		job         *ftsJob
 	)
 	causalGen, err := t.write(func() {
 		now = time.Now()
-		id = t.newExchangeID(now)
+		id, ordinal = t.newExchangeID(now), t.nextOrdinal(now)
 		reqB = t.spillStaged(w.RequestBody, reqHeader.Get("Content-Type"), maxInlineBody, reqStaged)
 		respB = t.spillStaged(w.ResponseBody, respHeader.Get("Content-Type"), maxInlineBody, respStaged)
 		reqB.index, respB.index = reqIdx, respIdx
@@ -128,13 +129,13 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 		if respB.err != nil {
 			return fmt.Errorf("spilling response body: %w", respB.err)
 		}
-		if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-			return fmt.Errorf("clearing rewrite trace: %w", err)
+		if err := clearReplacedExchange(tx, id, t.fts); err != nil {
+			return err
 		}
-		res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms,incomplete,wire_error)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?)`,
+		res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms,incomplete,wire_error,ordinal)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?,?)`,
 			id, now.Unix(), u.Hostname(), method, db.TemplatePath(u.EscapedPath()), u.String(), status, contentType,
-			len(w.RequestBody), len(w.ResponseBody), storedTaskID, durationMS, incomplete, wireErr)
+			len(w.RequestBody), len(w.ResponseBody), storedTaskID, durationMS, incomplete, wireErr, ordinal)
 		if err != nil {
 			return fmt.Errorf("writing index: %w", err)
 		}

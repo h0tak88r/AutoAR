@@ -137,6 +137,7 @@ func TestIngestedSourceIsMeasured(t *testing.T) {
 // record_fact stores the label, and the next worker gets the rule in its brief,
 // not a second time among the facts.
 func TestProjectInvariantWiring(t *testing.T) {
+	t.Parallel()
 	m, s := memoryStore(t)
 	tsx := NewToolSet(s, "worker-1")
 	if _, err := tsx.recordOneFact(factItem{Summary: "x", ProjectInvariant: "rule"}, 0); err == nil || len(m.nodes) != 0 {

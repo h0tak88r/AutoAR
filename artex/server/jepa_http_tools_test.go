@@ -11,6 +11,7 @@ import (
 // The calibrated hold applies to WebFetch only. RawHTTP and RaceHTTP are never
 // held before execution, even when the model would predict a sequential no-op.
 func TestJepaAdviceHoldsWebFetchOnlyNeverWireTools(t *testing.T) {
+	t.Parallel()
 	svc := &fakeWorldModel{score: jepa.Score{Shift: 0.02, Uncertainty: 0.1, PNoop: 0.96}}
 	l := testJepaLink(t, svc)
 	l.remember(7, "app.example.test:443", 42)

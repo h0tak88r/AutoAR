@@ -15,6 +15,7 @@ import (
 
 // The console's exchange view must show the text of a gzip response.
 func TestExchangeViewShowsGzipText(t *testing.T) {
+	t.Parallel()
 	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

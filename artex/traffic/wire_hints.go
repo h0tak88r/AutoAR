@@ -298,6 +298,10 @@ func signalNextSteps(signals []PassiveSignal) []string {
 	for _, step := range []struct{ kind, text string }{
 		{"DIRTY_STATE_MUTATION", "DIRTY_STATE_MUTATION: a worker tests it with RaceHTTP (rounds and between_rounds, or a few writes and many reads in one requests call), not with parallel curl or threads."},
 		{"PROXY_STACK", "PROXY_STACK: when a hypothesis depends on two servers reading one request differently, a worker tests it with RawHTTP desync_probe, not with nc, a socket or curl."},
+		{"js_chunk_manifest", "js_chunk_manifest: compare the listed pages with traffic_surface; a worker requests the ones without a recorded route, with and without a session."},
+		{"browser_only_routes", "browser_only_routes: traffic_surface lists them under browser_only; no exchange exists, so a worker has to request the route to see an answer."},
+		{"postmessage_no_origin_check", "postmessage_no_origin_check: open the script with traffic_get and read the handler at the named byte; it is a lead until a page of another origin reaches it."},
+		{"postmessage_wildcard_target", "postmessage_wildcard_target: read what is sent and to which window; it matters only when another origin can hold that window."},
 	} {
 		for _, s := range signals {
 			if s.Kind == step.kind {

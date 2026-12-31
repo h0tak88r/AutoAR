@@ -1,6 +1,6 @@
 import ts from "typescript";
 
-import { duplicateDictionaryKeys, literalTranslationKeys, preservesFormatting } from "./i18n-keys.mjs";
+import { duplicateDictionaryKeys, literalTranslationKeys, placeholders, preservesFormatting } from "./i18n-keys.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -39,6 +39,20 @@ test("duplicate dictionary keys are reported once, including equivalent JSON esc
 test("only top-level dictionary keys count, regardless of repeated values or nested names", () => {
   const source = '{"Name": "Save", "name": "Save", "Nested": {"Name": "Save"}}';
   assert.deepEqual(duplicateDictionaryKeys("fr.json", source), []);
+});
+
+test("translations preserve template actions and UI placeholders, including repeated names", () => {
+  const key = "{count}: {{.Title}} {{json .Value}} {{.Title}}";
+  assert.equal(placeholders(key), placeholders("{{json .Value}} {{.Title}} {{.Title}} ({count})"));
+  for (const value of [
+    key.replace("{{.Title}}", ""),
+    key.replace("{{.Title}}", "{{.Titre}}"),
+    key.replace("{{json .Value}}", "{{.Value}}"),
+    key.replace("{{.Title}}", "{.Title}"),
+    key.replace("{count}", "{total}"),
+  ]) {
+    assert.notEqual(placeholders(key), placeholders(value), value);
+  }
 });
 
 test("translations can reorder intact formatting spans and retain literal angle brackets", () => {

@@ -118,30 +118,15 @@ test("closing an editor while a save is active keeps the in-flight write attache
   assert.equal(workspacePageReducer(saving, { type: "editorClosed" }), saving);
 });
 
-test("navigating removes old actions and a failed listing remains distinct from an empty directory", () => {
-  const next = reduce([
-    { type: "directoryLoaded", request: initialWorkspacePageState.directory, entries: [file] },
+test("navigating closes the new-folder dialog", () => {
+  const open = reduce([
     { type: "mkdirOpenChanged", open: true },
-    { type: "pathChanged", path: "other" },
+    { type: "mkdirNameChanged", name: "draft" },
   ]);
-  assert.deepEqual(next.directory, { status: "loading" });
-  assert.equal(next.mkdir.open, false);
-  const failed = workspacePageReducer(next, { type: "directoryFailed", request: next.directory, error: "offline" });
-  assert.deepEqual(failed.directory, { status: "failed", error: "offline" });
-  const retry = workspacePageReducer(failed, { type: "refreshDirectory", path: "other" });
-  assert.deepEqual(retry.directory, { status: "loading" });
-  const empty = workspacePageReducer(retry, { type: "directoryLoaded", request: retry.directory, entries: [] });
-  assert.deepEqual(empty.directory, { status: "ready", entries: [] });
-});
-
-test("a previous folder's mutation and superseded reads cannot replace the current listing", () => {
-  const next = reduce([{ type: "pathChanged", path: "new" }]);
-  assert.equal(workspacePageReducer(next, { type: "refreshDirectory", path: "" }), next);
-  const refreshed = workspacePageReducer(next, { type: "refreshDirectory", path: "new" });
-  for (const request of [initialWorkspacePageState.directory, next.directory]) {
-    assert.equal(workspacePageReducer(refreshed, { type: "directoryLoaded", request, entries: [file] }), refreshed);
-    assert.equal(workspacePageReducer(refreshed, { type: "directoryFailed", request, error: "stale" }), refreshed);
-  }
+  assert.equal(workspacePageReducer(open, { type: "pathChanged", path: "" }), open);
+  const next = workspacePageReducer(open, { type: "pathChanged", path: "other" });
+  assert.equal(next.path, "other");
+  assert.deepEqual(next.mkdir, { open: false, name: "" });
 });
 
 test("a late create response keeps a new folder name being edited", () => {

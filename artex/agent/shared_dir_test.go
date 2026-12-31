@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -36,6 +37,7 @@ func sharedFixture(t *testing.T) (base string, as func(dir string) *confinedFixt
 // What one worker leaves in the shared directory, the next one of the task reads,
 // finds and changes with every file tool, by both forms of the path.
 func TestSharedDirAcrossIntents(t *testing.T) {
+	t.Parallel()
 	base, as := sharedFixture(t)
 	shared := filepath.Join(base, "tasks", "7", "shared")
 	first, second := as("7/i1"), as("7/i2")
@@ -66,6 +68,7 @@ func TestSharedDirAcrossIntents(t *testing.T) {
 // The shared directory opens nothing else: no other run, task or file, not through
 // a link either, and only workers get it.
 func TestSharedDirStaysConfined(t *testing.T) {
+	t.Parallel()
 	base, as := sharedFixture(t)
 	own := filepath.Join(base, "tasks", "7", "shared", "own.txt")
 	for _, dir := range []string{"7", "8"} {
@@ -132,6 +135,104 @@ func TestSharedDirStaysConfined(t *testing.T) {
 	for _, f := range []string{"jwt.key", "tasks/7/i2/own.txt", "tasks/8/shared/own.txt"} {
 		if b, err := os.ReadFile(filepath.Join(base, filepath.FromSlash(f))); err != nil || string(b) != confinedSecret {
 			t.Errorf("%s changed: %q %v", f, b, err)
+		}
+	}
+}
+
+// Task uploads under tasks/<id>/main/uploads are readable (read-only) by the
+// task's workers via ../main/uploads/<file>, the host path, and in required
+// sandbox mode via /workspace/main/uploads/<file>. The planner can also read
+// its own /workspace/main/... paths in sandbox mode. Writes to uploads and
+// reads of private main files or other tasks' uploads stay refused.
+func TestTaskUploadsReadOnlyForWorkersAndSandboxWorkspacePaths(t *testing.T) {
+	base, as := sharedFixture(t)
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+
+	for _, task := range []string{"7", "8"} {
+		up := filepath.Join(base, "tasks", task, "main", "uploads")
+		if err := os.MkdirAll(up, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		content := "Hello ARTEX task " + task + "\n"
+		if err := os.WriteFile(filepath.Join(up, "test.txt"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	planner := as("7/main")
+	worker := as("7/i1")
+	if err := os.WriteFile(filepath.Join(base, "tasks", "7", "shared", "handoff.txt"), []byte("shared-ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "tasks", "7", "i1", "local.txt"), []byte("local-ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ok := func(f *confinedFixture, want, tool string, in map[string]any) {
+		t.Helper()
+		if res := f.call(t, tool, in); res.IsError || !strings.Contains(res.Flatten(), want) {
+			t.Fatalf("%s %v from %s = isErr=%v %q, want %q", tool, in, f.work, res.IsError, res.Flatten(), want)
+		}
+	}
+	// Planner reads uploaded file by sandbox path and relative path.
+	ok(planner, "Hello ARTEX task 7", "Read", map[string]any{"file_path": "/workspace/main/uploads/test.txt"})
+	ok(planner, "Hello ARTEX task 7", "Read", map[string]any{"file_path": "uploads/test.txt"})
+	ok(planner, "test.txt", "LS", map[string]any{"path": "/workspace/main/uploads"})
+
+	// Worker reads uploaded file by sandbox path, relative path, and host path,
+	// plus its own /workspace/i1 and /workspace/shared paths.
+	hostUpload := filepath.Join(base, "tasks", "7", "main", "uploads", "test.txt")
+	ok(worker, "Hello ARTEX task 7", "Read", map[string]any{"file_path": "/workspace/main/uploads/test.txt"})
+	ok(worker, "Hello ARTEX task 7", "Read", map[string]any{"file_path": "../main/uploads/test.txt"})
+	ok(worker, "Hello ARTEX task 7", "Read", map[string]any{"file_path": hostUpload})
+	ok(worker, "Hello ARTEX task 7", "Grep", map[string]any{"pattern": "Hello ARTEX", "path": "/workspace/main/uploads", "output_mode": "content"})
+	ok(worker, "test.txt", "LS", map[string]any{"path": "/workspace/main/uploads"})
+	ok(worker, "test.txt", "Glob", map[string]any{"pattern": "*.txt", "path": "/workspace/main/uploads"})
+	ok(worker, "shared-ok", "Read", map[string]any{"file_path": "/workspace/shared/handoff.txt"})
+	ok(worker, "local-ok", "Read", map[string]any{"file_path": "/workspace/i1/local.txt"})
+
+	// Workers cannot write/edit uploads, nor read private main files, sibling
+	// workers, or other tasks' uploads.
+	for _, tc := range []struct {
+		f    *confinedFixture
+		tool string
+		in   map[string]any
+	}{
+		{worker, "Write", map[string]any{"file_path": "/workspace/main/uploads/test.txt", "content": "pwned"}},
+		{worker, "Write", map[string]any{"file_path": "../main/uploads/new.txt", "content": "pwned"}},
+		{worker, "Edit", map[string]any{"file_path": "/workspace/main/uploads/test.txt", "old_string": "Hello", "new_string": "Pwned"}},
+		{worker, "Read", map[string]any{"file_path": "/workspace/main/own.txt"}},
+		{worker, "Read", map[string]any{"file_path": "/workspace/main/uploads/../own.txt"}},
+		{worker, "Read", map[string]any{"file_path": "../main/uploads/../own.txt"}},
+		{worker, "Read", map[string]any{"file_path": "/workspace/i2/own.txt"}},
+		{worker, "Read", map[string]any{"file_path": filepath.Join(base, "tasks", "8", "main", "uploads", "test.txt")}},
+		{worker, "Read", map[string]any{"file_path": "/workspace/../../jwt.key"}},
+		{planner, "Read", map[string]any{"file_path": "/workspace/shared/handoff.txt"}},
+		{planner, "Read", map[string]any{"file_path": "/workspace/i1/local.txt"}},
+	} {
+		if res := tc.f.call(t, tc.tool, tc.in); !res.IsError || strings.Contains(res.Flatten(), confinedSecret) || strings.Contains(res.Flatten(), "Hello ARTEX task 8") {
+			t.Errorf("%s %v from %s was not refused: %q", tc.tool, tc.in, tc.f.work, res.Flatten())
+		}
+	}
+
+	if b, err := os.ReadFile(hostUpload); err != nil || string(b) != "Hello ARTEX task 7\n" {
+		t.Fatalf("upload was modified: %q %v", b, err)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	up := filepath.Join(base, "tasks", "7", "main", "uploads")
+	if err := os.Symlink(filepath.Join(base, "jwt.key"), filepath.Join(up, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(base, "jwt.key"), filepath.Join(up, "hard.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/workspace/main/uploads/link.txt", "/workspace/main/uploads/hard.txt"} {
+		if res := worker.call(t, "Read", map[string]any{"file_path": p}); !res.IsError || strings.Contains(res.Flatten(), confinedSecret) {
+			t.Errorf("Read %s leaked secret: %q", p, res.Flatten())
 		}
 	}
 }

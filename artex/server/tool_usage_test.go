@@ -25,6 +25,7 @@ func (r *recordingToolUsage) InsertToolUsage(row *db.ToolUsage) error {
 }
 
 func TestMeterToolRecordsAttributionAndDelegates(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	base := actool.Build(actool.Spec{
 		Name: "record_fact",
@@ -54,6 +55,7 @@ func TestMeterToolRecordsAttributionAndDelegates(t *testing.T) {
 }
 
 func TestMeterToolFailureDoesNotBreakInvocation(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	base := actool.Build(actool.Spec{
 		Name: "list_facts",
@@ -74,6 +76,7 @@ func TestMeterToolFailureDoesNotBreakInvocation(t *testing.T) {
 }
 
 func TestDiagnoseBashToolMissingExecutables(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		toolKey    string

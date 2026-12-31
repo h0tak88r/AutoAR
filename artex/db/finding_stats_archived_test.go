@@ -5,6 +5,7 @@ import "testing"
 // Archived tasks that only have findings in cold archives must still appear in
 // the findings page task filter, next to live tasks, without duplicates.
 func TestMergeArchivedFindingTaskOptions(t *testing.T) {
+	t.Parallel()
 	live := []FindingTaskOption{
 		{ID: 2, Name: "live", Description: "live task", Count: 1},
 		{ID: 3, Description: "deleted live task", Count: 2},

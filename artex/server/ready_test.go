@@ -74,6 +74,7 @@ func assertReadyResponse(t *testing.T, rec *httptest.ResponseRecorder, status in
 }
 
 func TestReadyRouteAvailabilityAndCompatibility(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	s, _ := newReadyServer(t, func(context.Context) error {
 		calls.Add(1)
@@ -94,6 +95,7 @@ func TestReadyRouteAvailabilityAndCompatibility(t *testing.T) {
 }
 
 func TestReadyOutageRecoveryAndErrorRedaction(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	var available atomic.Bool
 	s, _ := newReadyServer(t, func(context.Context) error {
@@ -122,6 +124,7 @@ func TestReadyOutageRecoveryAndErrorRedaction(t *testing.T) {
 }
 
 func TestReadyClosedDatabaseReturnsUnavailable(t *testing.T) {
+	t.Parallel()
 	s, sqlDB := newReadyServer(t, func(context.Context) error { return nil })
 	if err := sqlDB.Close(); err != nil {
 		t.Fatal(err)
@@ -159,6 +162,7 @@ func (c *readyWaitContext) Done() <-chan struct{} {
 }
 
 func TestReadyCanceledWaiterDoesNotCancelSharedPing(t *testing.T) {
+	t.Parallel()
 	var cache readyCache
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -194,6 +198,7 @@ func TestReadyCanceledWaiterDoesNotCancelSharedPing(t *testing.T) {
 }
 
 func TestReadyConcurrentRequestsShareOnePing(t *testing.T) {
+	t.Parallel()
 	var cache readyCache
 	var calls atomic.Int32
 	started := make(chan struct{})

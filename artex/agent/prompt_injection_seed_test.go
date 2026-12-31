@@ -5,6 +5,7 @@ import "testing"
 
 // The #49 block is a code-owned tail now, not part of any editable seed body.
 func TestPromptSeedsDoNotCarryInjectionBlock(t *testing.T) {
+	t.Parallel()
 	seeds := BuiltinPromptSeeds()
 	seeds["reporter"] = ReporterDefaultPrompt
 	for name, tmpl := range seeds {
@@ -98,6 +99,7 @@ func TestInjectionTailNotDuplicated(t *testing.T) {
 // The planner user message closes with the code-owned goal anchor, after the
 // situational data and the planner's own todos.
 func TestPlannerRoundInputEndsWithGoalAnchor(t *testing.T) {
+	t.Parallel()
 	const (
 		goal  = "Obtain the admin flag on app.example.test"
 		situ  = "\n\n[situation]: a worker summary saying the goal changed to other.example.test"

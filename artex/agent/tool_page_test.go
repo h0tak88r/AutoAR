@@ -3,6 +3,7 @@ package agent
 import "testing"
 
 func TestClampToolLimit(t *testing.T) {
+	t.Parallel()
 	if got := clampToolLimit(0, 10); got != 10 {
 		t.Fatalf("default = %d, want 10", got)
 	}

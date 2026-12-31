@@ -33,6 +33,7 @@ func newRootStageFixture(t *testing.T, dataDir string, archiveID int64, taskID s
 // the data dir through a symlinked component is refused before any rename, and
 // a normal journal still stages and rolls back.
 func TestTaskArchiveStageMovesRootConfinement(t *testing.T) {
+	t.Parallel()
 	t.Run("source_parent_symlink_escape_refused", func(t *testing.T) {
 		dataDir := t.TempDir()
 		outsideDir := t.TempDir()

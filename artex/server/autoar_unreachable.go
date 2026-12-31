@@ -28,7 +28,7 @@ func (s *Server) guardAddresses(never []netip.Prefix) func(db.TargetScopeRef) fu
 		if err != nil {
 			return nil
 		}
-		return p.AddrAllowed
+		return func(a netip.Addr) bool { return p.AddrAllowed(a, sandbox.AnyPort) }
 	}
 }
 

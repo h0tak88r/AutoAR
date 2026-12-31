@@ -72,6 +72,7 @@ func deleteTestProfile(t *testing.T, d *DB, id int64) {
 }
 
 func TestDeleteProfileContextHonorsCancellation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var d DB

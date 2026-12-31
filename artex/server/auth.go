@@ -41,6 +41,10 @@ const (
 
 	// authLegacyRefusedKey set to "1" refuses tokens without a session row.
 	authLegacyRefusedKey = "auth.legacy_tokens_refused"
+	// authLegacyCutoffKey records the immutable Unix timestamp of the first
+	// startup that migrated a pre-session-row password from settings, so
+	// restarts never reopen the grace window for no-jti tokens.
+	authLegacyCutoffKey = "auth.legacy_tokens_cutoff"
 
 	// The lower bound matches the setup page's frontend validation — validation that
 	// lives only in the frontend is as good as none: hitting the API directly bypasses
@@ -324,8 +328,8 @@ func (s *Server) principalForToken(ctx context.Context, token string) (Principal
 		ExpiresAt: claims.ExpiresAt.Time, // parseSessionJWT requires exp
 	}
 	if claims.ID == "" {
-		userID, allowed := s.sessCache.legacyUser()
-		if !legacyTokenOK(claims) || !allowed {
+		userID, cutoff, allowed := s.sessCache.legacyUser()
+		if !allowed || !legacyTokenOKAt(claims, cutoff, time.Now()) {
 			return Principal{}, errInvalidSession
 		}
 		p.UserID, p.Method = userID, AuthLegacyToken
@@ -350,22 +354,24 @@ var legacyIssuedBefore = time.Now()
 
 var legacyTokenLog sync.Once
 
-// legacyTokenOK decides whether a valid token without a jti is accepted. Such
-// tokens were issued before session rows existed. They stay accepted until
-// they expire, so an upgrade signs no one out, but only in the shape those
-// releases issued: for ARTEX, issued before this process started, with an
-// expiry at most jwtTTL after issue. So no token without a jti outlives the
-// start of this process by more than jwtTTL. They have no row, so logout
-// cannot revoke them; a password change or rotate-secrets still does, through
-// the password version. principalForToken also refuses them while ARTEX is
-// disabled, and for good once a moved password replaced another
-// (auth.legacy_tokens_refused), both read with that version
-// (loadPasswordVersion). Returning false
-// here forces them to sign in again (#790, question 4); once jwtTTL has
-// passed after the upgrade, this can go.
+// legacyTokenOK decides whether a valid token without a jti is accepted using
+// the process-start cutoff. Production servers persist an immutable cutoff in
+// settings (auth.legacy_tokens_cutoff) on genuine pre-session-row upgrades and
+// permanently refuse no-jti tokens on fresh installs, password changes, and once
+// jwtTTL has elapsed past the persisted cutoff.
 func legacyTokenOK(c *sessionClaims) bool {
+	return legacyTokenOKAt(c, legacyIssuedBefore, time.Now())
+}
+
+func legacyTokenOKAt(c *sessionClaims, cutoff, now time.Time) bool {
+	if cutoff.IsZero() {
+		cutoff = legacyIssuedBefore
+	}
+	if !now.Before(cutoff.Add(jwtTTL)) {
+		return false
+	}
 	if c.Subject != artexUsername || c.IssuedAt == nil || c.ExpiresAt == nil ||
-		!c.IssuedAt.Before(legacyIssuedBefore) || c.ExpiresAt.Sub(c.IssuedAt.Time) > jwtTTL {
+		!c.IssuedAt.Before(cutoff) || c.ExpiresAt.Sub(c.IssuedAt.Time) > jwtTTL {
 		return false
 	}
 	legacyTokenLog.Do(func() {
@@ -500,19 +506,23 @@ type sessionCache struct {
 	gen     uint64
 	entries map[string]sessionCacheEntry
 	// legacyRefused: tokens without a session row are refused, because
-	// ARTEX, the only user they were issued for, was disabled or missing, or
-	// auth.legacy_tokens_refused was set, at the last password state read
-	// (loadPasswordVersion). legacyUserID is
-	// the ARTEX user's id from that read; it is 0 only before the first read,
-	// which a server without a database never makes.
+	// ARTEX was disabled or missing, or auth.legacy_tokens_refused was set
+	// (fresh install, password rotation, or expired migration cutoff).
+	// legacyCutoff holds the immutable migration cutoff persisted in settings
+	// (zero when not loaded from the database).
 	legacyRefused bool
 	legacyUserID  int64
+	legacyCutoff  time.Time
 }
 
 // setLegacyUser records the ARTEX user and the refusal setting read with the
 // password state: tokens without a session row are refused while the user is
 // missing or disabled, or when refused is set.
 func (c *sessionCache) setLegacyUser(artex *db.User, refused bool) {
+	c.setLegacyPolicy(artex, refused, time.Time{})
+}
+
+func (c *sessionCache) setLegacyPolicy(artex *db.User, refused bool, cutoff time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.legacyRefused = refused || artex == nil || artex.DisabledAt != nil
@@ -520,14 +530,22 @@ func (c *sessionCache) setLegacyUser(artex *db.User, refused bool) {
 	if artex != nil {
 		c.legacyUserID = artex.ID
 	}
+	c.legacyCutoff = cutoff
+}
+
+func (c *sessionCache) refuseLegacy() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.legacyRefused = true
+	c.legacyCutoff = time.Time{}
 }
 
 // legacyUser reports whether tokens without a session row may be accepted,
-// and the id of the user they act for.
-func (c *sessionCache) legacyUser() (userID int64, allowed bool) {
+// the cutoff timestamp for legacy tokens, and the id of the user they act for.
+func (c *sessionCache) legacyUser() (userID int64, cutoff time.Time, allowed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.legacyUserID, !c.legacyRefused
+	return c.legacyUserID, c.legacyCutoff, !c.legacyRefused
 }
 
 type sessionCacheEntry struct {
@@ -723,12 +741,20 @@ func (s *Server) passwordVersionKey() string {
 }
 
 // legacyRefusedKey is the setting that, set to "1", refuses every token
-// without a session row (MovePasswordSetting sets it).
+// without a session row (InsertPassword, RotatePassword, MovePasswordSetting,
+// and loadPasswordVersion set it).
 func (s *Server) legacyRefusedKey() string {
 	if s.authVersionKey != "" {
 		return s.authVersionKey + ".legacy_refused"
 	}
 	return authLegacyRefusedKey
+}
+
+func (s *Server) legacyCutoffKey() string {
+	if s.authVersionKey != "" {
+		return s.authVersionKey + ".legacy_cutoff"
+	}
+	return authLegacyCutoffKey
 }
 
 // applyPasswordVersion records a version that was just committed.
@@ -951,13 +977,15 @@ func (s *Server) loadPasswordVersion() {
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
-	var raw, refused string
-	var ok bool
+	var raw, refused, cutoffRaw string
+	var ok, hasCutoff, moved, legacyRefused bool
+	var legacyCutoff time.Time
 	var artex *db.User
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
-		var moved bool
-		if moved, err = s.m.pg.MovePasswordSetting(s.passwordHashKey(), s.passwordVersionKey(), s.legacyRefusedKey(), artexUsername); moved {
+		var movedNow bool
+		if movedNow, err = s.m.pg.MovePasswordSetting(s.passwordHashKey(), s.passwordVersionKey(), s.legacyRefusedKey(), s.legacyCutoffKey(), artexUsername); movedNow {
+			moved = true
 			log.Printf("[auth] the %s password moved from the setting %s to the users table", artexUsername, s.passwordHashKey())
 		} else if errors.Is(err, db.ErrUserInvalid) {
 			// No ARTEX row to move the hash onto: keep the setting and go on, so
@@ -972,7 +1000,13 @@ func (s *Server) loadPasswordVersion() {
 			refused, _, err = s.m.pg.GetSetting(s.legacyRefusedKey())
 		}
 		if err == nil {
+			cutoffRaw, hasCutoff, err = s.m.pg.GetSetting(s.legacyCutoffKey())
+		}
+		if err == nil {
 			artex, err = s.m.pg.GetUserByUsername(artexUsername)
+		}
+		if err == nil {
+			legacyRefused, legacyCutoff, err = s.resolveLegacyPolicy(artex, moved, refused == "1", cutoffRaw, hasCutoff)
 		}
 		if err == nil {
 			break
@@ -987,7 +1021,7 @@ func (s *Server) loadPasswordVersion() {
 		s.pwdState.Store(pwdUnreadable)
 		return
 	}
-	s.sessCache.setLegacyUser(artex, refused == "1")
+	s.sessCache.setLegacyPolicy(artex, legacyRefused, legacyCutoff)
 	if !ok || raw == "" {
 		s.pwdVersion.Store(0)
 		s.pwdState.Store(pwdReady)
@@ -1000,6 +1034,54 @@ func (s *Server) loadPasswordVersion() {
 		return
 	}
 	s.applyPasswordVersion(n)
+}
+
+// resolveLegacyPolicy determines whether pre-session-row (no-jti) tokens may
+// still be accepted after startup and persists an immutable cutoff or
+// permanent refusal in settings so restarts never reopen a 7-day window.
+func (s *Server) resolveLegacyPolicy(artex *db.User, moved, refused bool, cutoffRaw string, hasCutoff bool) (bool, time.Time, error) {
+	if refused || artex == nil || artex.DisabledAt != nil {
+		return true, time.Time{}, nil
+	}
+	now := time.Now().UTC()
+	if moved && (!hasCutoff || cutoffRaw == "") {
+		cutoffUnix := strconv.FormatInt(now.Unix(), 10)
+		inserted, err := s.m.pg.InsertSettingIfAbsent(s.legacyCutoffKey(), cutoffUnix)
+		if err != nil {
+			return true, time.Time{}, err
+		}
+		if inserted {
+			return false, time.Unix(now.Unix(), 0).UTC(), nil
+		}
+		cutoffRaw, hasCutoff, err = s.m.pg.GetSetting(s.legacyCutoffKey())
+		if err != nil {
+			return true, time.Time{}, err
+		}
+	}
+	if hasCutoff && cutoffRaw != "" {
+		sec, err := strconv.ParseInt(strings.TrimSpace(cutoffRaw), 10, 64)
+		if err != nil || sec <= 0 {
+			if setErr := s.m.pg.SetSetting(s.legacyRefusedKey(), "1"); setErr != nil {
+				return true, time.Time{}, setErr
+			}
+			return true, time.Time{}, nil
+		}
+		cutoff := time.Unix(sec, 0).UTC()
+		if !now.Before(cutoff.Add(jwtTTL)) {
+			if err := s.m.pg.SetSetting(s.legacyRefusedKey(), "1"); err != nil {
+				return true, time.Time{}, err
+			}
+			return true, time.Time{}, nil
+		}
+		return false, cutoff, nil
+	}
+	if artex.PasswordHash != "" {
+		if err := s.m.pg.SetSetting(s.legacyRefusedKey(), "1"); err != nil {
+			return true, time.Time{}, err
+		}
+		return true, time.Time{}, nil
+	}
+	return false, time.Time{}, nil
 }
 
 // checkSetupToken compares got with the active setup token in constant time.
@@ -1058,7 +1140,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	// above is only a fast-fail path. bcrypt runs tens of milliseconds, another
 	// request may set the password meanwhile, and the read itself can fail
 	// under an outage.
-	version, inserted, err := pg.InsertPassword(artexUsername, string(hash), s.passwordVersionKey())
+	version, inserted, err := pg.InsertPassword(artexUsername, string(hash), s.passwordVersionKey(), s.legacyRefusedKey())
 	if err != nil {
 		log.Printf("[auth] saving the password failed: %v", err)
 		writeErr(w, 500, "Save failed")
@@ -1073,6 +1155,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	s.setupMu.Unlock()
 	s.applyPasswordVersion(version)
 	s.sessCache.revokedAll()
+	s.sessCache.refuseLegacy()
 	u, err := pg.GetUserByUsername(artexUsername)
 	if err == nil && u == nil {
 		err = errors.New("user " + artexUsername + " is missing")
@@ -1159,7 +1242,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	// this signs out every user, as before users existed. A failed write
 	// returns 500 and leaves the previous session valid. This response has no
 	// replacement token.
-	version, err := pg.RotatePassword(u.ID, string(newHash), s.passwordVersionKey())
+	version, err := pg.RotatePassword(u.ID, string(newHash), s.passwordVersionKey(), s.legacyRefusedKey())
 	if err != nil {
 		log.Printf("[auth] saving the password failed: %v", err)
 		writeErr(w, 500, "Save failed")
@@ -1168,6 +1251,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	s.passwordChangeReset(r)
 	s.applyPasswordVersion(version)
 	s.sessCache.revokedAll()
+	s.sessCache.refuseLegacy()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

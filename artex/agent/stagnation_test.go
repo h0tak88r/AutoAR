@@ -13,6 +13,7 @@ func nodeWithSummary(id int64, summary string) *db.Node {
 }
 
 func TestDetectStagnation(t *testing.T) {
+	t.Parallel()
 	done := []*db.Node{
 		nodeWithSummary(10, "Enumerate endpoints on https://target.example.com/api/v2"),
 		nodeWithSummary(22, "Enumerate endpoints on https://target.example.com/api/v3"),

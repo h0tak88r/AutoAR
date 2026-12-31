@@ -476,6 +476,7 @@ func TestProxyCheckEcho(t *testing.T) {
 }
 
 func TestValidateProxyCheckURL(t *testing.T) {
+	t.Parallel()
 	for raw, ok := range map[string]bool{
 		"":                                  true,
 		"  ":                                true,

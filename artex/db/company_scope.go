@@ -19,6 +19,7 @@ type ParsedScope struct {
 	Domain string // normalized registrable/root domain (kind=domain)
 	Net    string // normalized CIDR, single IP as /32 or /128 (kind=ip|cidr)
 	Value  string // normalized text (kind=icp|keyword)
+	Port   int    // optional port restriction (0 = all ports, 1..65535 = exact port)
 	Raw    string // original input line
 }
 
@@ -131,14 +132,22 @@ func ParseAutoScopeLine(line string) (ParsedScope, error) {
 		return ParsedScope{}, fmt.Errorf("empty line")
 	}
 
-	if _, _, err := net.ParseCIDR(raw); err == nil {
+	if _, _, ok, err := splitCIDRPort(raw); ok && err == nil {
 		return ParseScopeLine(raw)
 	}
 	if ip := net.ParseIP(raw); ip != nil {
 		return ParseScopeLine(raw)
 	}
+	if strings.HasPrefix(raw, "[") && strings.IndexFunc(raw, unicode.IsSpace) < 0 {
+		if h, _, err := net.SplitHostPort(raw); err == nil && net.ParseIP(h) != nil {
+			return ParseScopeLine(raw)
+		}
+		if strings.HasSuffix(raw, "]") && net.ParseIP(raw[1:len(raw)-1]) != nil {
+			return ParseScopeLine(raw)
+		}
+	}
 	if slash := strings.LastIndexByte(raw, '/'); slash > 0 {
-		address := strings.TrimSpace(raw[:slash])
+		address := strings.TrimSpace(strings.Trim(raw[:slash], "[]"))
 		if net.ParseIP(address) != nil || looksLikeIPAddress(address) {
 			return ParsedScope{Raw: raw}, fmt.Errorf("invalid CIDR: %s", raw)
 		}
@@ -166,10 +175,19 @@ func ParseAutoScopeLine(line string) (ParsedScope, error) {
 	return ParseScopeInput(ScopeInput{Kind: "keyword", Value: raw})
 }
 
-func scopeHostname(raw string) (host string, wildcard bool, err error) {
+func scopeHostname(raw string) (host string, port int, wildcard bool, err error) {
 	candidate := strings.TrimSpace(raw)
 	if candidate == "" {
-		return "", false, fmt.Errorf("hostname is empty")
+		return "", 0, false, fmt.Errorf("hostname is empty")
+	}
+	if !strings.Contains(candidate, "://") && !strings.HasPrefix(candidate, "//") && !strings.Contains(candidate, "/") {
+		if h, ps, serr := net.SplitHostPort(candidate); serr == nil {
+			p, perr := parseScopePort(ps)
+			if perr != nil {
+				return "", 0, false, perr
+			}
+			candidate = "http://" + net.JoinHostPort(h, fmt.Sprintf("%d", p))
+		}
 	}
 	if strings.HasPrefix(candidate, "//") {
 		candidate = "http:" + candidate
@@ -181,42 +199,52 @@ func scopeHostname(raw string) (host string, wildcard bool, err error) {
 		if err == nil {
 			err = fmt.Errorf("missing hostname")
 		}
-		return "", false, err
+		return "", 0, false, err
+	}
+	if strings.HasSuffix(parsed.Host, ":") {
+		return "", 0, false, fmt.Errorf("invalid empty port")
+	}
+	if ps := parsed.Port(); ps != "" {
+		p, perr := parseScopePort(ps)
+		if perr != nil {
+			return "", 0, false, perr
+		}
+		port = p
 	}
 	host = strings.TrimSuffix(strings.TrimSpace(parsed.Hostname()), ".")
 	host, wildcard = strings.CutPrefix(host, "*.")
 	if host == "" {
-		return "", false, fmt.Errorf("hostname is empty")
+		return "", 0, false, fmt.Errorf("hostname is empty")
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if wildcard {
-			return "", false, fmt.Errorf("a wildcard needs a domain, not an IP")
+			return "", 0, false, fmt.Errorf("a wildcard needs a domain, not an IP")
 		}
-		return ip.String(), false, nil
+		return ip.String(), port, false, nil
 	}
 	host, err = idna.Lookup.ToASCII(host)
 	if err != nil {
-		return "", false, err
+		return "", 0, false, err
 	}
 	host = strings.ToLower(host)
 	if len(host) > 253 {
-		return "", false, fmt.Errorf("domain exceeds 253 characters")
+		return "", 0, false, fmt.Errorf("domain exceeds 253 characters")
 	}
 	labels := strings.Split(host, ".")
 	if len(labels) < 2 {
-		return "", false, fmt.Errorf("domain needs at least two labels")
+		return "", 0, false, fmt.Errorf("domain needs at least two labels")
 	}
 	for _, label := range labels {
 		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return "", false, fmt.Errorf("invalid domain label")
+			return "", 0, false, fmt.Errorf("invalid domain label")
 		}
 		for _, r := range label {
 			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
-				return "", false, fmt.Errorf("domain contains invalid characters")
+				return "", 0, false, fmt.Errorf("domain contains invalid characters")
 			}
 		}
 	}
-	return host, wildcard, nil
+	return host, port, wildcard, nil
 }
 
 // ParseScopeLine classifies and validates one scope line (root domain / IP /
@@ -229,32 +257,37 @@ func ParseScopeLine(line string) (ParsedScope, error) {
 		return r, fmt.Errorf("empty line")
 	}
 	// CIDR first because URL parsing treats its slash as a path separator.
-	if p, err := netip.ParsePrefix(raw); err == nil {
-		p = p.Masked()
-		addr := p.Addr()
-		if addr.Is4In6() {
-			// IPv4-mapped IPv6 ranges (e.g. ::ffff:0.0.0.0/96 or ::ffff:10.0.0.0/104)
-			// must obey the IPv4 /16 floor instead of the IPv6 /32 floor.
-			v4Bits := p.Bits() - 96
-			if v4Bits < 16 {
+	if cidrStr, port, ok, err := splitCIDRPort(raw); ok {
+		if err != nil {
+			return r, err
+		}
+		if p, perr := netip.ParsePrefix(cidrStr); perr == nil {
+			p = p.Masked()
+			addr := p.Addr()
+			if addr.Is4In6() {
+				// IPv4-mapped IPv6 ranges (e.g. ::ffff:0.0.0.0/96 or ::ffff:10.0.0.0/104)
+				// must obey the IPv4 /16 floor instead of the IPv6 /32 floor.
+				v4Bits := p.Bits() - 96
+				if v4Bits < 16 {
+					return r, fmt.Errorf("network too broad (IPv4 requires >= /16): %s", raw)
+				}
+				r.Kind, r.Net, r.Port = "cidr", netip.PrefixFrom(addr.Unmap(), v4Bits).Masked().String(), port
+				return r, nil
+			}
+			// Reject IPv6 prefixes that swallow the entire ::ffff:0:0/96 IPv4-mapped
+			// space (for example ::/32, ::/64, ::/80).
+			if addr.Is6() && p.Bits() < 96 && p.Contains(netip.MustParseAddr("::ffff:0.0.0.0")) {
+				return r, fmt.Errorf("network too broad (covers IPv4-mapped space): %s", raw)
+			}
+			if addr.Is4() && p.Bits() < 16 {
 				return r, fmt.Errorf("network too broad (IPv4 requires >= /16): %s", raw)
 			}
-			r.Kind, r.Net = "cidr", netip.PrefixFrom(addr.Unmap(), v4Bits).Masked().String()
+			if addr.Is6() && p.Bits() < 32 {
+				return r, fmt.Errorf("network too broad (IPv6 requires >= /32): %s", raw)
+			}
+			r.Kind, r.Net, r.Port = "cidr", p.String(), port
 			return r, nil
 		}
-		// Reject IPv6 prefixes that swallow the entire ::ffff:0:0/96 IPv4-mapped
-		// space (for example ::/32, ::/64, ::/80).
-		if addr.Is6() && p.Bits() < 96 && p.Contains(netip.MustParseAddr("::ffff:0.0.0.0")) {
-			return r, fmt.Errorf("network too broad (covers IPv4-mapped space): %s", raw)
-		}
-		if addr.Is4() && p.Bits() < 16 {
-			return r, fmt.Errorf("network too broad (IPv4 requires >= /16): %s", raw)
-		}
-		if addr.Is6() && p.Bits() < 32 {
-			return r, fmt.Errorf("network too broad (IPv6 requires >= /32): %s", raw)
-		}
-		r.Kind, r.Net = "cidr", p.String()
-		return r, nil
 	}
 	// Single IP.
 	if ip := net.ParseIP(raw); ip != nil {
@@ -266,7 +299,7 @@ func ParseScopeLine(line string) (ParsedScope, error) {
 		}
 		return r, nil
 	}
-	host, wildcard, err := scopeHostname(raw)
+	host, port, wildcard, err := scopeHostname(raw)
 	if err != nil {
 		return r, fmt.Errorf("not recognizable as a valid domain/IP/CIDR: %s", raw)
 	}
@@ -280,6 +313,7 @@ func ParseScopeLine(line string) (ParsedScope, error) {
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		r.Kind = "ip"
+		r.Port = port
 		if ip.To4() != nil {
 			r.Net = ip.String() + "/32"
 		} else {
@@ -298,6 +332,6 @@ func ParseScopeLine(line string) (ParsedScope, error) {
 	if suf, icann := publicsuffix.PublicSuffix(d); icann && suf == d {
 		return r, fmt.Errorf("a bare TLD cannot be used as a scope: %s", raw)
 	}
-	r.Kind, r.Domain = "domain", d
+	r.Kind, r.Domain, r.Port = "domain", d, port
 	return r, nil
 }

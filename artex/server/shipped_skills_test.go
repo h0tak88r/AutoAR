@@ -14,6 +14,7 @@ import (
 // scalar silently empties the metadata and the skill stops being discoverable
 // by the agents (see the skills-YAML fix for the same failure mode).
 func TestShippedSkillsParseCleanly(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join("..", "skills")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -53,6 +54,7 @@ func TestShippedSkillsParseCleanly(t *testing.T) {
 // scope_distance (#124): only in-scope events reach insert_assets, out-of-scope
 // ones stay third-party intel facts, and FINDING text is a lead.
 func TestBbotSkillIngestionTreatsEventsAsUntrusted(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "skills", "bbot-recon", "SKILL.md"))
 	if err != nil {
 		t.Fatalf("read bbot skill: %v", err)
@@ -73,6 +75,7 @@ func TestBbotSkillIngestionTreatsEventsAsUntrusted(t *testing.T) {
 }
 
 func TestDelegationSectionsOfSkills(t *testing.T) {
+	t.Parallel()
 	for dir, marker := range map[string]string{
 		"codeaudit":       "permission or security control that the operator did not name explicitly",
 		"ai-app-security": "Check the author fit",

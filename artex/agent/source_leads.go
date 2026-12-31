@@ -110,6 +110,11 @@ type leadSource struct {
 	leads      []sourceintel.Lead
 }
 
+// surfaceKey names the source of a surface. workOf is the directory that its root is seen from.
+func surfaceKey(baseURL, workOf string, surf *sourceintel.Surface) string {
+	return strings.Join([]string{baseURL, workOf, cmp.Or(surf.RootHint, surf.RepoName, surf.SurfaceHash())}, "\x00")
+}
+
 // noteLeads keeps the leads of a surface, instead of the ones an earlier scan of the
 // same source gave.
 func (e *sourceExposure) noteLeads(task int64, s leadSource, surf *sourceintel.Surface, keep func(rel string) bool) {
@@ -120,15 +125,21 @@ func (e *sourceExposure) noteLeads(task int64, s leadSource, surf *sourceintel.S
 		// A route with a space or a character that does not print is a text, not a route.
 		return !keep(l.File) || strings.ContainsFunc(l.Router+l.Path, notShown) || len(l.Router+l.Path) > maxLeadPath
 	})
+	for _, path := range surf.Paths(keep) {
+		if p := routePattern(path); countWords(p) > 0 && len(path) <= maxLeadPath {
+			s.routes = append(s.routes, p)
+		}
+	}
+	e.keepLeads(task, s)
+}
+
+// keepLeads keeps the leads of a source instead of its earlier ones, so that a route that
+// has its check now is no lead any more.
+func (e *sourceExposure) keepLeads(task int64, s leadSource) {
 	s.leads = s.leads[:min(len(s.leads), maxLeadsPerSource)]
 	if s.dir != "" && s.dir != "." {
 		for i := range s.leads {
 			s.leads[i].File = s.dir + "/" + s.leads[i].File
-		}
-	}
-	for _, path := range surf.Paths(keep) {
-		if p := routePattern(path); countWords(p) > 0 && len(path) <= maxLeadPath {
-			s.routes = append(s.routes, p)
 		}
 	}
 	e.mu.Lock()

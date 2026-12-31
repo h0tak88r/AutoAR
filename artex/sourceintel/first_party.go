@@ -45,8 +45,12 @@ var (
 // as its path tells.
 func firstPartyPath(rel string) bool {
 	name := path.Base(rel)
-	if languageForExt(path.Ext(name)) == "" || hasSkippedDirComponent(rel, false) ||
+	lang := languageForExt(path.Ext(name))
+	if lang == "" || hasSkippedDirComponent(rel, false) ||
 		reTestFile.MatchString(name) || reGeneratedFile.MatchString(name) {
+		return false
+	}
+	if l := moreLanguages[lang]; l.testFile != nil && l.testFile.MatchString(name) || l.generated != nil && l.generated.MatchString(name) {
 		return false
 	}
 	return !slices.ContainsFunc(strings.Split(path.Dir(rel), "/"), func(dir string) bool {
@@ -54,10 +58,14 @@ func firstPartyPath(rel string) bool {
 	})
 }
 
+func cleanSourcePath(rel string) string {
+	return path.Clean(strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "./"))
+}
+
 // FirstPartySource describes the file at the slash-separated path rel, or reports
 // false when it is not source of the application itself.
 func FirstPartySource(rel string, data []byte) (SourceFile, bool) {
-	rel = path.Clean(strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "./"))
+	rel = cleanSourcePath(rel)
 	if len(data) == 0 || !firstPartyPath(rel) || reGeneratedMark.Match(data[:min(len(data), 1024)]) {
 		return SourceFile{}, false
 	}

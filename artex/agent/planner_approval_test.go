@@ -8,6 +8,7 @@ import (
 // The approval trigger tells the planner that an approval an agent asked for
 // was decided, with the target framed as data (#1690).
 func TestRenderApprovalTrigger(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	ev := TriggerEvent{Kind: "approval", Detail: "target request #42 for app.example.com:443 was allowed by the operator"}
 	out := renderTriggers([]TriggerEvent{ev}, env, triggerLookup{})

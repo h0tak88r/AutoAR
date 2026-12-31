@@ -3,6 +3,7 @@ package intercept
 import "testing"
 
 func TestTargetLiteralPreservesWrittenValue(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		input  string

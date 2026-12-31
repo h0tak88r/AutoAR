@@ -17,6 +17,7 @@ import (
 // Invariant: for any regex pattern and ASCII subject s, if the prefilter says
 // no needle matches asciiLower(s), then re.MatchString(s) MUST be false.
 func TestPropertyRegexPrefilterSoundness(t *testing.T) {
+	t.Parallel()
 	patterns := []string{
 		`(?i)\brm\b.{0,80}(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|--recursive|--no-preserve-root)`,
 		`\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`,
@@ -73,6 +74,7 @@ func TestPropertyRegexPrefilterSoundness(t *testing.T) {
 // Property 2: Fast ASCII hostname path equivalence with idna.Lookup.ToASCII +
 // NormalizeTarget idempotence + IPv4 form equivalence (fixes a5000882, f67f7ef4).
 func TestPropertyNormalizeTargetInvariants(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(101, 202))
 	chars := "abcdefghijklmnopqrstuvwxyz0123456789.-_ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
@@ -123,6 +125,7 @@ func TestPropertyNormalizeTargetInvariants(t *testing.T) {
 // shell-expansion, /dev/tcp, IP:port, and CIDR shapes ALWAYS extract as targets,
 // while plain User-Agent/version shapes NEVER extract as bare IPv4 targets.
 func TestPropertyVersionSkipVsRealTargets(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(984, 984))
 	uaNames := []string{"Chrome", "Edg", "Firefox", "Go-http-client", "app", "Safari"}
 	for range 300 {
@@ -178,6 +181,7 @@ func TestPropertyVersionSkipVsRealTargets(t *testing.T) {
 // Property 4: Historical bug #849 / #863 (5dc46272, dc3e75c3, 3d15d568):
 // Python/JS subscripts never extract as IPv6, while real bracketed IPv6 always does.
 func TestPropertyBracketSubscriptVsIPv6(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(849, 863))
 	idents := []string{"d", "arr", "items_1", "data", "res"}
 	for range 200 {
@@ -210,6 +214,7 @@ func TestPropertyBracketSubscriptVsIPv6(t *testing.T) {
 // Case-insensitive and duplicate JSON "command" keys ALWAYS produce the exact
 // same Match verdict as canonical {"command": <effectiveCommand>}.
 func TestPropertyCaseInsensitiveJSONCommandParity(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest(benchRuleSet())
 	rng := rand.New(rand.NewPCG(1013, 1013))
@@ -250,6 +255,7 @@ func TestPropertyCaseInsensitiveJSONCommandParity(t *testing.T) {
 // Argv deny rule MUST deny any wrapped/quoted invocation and MUST NOT return
 // ok=false on opaque dynamic shell execution.
 func TestPropertyArgvFailClosedWrappersAndDynamic(t *testing.T) {
+	t.Parallel()
 	ic := New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{
 		{ID: 1, Name: "deny targetcmd", Enabled: true, Priority: 100, MatchTarget: "tool_input", MatchType: "argv", Pattern: `["rm"]`, Action: "deny"},
@@ -298,6 +304,7 @@ func TestPropertyArgvFailClosedWrappersAndDynamic(t *testing.T) {
 // Property 7: Historical bug #687 (44ea93a2, b8ca0054, df30888f):
 // Curl attached and spaced body/method flags are always classified as mutating.
 func TestPropertyStatefulGuardCurlMutating(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(687, 687))
 	methods := []string{"POST", "PUT", "PATCH", "DELETE", "post", "delete"}
 	flags := []string{

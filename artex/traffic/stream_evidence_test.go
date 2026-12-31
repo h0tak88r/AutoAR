@@ -58,6 +58,7 @@ func transcript(t *testing.T, tr *Traffic, id string) (c2s, s2c string, ok bool)
 }
 
 func TestStreamTranscriptKeepsTheSidesApart(t *testing.T) {
+	t.Parallel()
 	tr, s, f := unitStream(t, "sides.test")
 	long := strings.Repeat("0123456789", 1024) // spilled, the row keeps a preview
 	addWS(f, true, websocket.TextMessage, []byte("ask \xc3\xa9"))
@@ -83,6 +84,7 @@ func TestStreamTranscriptKeepsTheSidesApart(t *testing.T) {
 // The agent quotes what traffic_messages shows, so a binary message looks there as it
 // does in the evidence.
 func TestToolPreviewOfBinaryMessages(t *testing.T) {
+	t.Parallel()
 	for payload, want := range map[string]string{
 		`{"owner":"mallory"}`:                `{"owner":"mallory"}`,
 		"x" + strings.Repeat("\u00e9", 1000): "x" + strings.Repeat("\u00e9", toolStreamPreview/2-1),
@@ -97,6 +99,7 @@ func TestToolPreviewOfBinaryMessages(t *testing.T) {
 }
 
 func TestStreamTranscriptOfEvents(t *testing.T) {
+	t.Parallel()
 	tr, id := sseStream(t, "events.test",
 		&mproxy.SSEEvent{Event: "message", Data: "plain"},
 		&mproxy.SSEEvent{Event: "account", Data: "named"},
@@ -109,6 +112,7 @@ func TestStreamTranscriptOfEvents(t *testing.T) {
 }
 
 func TestStreamTranscriptWithoutMessages(t *testing.T) {
+	t.Parallel()
 	tr, _, _ := unitStream(t, "silent.test")
 	if c2s, s2c, ok := transcript(t, tr, onlyExchange(t, tr)); ok || c2s != "" || s2c != "" {
 		t.Fatalf("transcript of a silent stream = %q / %q (%v), want none", c2s, s2c, ok)
@@ -118,6 +122,7 @@ func TestStreamTranscriptWithoutMessages(t *testing.T) {
 // Past the limit a side keeps its newest messages, whole and in order, and the
 // other side is not touched. The limit marker is no message.
 func TestStreamTranscriptKeepsTheNewestMessages(t *testing.T) {
+	t.Parallel()
 	tr, s, f := unitStream(t, "long.test")
 	chunk := strings.Repeat("x", maxStreamPayload-1)
 	addWS(f, true, websocket.TextMessage, []byte("the only question"))
@@ -144,6 +149,7 @@ func TestStreamTranscriptKeepsTheNewestMessages(t *testing.T) {
 }
 
 func TestStreamTranscriptUsesTheWholeLimit(t *testing.T) {
+	t.Parallel()
 	tr, s, f := unitStream(t, "edge.test")
 	// Four frames of exactly a quarter of the limit each: "#n bytes=<len>\n", payload, "\n".
 	const payloadLen = maxStreamTranscript/4 - len("#1 bytes=1048558\n\n")
@@ -159,6 +165,7 @@ func TestStreamTranscriptUsesTheWholeLimit(t *testing.T) {
 // One message is cut at maxStreamPayload, which can be the middle of a
 // character. The half character must not turn the text into hex.
 func TestStreamTranscriptOfACutMessageStaysText(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []int{websocket.TextMessage, websocket.BinaryMessage} {
 		tr, s, f := unitStream(t, "cut.test")
 		addWS(f, false, kind, []byte("a"+strings.Repeat("\xc3\xa9", maxStreamPayload/2)))
@@ -173,6 +180,7 @@ func TestStreamTranscriptOfACutMessageStaysText(t *testing.T) {
 
 // The preview of a spilled message is never shown as the message.
 func TestStreamTranscriptRefusesALostOrDamagedMessage(t *testing.T) {
+	t.Parallel()
 	tr, s, f := unitStream(t, "lost.test")
 	addWS(f, false, websocket.TextMessage, bytes.Repeat([]byte("z"), 10*1024))
 	s.WebSocketMessage(f)
@@ -198,6 +206,7 @@ func TestStreamTranscriptRefusesALostOrDamagedMessage(t *testing.T) {
 // The evidence store reads the transcript while ReadEvidence holds the writer
 // lock.
 func TestStreamTranscriptInsideReadEvidence(t *testing.T) {
+	t.Parallel()
 	tr, id := directionStream(t, 2)
 	done := make(chan error, 1)
 	var got string
@@ -219,6 +228,7 @@ func TestStreamTranscriptInsideReadEvidence(t *testing.T) {
 }
 
 func TestStreamTranscriptBinaryFits(t *testing.T) {
+	t.Parallel()
 	// The largest message as hex, with its number, must fit, or a stream that
 	// ends in one would have an empty side.
 	hexLen := len("hex:") + hex.EncodedLen(maxStreamPayload)
@@ -231,6 +241,7 @@ func TestStreamTranscriptBinaryFits(t *testing.T) {
 // trailing UTF-8 sequence, which the size limit may have cut in two. Binary
 // payloads are shown as hex and are never trimmed.
 func TestStreamTranscriptOfTruncatedMessages(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		payload []byte

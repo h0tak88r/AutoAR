@@ -9,8 +9,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -62,14 +64,15 @@ CREATE TABLE IF NOT EXISTS exchanges (
   task_id      TEXT NOT NULL DEFAULT '',
   duration_ms  INTEGER NOT NULL DEFAULT 0,
   incomplete   INTEGER NOT NULL DEFAULT 0,
-  wire_error   TEXT NOT NULL DEFAULT ''
+  wire_error   TEXT NOT NULL DEFAULT '',
+  ordinal      INTEGER NOT NULL DEFAULT 0, -- order inside one second, see ordinal.go
+  ordinal_backfilled INTEGER NOT NULL DEFAULT 0 -- 1: the ordinal comes from an upgrade
 );
 -- Replaces idx_ex_host(host): host lists skip the ts sort and Hosts() reads only the index.
 CREATE INDEX IF NOT EXISTS idx_ex_host_ts ON exchanges(host, ts);
 CREATE INDEX IF NOT EXISTS idx_ex_host_lower_ts ON exchanges(lower(host), ts);
 DROP INDEX IF EXISTS idx_ex_host;
 CREATE INDEX IF NOT EXISTS idx_ex_tmpl ON exchanges(host, url_template);
-CREATE INDEX IF NOT EXISTS idx_ex_ts   ON exchanges(ts);
 CREATE INDEX IF NOT EXISTS idx_ex_status ON exchanges(status);
 CREATE INDEX IF NOT EXISTS idx_ex_resp   ON exchanges(resp_len);
 
@@ -258,6 +261,7 @@ type Traffic struct {
 	sigCache           map[string]signalCacheEntry
 	sigScanBeforeCache func() // test-only hook invoked after SQLite scan, before caching
 	seq                atomic.Int64
+	lastOrdinal        atomic.Int64 // see nextOrdinal
 	proxy              *mproxy.Proxy
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
@@ -337,10 +341,24 @@ type Traffic struct {
 	// kept distinct from captureToken so local Bash cannot forge artex-capture
 	// chains or another task's task_id.
 	taskAuthKey []byte
+	// requireAuth enforces authenticated credentials even for loopback clients
+	// (non-loopback peers and unknown/forged credentials are always refused).
+	requireAuth atomic.Bool
 	// The loopback leg of PinUpstream, started on first use.
 	pinLegOnce sync.Once
 	pinLegAddr string
 	pinLegErr  error
+	// The loopback relay used for https:// global egress proxies so proxy TLS
+	// verification stays independent of target-side SslInsecure.
+	upstreamLegOnce   sync.Once
+	upstreamLegAddr   string
+	upstreamLegTicket string
+	upstreamLegErr    error
+	upstreamTunnels   proxyguard.Slots
+	upstreamTLSConfig atomic.Pointer[tls.Config]
+	// wsUpgrades records ClientConn.Id values transitioning through a WSS
+	// upgrade so ServerConnected can wrap the upstream socket with a read cap.
+	wsUpgrades sync.Map
 	// rewriteRules is the compiled snapshot of the rewrite rules, replaced as a
 	// whole by SetRewriteRules and applied by the sink (rewrite_flow.go).
 	rewriteRules atomic.Pointer[rewrite.Set]
@@ -415,6 +433,57 @@ type Traffic struct {
 	hints *hintTracker
 	// leads keeps the parsed exchanges that the planner reads (observer_state.go).
 	leads *leadStore
+	// sessions holds RAM-only live browser session jars (session_vault.go).
+	// Never persisted to SQLite, PostgreSQL, archives, or HAR exports.
+	sessionsOnce sync.Once
+	sessions     *SessionVault
+}
+
+// Sessions returns the RAM-only browser session vault for this Traffic store.
+func (t *Traffic) Sessions() *SessionVault {
+	if t == nil {
+		return nil
+	}
+	t.sessionsOnce.Do(func() {
+		if t.sessions == nil {
+			t.sessions = NewSessionVault()
+		}
+	})
+	return t.sessions
+}
+
+// SessionCredentialsForURL resolves live browser session credentials for label
+// and rawURL from RAM.
+func (t *Traffic) SessionCredentialsForURL(label, rawURL string) ([]HARHeader, error) {
+	if t == nil {
+		return nil, ErrSessionNotFound
+	}
+	return t.Sessions().CredentialsForURL(label, rawURL)
+}
+
+// SessionSummaries returns metadata summaries of all live browser sessions.
+func (t *Traffic) SessionSummaries() []SessionSummary {
+	if t == nil {
+		return []SessionSummary{}
+	}
+	return t.Sessions().List()
+}
+
+// RedactSessionHead scrubs credential headers and remembered session secrets
+// from a raw HTTP request or response head.
+func (t *Traffic) RedactSessionHead(raw []byte) []byte {
+	if t == nil {
+		return append([]byte(nil), raw...)
+	}
+	return t.Sessions().RedactHead(raw)
+}
+
+// RedactSessionBytes scrubs remembered session secrets from raw bytes.
+func (t *Traffic) RedactSessionBytes(raw []byte) []byte {
+	if t == nil {
+		return append([]byte(nil), raw...)
+	}
+	return t.Sessions().RedactBytes(raw)
 }
 
 // SetRelaxedTasks sets which tasks are exempt from the stop of repeating Bash calls
@@ -474,6 +543,11 @@ func Open(dir, addr string) (*Traffic, error) {
 		return nil, err
 	}
 	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text(), taskAuthKey: []byte(rand.Text())}
+	t.requireAuth.Store(recordingProxyRequireAuthDefault())
+	var seqSeed [2]byte
+	if _, rerr := rand.Read(seqSeed[:]); rerr == nil {
+		t.seq.Store(int64(binary.BigEndian.Uint16(seqSeed[:]) % 10000))
+	}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -481,6 +555,7 @@ func Open(dir, addr string) (*Traffic, error) {
 	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
 	t.hints = newHintTracker()
 	t.leads = newLeadStore(t)
+	t.sessions = NewSessionVault()
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -547,11 +622,15 @@ func Open(dir, addr string) (*Traffic, error) {
 		if route.leg != nil {
 			return route.legFor(req), nil
 		}
-		return t.upstream.Load(), nil
+		u := t.upstream.Load()
+		if u != nil && strings.EqualFold(u.Scheme, "https") {
+			return t.upstreamLeg()
+		}
+		return u, nil
 	})
-	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
-	// can't intercept without breaking (see maybePassthrough). Those are tunneled
-	// transparently so the request still reaches the target instead of being killed.
+	// MITM every host by default. Target-triggered automatic fail-open
+	// passthrough is disabled so a target cannot suppress its own recording;
+	// only explicit entries in t.pass tunnel unrecorded (with a warning).
 	// A connection of the scope guard is never tunneled: nothing could check its
 	// requests then.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
@@ -561,7 +640,11 @@ func Open(dir, addr string) (*Traffic, error) {
 			// also stays intercepted rather than falling into a raw TLS tunnel.
 			return true
 		}
-		return !t.tunneling(hostOnly(req.Host))
+		if t.tunneling(req.Host) || t.tunneling(hostOnly(req.Host)) {
+			slog.Warn("[traffic] bypassing MITM recording for explicitly marked passthrough host", "host", req.Host)
+			return false
+		}
+		return true
 	})
 	p.AddAddon(&sink{t: t})
 	p.AddAddon(&requestGuard{t: t})
@@ -638,6 +721,9 @@ func (t *Traffic) initIndex() error {
 		return err
 	}
 	if err := ensureExchangesWireStateColumns(ctx, conn); err != nil {
+		return err
+	}
+	if err := ensureExchangesOrdinal(ctx, conn); err != nil {
 		return err
 	}
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
@@ -1067,9 +1153,9 @@ func (s *sink) TlsEstablishedServer(c *mproxy.ConnContext) {
 	}
 }
 
-// maybePassthrough marks a host to be tunneled transparently on the next
-// connection, but only for errors the proxy itself caused — a target that is
-// simply down/filtered would fail without us too, and must stay MITM'd+recorded.
+// maybePassthrough marks a host in t.pass. Automatic runtime invocation from
+// sink.RequestError is intentionally disabled so a tested target cannot send a
+// malformed HTTP/TLS/H2 response to suppress recording of its own traffic.
 func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
 	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) || upstreamProxyFailed(err) {
 		return
@@ -1120,12 +1206,69 @@ func proxyCausedErr(err error) bool {
 	return false
 }
 
+// applyRequestRedaction masks configured custom-tool secret headers, body, and
+// any URL userinfo on a requestView copy before persistence or FTS indexing.
+// The live request forwarded to the target is untouched.
+func applyRequestRedaction(rq requestView, r customToolRedaction) requestView {
+	if !r.active() {
+		return rq
+	}
+	if len(r.headers) > 0 && rq.header != nil {
+		cloned := make(http.Header, len(rq.header))
+		for k, vs := range rq.header {
+			if _, secret := r.headers[http.CanonicalHeaderKey(k)]; secret {
+				cloned[k] = []string{CustomToolRedactedValue}
+				continue
+			}
+			cp := make([]string, len(vs))
+			copy(cp, vs)
+			cloned[k] = cp
+		}
+		rq.header = cloned
+	}
+	if r.body && len(rq.body) > 0 {
+		rq.body = []byte(CustomToolRedactedValue)
+	}
+	if rq.url != nil && rq.url.User != nil {
+		u := *rq.url
+		u.User = url.User(CustomToolRedactedValue)
+		rq.url = &u
+	}
+	return rq
+}
+
+// redactRewriteTrace removes secret request header/body values from request-phase
+// rewrite trace lines when a custom-tool redaction policy is active.
+func redactRewriteTrace(lines []rewrite.TraceLine, r customToolRedaction) []rewrite.TraceLine {
+	if !r.active() || len(lines) == 0 {
+		return lines
+	}
+	out := make([]rewrite.TraceLine, len(lines))
+	copy(out, lines)
+	for i := range out {
+		if out[i].Phase != rewrite.PhaseRequest {
+			continue
+		}
+		if r.body && out[i].Field == "body" && len(out[i].After) > 0 {
+			out[i].After = []byte(CustomToolRedactedValue)
+			continue
+		}
+		if name, ok := strings.CutPrefix(out[i].Field, "header:"); ok {
+			if _, secret := r.headers[http.CanonicalHeaderKey(strings.TrimSpace(name))]; secret && len(out[i].After) > 0 {
+				out[i].After = []byte(CustomToolRedactedValue)
+			}
+		}
+	}
+	return out
+}
+
 // record persists one exchange entirely in SQLite: metadata, bodies and the
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
 	attr := t.takeFlowAttribution(f)
-	t.recordViewsWithPolicy(flowRequestView(f.Request), flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f), attr.policyStart)
+	rq := applyRequestRedaction(flowRequestView(f.Request), attr.redaction)
+	t.recordViewsWithPolicy(rq, flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f), attr.policyStart)
 }
 
 // flowClientConn is the client connection of a flow, nil when unknown.
@@ -1254,6 +1397,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	var (
 		now         time.Time
 		id          string
+		ordinal     int64
 		reqB, respB storedBody
 		trace       []storedBody
 		job         *ftsJob
@@ -1262,7 +1406,7 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	// can run under the same lock without racing a concurrent record.
 	causalGen, err := t.write(func() {
 		now = time.Now()
-		id = t.newExchangeID(now)
+		id, ordinal = t.newExchangeID(now), t.nextOrdinal(now)
 		reqB = t.spillStaged(rq.body, rq.header.Get("Content-Type"), maxInlineBody, reqStaged)
 		respB = t.spillStaged(rs.body, ct, maxInlineBody, respStaged)
 		if reqDecoded {
@@ -1273,17 +1417,18 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 		}
 		trace = t.spillTrace(lines)
 	}, func(tx *sql.Tx) error {
-		// An id can repeat (seconds plus a rolling counter); the trace of the
-		// exchange it replaces must not stay attached to this one.
-		if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-			return &recordError{"clearing rewrite trace", err}
+		// An id can repeat (seconds plus a rolling counter); remove every
+		// dependent row of the exchange it replaces — including its ex_fts and
+		// ex_fts_pending rows — before INSERT OR REPLACE assigns a new rowid.
+		if err := clearReplacedExchange(tx, id, t.fts); err != nil {
+			return err
 		}
 		// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 		// row whose bodies still live in the old on-disk tree (see Get).
-		res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms)
-VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)`,
+		res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms,ordinal)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)`,
 			id, now.Unix(), host, method, tmpl, url, rs.status, ct,
-			len(rq.body), len(rs.body), taskID, durationMs)
+			len(rq.body), len(rs.body), taskID, durationMs, ordinal)
 		if err != nil {
 			return &recordError{"writing index", err}
 		}
@@ -1353,10 +1498,37 @@ func appliedRules(lines []rewrite.TraceLine) (bool, []int64) {
 	return rewritten, ids
 }
 
+// clearReplacedExchange removes every dependent row of an existing exchange
+// holding id — including its contentless ex_fts and ex_fts_pending rows —
+// before INSERT OR REPLACE INTO exchanges deletes the old row and assigns a
+// new rowid. Without this cleanup, the old rowid would remain orphaned in
+// ex_fts / ex_fts_pending even after DeleteAll.
+func clearReplacedExchange(tx *sql.Tx, id string, fts bool) error {
+	if fts {
+		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE id=?)`, id); err != nil {
+			return &recordError{"clearing replaced full-text index", err}
+		}
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE id=?) OR id=?`, id, id); err != nil {
+			return &recordError{"clearing replaced pending full-text index", err}
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
+		return &recordError{"clearing rewrite trace", err}
+	}
+	if _, err := tx.Exec(`DELETE FROM stream_messages WHERE exchange_id=?`, id); err != nil {
+		return &recordError{"clearing stream messages", err}
+	}
+	if _, err := tx.Exec(`DELETE FROM blob_refs WHERE exchange_id=?`, id); err != nil {
+		return &recordError{"clearing blob references", err}
+	}
+	return nil
+}
+
 // newExchangeID names a recorded exchange: unix seconds plus a rolling sequence.
 func (t *Traffic) newExchangeID(now time.Time) string {
 	n := t.seq.Add(1)
-	return fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+	mod := ((n % 10000) + 10000) % 10000
+	return fmt.Sprintf("%d-%04d", now.Unix(), mod)
 }
 
 // storedBody is one body after the inline/spill decision: inline is what goes in
@@ -1662,6 +1834,8 @@ func validHostTreeName(name string) bool {
 	return trimmed != "" && filepath.IsLocal(name) && filepath.Base(name) == name && !storeDir(trimmed)
 }
 
+var errBlobMissing = errors.New("does not exist")
+
 var blobHashRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // blobPath locates a stored blob. Current writes use one bucket level; blobs
@@ -1678,11 +1852,15 @@ func (t *Traffic) blobPath(hash string) (string, error) {
 		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin"),
 		filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash[2:4], hash+".bin"),
 	} {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		st, err := os.Stat(p)
+		if err == nil && !st.IsDir() {
 			return p, nil
 		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("blob %s: %w", hash, err)
+		}
 	}
-	return "", fmt.Errorf("blob %s does not exist", hash)
+	return "", fmt.Errorf("blob %s %w", hash, errBlobMissing)
 }
 
 // Blob opens a spilled body for streaming; the caller must close the file.
@@ -1774,7 +1952,7 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 		q += ` WHERE host=?`
 		args = append(args, host)
 	}
-	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
+	q += ` ORDER BY ts DESC, ordinal DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, size, page*size)
 	rows, err := t.db.Query(q, args...)
 	if err != nil {
@@ -2142,10 +2320,17 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	if strings.EqualFold(strings.TrimSpace(f.Order), "asc") {
 		dir = "ASC"
 	}
-	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
-	// total and pagination stable even when the sort column has many ties.
+	// ts has a resolution of one second, so ordinal keeps the order inside it, and
+	// a list sorted by time reads in the requested direction there too. Rows that
+	// tie in another column go by ordinal, newest first. The id makes every
+	// key unique, which keeps pagination stable. No index has that order, and one
+	// term more would double the time SQLite takes to sort, so there the two are one.
+	order := col + ` ` + dir + `, printf('%019d ',ordinal)||id DESC`
+	if col == "ts" {
+		order = `ts ` + dir + `, ordinal ` + dir + `, id ` + dir
+	}
 	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,task_id,` + rewrittenExistsSQL + ` FROM exchanges` +
-		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
+		where + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
 	if err != nil {
@@ -2472,7 +2657,10 @@ func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, err
 		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
 			return 0, fmt.Errorf("delete full-text index: %w", err)
 		}
-		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
+		pendingArgs := make([]any, 0, len(args)*2)
+		pendingArgs = append(pendingArgs, args...)
+		pendingArgs = append(pendingArgs, args...)
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`) OR id IN (SELECT id FROM exchanges WHERE `+where+`)`, pendingArgs...); err != nil {
 			return 0, fmt.Errorf("delete pending full-text index: %w", err)
 		}
 	}
@@ -3286,7 +3474,7 @@ func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit
 		q += cond
 		args = append(args, taskArgs...)
 	}
-	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
+	q += ` ORDER BY ts DESC, ordinal DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, page*limit)
 	rows, err := t.db.Query(q, args...)
 	if err != nil {
@@ -3579,7 +3767,7 @@ func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 		},
 	})
 
-	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(scope), t.surfaceTool(scope), t.objectFlowTool(scope), t.blindDiffTool(scope), t.aiSurfaceTool(scope), t.signalsTool(scope)}
+	return []actool.CoreTool{search, get, blob, messages, t.identityDiffTool(scope), t.surfaceTool(scope), t.objectFlowTool(scope), t.blindDiffTool(scope), t.aiSurfaceTool(scope), t.signalsTool(scope), t.stateTwinTool(scope)}
 }
 
 // SeedToolMetas returns the traffic tools built on a ZERO receiver, for seeding the

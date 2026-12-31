@@ -76,6 +76,7 @@ func (f *stagnationFixture) expect(when string, intent int64, tool, want string)
 
 // A worker that loops is stopped at every tier; its neighbour never is.
 func TestStagnationBlocksOnlyTheIntentThatLoops(t *testing.T) {
+	t.Parallel()
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	f.start(42)
@@ -94,6 +95,7 @@ func TestStagnationBlocksOnlyTheIntentThatLoops(t *testing.T) {
 
 // A new intent on the same route starts from zero, and is stopped by its own loop.
 func TestStagnationBudgetStartsWithTheIntent(t *testing.T) {
+	t.Parallel()
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	f.send(41, 24)
@@ -124,6 +126,7 @@ func TestStagnationBudgetStartsWithTheIntent(t *testing.T) {
 // A time-based blind extraction gets the same page every time: its delay is the
 // answer. The same page at one slow speed is a loop.
 func TestStagnationSparesATimeBasedExtraction(t *testing.T) {
+	t.Parallel()
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	f.start(42)
@@ -137,6 +140,7 @@ func TestStagnationSparesATimeBasedExtraction(t *testing.T) {
 
 // An intent that ended leaves no streak behind.
 func TestStagnationForgetsAnEndedIntent(t *testing.T) {
+	t.Parallel()
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	sample := traffic.StagnationSample{TaskID: "7", IntentID: 41, Host: "app.example.test", Method: "GET", Template: "/", StatusCode: 404}
@@ -153,6 +157,7 @@ func TestStagnationForgetsAnEndedIntent(t *testing.T) {
 // Samples without an intent warn the whole task, as before. Their streak starts
 // again with an intent that runs alone, and goes on while another one runs.
 func TestStagnationWithoutAnIntent(t *testing.T) {
+	t.Parallel()
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	f.send(0, 24)
@@ -168,10 +173,11 @@ func TestStagnationWithoutAnIntent(t *testing.T) {
 
 // The file tools send no request: a stagnation warning waits for the next one that can.
 func TestStagnationWarningSparesFileTools(t *testing.T) {
+	t.Parallel()
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	f.send(41, 25)
-	for _, tool := range []string{"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "record_fact", "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing"} {
+	for _, tool := range []string{"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "record_fact", "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing", "verify_graphql", "verify_jwt_oidc"} {
 		f.expect("stagnation", 41, tool, "")
 	}
 	f.expect("stagnation", 41, "batch_probe", "tier 25")
@@ -179,6 +185,7 @@ func TestStagnationWarningSparesFileTools(t *testing.T) {
 
 // An outage concerns every worker, whoever saw it.
 func TestTargetHealthStillWarnsTheWholeTask(t *testing.T) {
+	t.Parallel()
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	f.start(42)
@@ -226,6 +233,7 @@ func TestStagnationOfAnIntentMarksTheFrontierPG(t *testing.T) {
 
 // The proxy learns the intent of a Bash call from the engine.
 func TestBashLoopSessionNamesTheIntent(t *testing.T) {
+	t.Parallel()
 	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

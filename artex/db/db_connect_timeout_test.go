@@ -405,6 +405,7 @@ func TestKVNamesConnectTimeout(t *testing.T) {
 // when the target ping fails too, so a missing database is not mistaken for a
 // provisioning fault.
 func TestMaintenanceCreateFailure(t *testing.T) {
+	t.Parallel()
 	if err := maintenanceCreateFailure("artex", errors.New("connection refused")); err != nil {
 		t.Fatalf("a non-timeout ping error was surfaced: %v", err)
 	}

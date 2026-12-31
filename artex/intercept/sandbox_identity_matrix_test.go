@@ -37,6 +37,7 @@ func idHost(t *testing.T, host string, ip netip.Addr, addr string) (gotHost stri
 // literal-IP targets already cover that address; promoting it here would stop
 // it from ever matching an IP- or CIDR-scoped pin, exemption, or grant).
 func TestSandboxIdentityCanonicalizesHostForms(t *testing.T) {
+	t.Parallel()
 	const ipStr = "203.0.113.9"
 	ip := netip.MustParseAddr(ipStr)
 	addr := ipStr + ":443"
@@ -88,6 +89,7 @@ func TestSandboxIdentityCanonicalizesHostForms(t *testing.T) {
 // net.SplitHostPort, so this only exercises the bracket-free forms the real
 // call sites (agent/sandbox.go, enrich/enrich.go) actually pass.
 func TestSandboxIdentityCanonicalizesWhitespaceLikeTheReviewedFailure(t *testing.T) {
+	t.Parallel()
 	ip := netip.MustParseAddr("203.0.113.7")
 	gotHost, recorded, matched := idHost(t, " example.com ", ip, "203.0.113.7:443")
 	if !recorded || !matched || gotHost != "example.com" {
@@ -99,6 +101,7 @@ func TestSandboxIdentityCanonicalizesWhitespaceLikeTheReviewedFailure(t *testing
 // match, whatever canonicalization WithSandboxIdentity now does: the
 // comparison is on the validated IP, never derived from the host string.
 func TestSandboxIdentityRebindStillFailsToMatch(t *testing.T) {
+	t.Parallel()
 	ip1 := netip.MustParseAddr("203.0.113.7")
 	ip2 := netip.MustParseAddr("203.0.113.9") // the rebind: a new_ip for the same name
 	base := WithSandboxIdentity(context.Background(), "example.com", ip1)
@@ -115,6 +118,7 @@ func TestSandboxIdentityRebindStillFailsToMatch(t *testing.T) {
 // An IPv4-mapped IPv6 dial address still matches an identity validated on the
 // unmapped form, and vice versa: the comparison unmaps both sides.
 func TestSandboxIdentityMatchesAcrossIPv4MappedForm(t *testing.T) {
+	t.Parallel()
 	ip := netip.MustParseAddr("203.0.113.7")
 	base := WithSandboxIdentity(context.Background(), "example.com", ip)
 	if _, _, ok := sandboxIdentityFor(base, "[::ffff:203.0.113.7]:443"); !ok {
@@ -128,6 +132,7 @@ func TestSandboxIdentityMatchesAcrossIPv4MappedForm(t *testing.T) {
 // a block rule stored in canonical form still catches a connection whose
 // sandbox identity was recorded in a messy spelling.
 func TestDialTargetBlockRuleMatchesCanonicalSandboxIdentity(t *testing.T) {
+	t.Parallel()
 	g, rec := dialGate(t)
 	srv, _, port := pinnedServer(t, "unreachable")
 	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
@@ -153,6 +158,7 @@ func TestDialTargetBlockRuleMatchesCanonicalSandboxIdentity(t *testing.T) {
 // goes to the address the sandbox policy already validated, never a fresh
 // lookup of the name.
 func TestDialTargetPinMatchesCanonicalSandboxIdentity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		host string

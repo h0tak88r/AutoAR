@@ -37,6 +37,7 @@ func TestSessionTokenNeverAuthenticatesFromURL(t *testing.T) {
 }
 
 func TestSSEBearerPreflight(t *testing.T) {
+	t.Parallel()
 	// Same-origin preflight receives 204 with Authorization and Last-Event-ID allowed.
 	r := httptest.NewRequest(http.MethodOptions, "http://example.com/api/logs/stream", nil)
 	r.Header.Set("Origin", "http://example.com")

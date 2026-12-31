@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import struct
@@ -338,6 +339,328 @@ class TestElectronFuses(unittest.TestCase):
             self.assertFalse(full["discovery"]["truncated"])
             self.assertEqual(full["discovery"]["omitted_binaries"], 0)
 
+
+    @staticmethod
+    def _build_pe64(signed: bool = False, cert_type: int = 0x0002, truncate_cert: bool = False) -> bytes:
+        buf = bytearray(512)
+        buf[0:2] = b"MZ"
+        struct.pack_into("<I", buf, 0x3C, 0x40)
+        buf[0x40:0x44] = b"PE\x00\x00"
+        struct.pack_into("<H", buf, 0x40 + 20, 240)
+        opt = 0x40 + 24
+        struct.pack_into("<H", buf, opt, 0x020B)  # PE32+
+        struct.pack_into("<I", buf, opt + 108, 16)
+        if signed:
+            cert_off = 512
+            cert_payload = b"\x30\x82\x00\x08" + b"\x00" * 12
+            cert_hdr = struct.pack("<IHH", 8 + len(cert_payload), 0x0200, cert_type)
+            cert_entry = cert_hdr + cert_payload
+            if truncate_cert:
+                struct.pack_into("<II", buf, opt + 112 + 4 * 8, cert_off, len(cert_entry) + 64)
+            else:
+                struct.pack_into("<II", buf, opt + 112 + 4 * 8, cert_off, len(cert_entry))
+                buf.extend(cert_entry)
+        return bytes(buf)
+
+    @staticmethod
+    def _build_macho64(
+        signed: bool = False,
+        flags: int = 0,
+        ident: str = "com.example.app",
+        team: str = "TEAM123456",
+        entitlements_xml: bytes | None = None,
+    ) -> bytes:
+        # Build optional SuperBlob
+        sb = b""
+        if signed:
+            ident_b = ident.encode("utf-8") + b"\x00"
+            team_b = team.encode("utf-8") + b"\x00"
+            ident_off = 52
+            team_off = ident_off + len(ident_b)
+            cd_len = team_off + len(team_b)
+            cd_hdr = struct.pack(">IIIIIIIIIIIII", 0xFADE0C02, cd_len, 0x20400, flags, cd_len, ident_off, 0, 0, 0, 0, 0, 0, team_off)
+            cd_blob = cd_hdr + ident_b + team_b
+            blobs = [(0, cd_blob)]
+            if entitlements_xml is not None:
+                blobs.append((5, struct.pack(">II", 0xFADE7171, 8 + len(entitlements_xml)) + entitlements_xml))
+            idx_len = 12 + len(blobs) * 8
+            rel = idx_len
+            idx = bytearray()
+            body = bytearray()
+            for btype, bdata in blobs:
+                idx.extend(struct.pack(">II", btype, rel))
+                body.extend(bdata)
+                rel += len(bdata)
+            sb = struct.pack(">III", 0xFADE0CC0, idx_len + len(body), len(blobs)) + bytes(idx) + bytes(body)
+
+        ncmds = 1 if signed else 0
+        sizeofcmds = 16 if signed else 0
+        hdr = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, ncmds, sizeofcmds, 0, 0)
+        pad_to = 64
+        lc = struct.pack("<IIII", 0x1D, 16, pad_to, len(sb)) if signed else b""
+        base = hdr + lc
+        base += b"\x00" * (pad_to - len(base))
+        return base + sb
+
+    @staticmethod
+    def _build_fat64(slices: list[bytes]) -> bytes:
+        hdr_len = 8 + len(slices) * 32
+        off = hdr_len
+        table = bytearray()
+        body = bytearray()
+        for s in slices:
+            table.extend(struct.pack(">IIQQII", 0x01000007, 0, off, len(s), 0, 0))
+            body.extend(s)
+            off += len(s)
+        return struct.pack(">II", 0xCAFEBABF, len(slices)) + bytes(table) + bytes(body)
+
+    def test_pe_signature_signed_unsigned_and_truncated(self):
+        with tempfile.TemporaryDirectory() as td:
+            u = os.path.join(td, "unsigned.exe")
+            s = os.path.join(td, "signed.exe")
+            tr = os.path.join(td, "trunc.exe")
+            for p, data in (
+                (u, self._build_pe64(signed=False)),
+                (s, self._build_pe64(signed=True)),
+                (tr, self._build_pe64(signed=True, truncate_cert=True)),
+            ):
+                with open(p, "wb") as fh:
+                    fh.write(data)
+            ru = ef.scan_binary(u)
+            rs = ef.scan_binary(s)
+            rt = ef.scan_binary(tr)
+            self.assertFalse(ru["signing"]["signed"])
+            self.assertTrue(rs["signing"]["signed"])
+            self.assertTrue(rs["signing"]["has_authenticode"])
+            self.assertEqual(rs["signing"]["signature_count"], 1)
+            self.assertIsNone(rt["signing"]["signed"])
+            self.assertIn("error", rt["signing"])
+            checks = ef.evaluate_checks([ru, rs, rt], [])
+            self.assertEqual([c["id"] for c in checks if c["target"] == u], ["signing.unsigned"])
+            self.assertEqual([c["id"] for c in checks if c["target"] == s], [])
+            self.assertEqual([c["id"] for c in checks if c["target"] == tr], ["signing.parse_error"])
+
+    def test_macho_fat64_entitlements_and_helper_weaker(self):
+        ent_xml = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+            b'"http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+            b'<plist version="1.0"><dict>'
+            b'<key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>'
+            b'</dict></plist>'
+        )
+        main_bin = self._build_macho64(signed=True, flags=0x10000)
+        weak_helper = self._build_macho64(signed=True, flags=0x10000, entitlements_xml=ent_xml)
+        adhoc_bin = self._build_macho64(signed=True, flags=0x0002)
+        unsigned_bin = self._build_macho64(signed=False)
+        mixed_fat64 = self._build_fat64([main_bin, adhoc_bin])
+
+        with tempfile.TemporaryDirectory() as td:
+            app = os.path.join(td, "Demo.app")
+            main_p = os.path.join(app, "Contents", "MacOS", "Demo")
+            fw_p = os.path.join(app, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework")
+            hlp_p = os.path.join(app, "Contents", "Frameworks", "Demo Helper.app", "Contents", "MacOS", "Demo Helper")
+            plist_p = os.path.join(app, "Contents", "Info.plist")
+            plist_xml = (
+                b'<?xml version="1.0" encoding="UTF-8"?>'
+                b'<plist version="1.0"><dict>'
+                b'<key>CFBundleExecutable</key><string>Demo</string>'
+                b'</dict></plist>'
+            )
+            for p, data in ((main_p, main_bin), (fw_p, main_bin), (hlp_p, weak_helper), (plist_p, plist_xml)):
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "wb") as fh:
+                    fh.write(data)
+            rep = ef.scan_target(app)
+            self.assertEqual(len(rep["bundle_signing"]), 1)
+            self.assertTrue(rep["bundle_signing"][0]["main_signing"]["hardened_runtime"])
+            self.assertEqual(rep["bundle_signing"][0]["main_signing"]["team_id"], "TEAM123456")
+            ids = {c["id"] for c in rep["checks"]}
+            self.assertIn("signing.helper_weaker", ids)
+
+            # Fat64 with one ad-hoc slice must report adhoc=True and hardened_runtime=False
+            fp = os.path.join(td, "mixed_fat64")
+            up = os.path.join(td, "unsigned_macho")
+            with open(fp, "wb") as fh:
+                fh.write(mixed_fat64)
+            with open(up, "wb") as fh:
+                fh.write(unsigned_bin)
+            rf = ef.scan_binary(fp)
+            ru = ef.scan_binary(up)
+            self.assertEqual(rf["signing"]["slice_count"], 2)
+            self.assertTrue(rf["signing"]["adhoc"])
+            self.assertFalse(rf["signing"]["hardened_runtime"])
+            self.assertFalse(ru["signing"]["signed"])
+
+    def test_corrupt_signing_headers_never_raise(self):
+        with tempfile.TemporaryDirectory() as td:
+            for idx, data in enumerate((b"MZ\x00\x00", b"\xcf\xfa\xed\xfe\x01", b"\xca\xfe\xba\xbf\x00\x00\x00\x99")):
+                p = os.path.join(td, f"bad{idx}")
+                with open(p, "wb") as fh:
+                    fh.write(data)
+                rep = ef.scan_binary(p)
+                self.assertIn("signing", rep)
+
+    def test_pe_non_pkcs7_cert_entry_warns_unsigned(self):
+        raw = bytearray(self._build_pe64(signed=True))
+        pe_off = struct.unpack_from("<I", raw, 0x3C)[0]
+        cert_off = struct.unpack_from("<I", raw, pe_off + 24 + 112 + 4 * 8)[0]
+        struct.pack_into("<H", raw, cert_off + 6, 1)  # WIN_CERT_TYPE_X509 != PKCS#7
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "non_pkcs7.exe")
+            with open(p, "wb") as fh:
+                fh.write(raw)
+            rep = ef.scan_binary(p)
+            self.assertIs(rep["signing"]["signed"], False)
+            self.assertIs(rep["signing"]["has_authenticode"], False)
+            self.assertEqual(rep["signing"]["signature_count"], 1)
+            checks = ef.evaluate_checks([rep], [])
+            self.assertEqual([c["id"] for c in checks], ["signing.unsigned"])
+            self.assertIn("no PKCS#7", checks[0]["detail"])
+
+    def test_macho_empty_superblob_and_partial_fat64_slice_error(self):
+        # Empty SuperBlob (length=0, count=0) must not be marked signed.
+        bad_sb = struct.pack(">III", ef.CSMAGIC_EMBEDDED_SIGNATURE, 0, 0)
+        hdr = struct.pack(">IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 2, 1, 16, 0, 0)
+        lc = struct.pack(">IIII", ef.LC_CODE_SIGNATURE, 16, 48, len(bad_sb))
+        empty_sb_bin = hdr + lc + bad_sb
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "empty_sb")
+            with open(p, "wb") as fh:
+                fh.write(empty_sb_bin)
+            rep = ef.scan_binary(p)
+            self.assertIsNone(rep["signing"]["signed"])
+            self.assertIn("error", rep["signing"])
+            self.assertEqual([c["id"] for c in ef.evaluate_checks([rep], [])], ["signing.parse_error"])
+
+            # FAT64 with one valid CS_ADHOC slice + one slice with invalid cmdsize.
+            adhoc = self._build_macho64(signed=True, flags=0x0002)
+            bad_slice = struct.pack(">IIIIIIII", 0xFEEDFACF, 0x01000007, 3, 2, 1, 4, 0, 0) + struct.pack(">II", ef.LC_CODE_SIGNATURE, 4)
+            mixed = self._build_fat64([adhoc, bad_slice])
+            mp = os.path.join(td, "mixed_bad")
+            with open(mp, "wb") as fh:
+                fh.write(mixed)
+            mrep = ef.scan_binary(mp)
+            self.assertIsNone(mrep["signing"]["signed"])
+            self.assertTrue(mrep["signing"]["adhoc"])
+            self.assertIn("error", mrep["signing"])
+            ids = {c["id"] for c in ef.evaluate_checks([mrep], [])}
+            self.assertIn("signing.parse_error", ids)
+            self.assertIn("signing.adhoc", ids)
+
+            # Reversed FAT64 magic must not be classified as Mach-O.
+            rev = os.path.join(td, "rev_fat64")
+            with open(rev, "wb") as fh:
+                fh.write(b"\xbf\xba\xfe\xca\x00\x00\x00\x01" + b"\x00" * 32)
+            rrep = ef.scan_binary(rev)
+            self.assertEqual(rrep["format"], "unknown")
+
+    def test_bundle_cfbundleexecutable_symlink_guard_and_listdir_error(self):
+        from unittest import mock
+        main_bin = self._build_macho64(signed=True, flags=0x10000)
+        helper_bin = self._build_macho64(signed=True, flags=0x0002)
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as ext_td:
+            ext_bin = os.path.join(ext_td, "Outside")
+            with open(ext_bin, "wb") as fh:
+                fh.write(helper_bin)
+
+            app = os.path.join(td, "Demo.app")
+            macos = os.path.join(app, "Contents", "MacOS")
+            os.makedirs(macos, exist_ok=True)
+            with open(os.path.join(macos, "AAA.txt"), "wb") as fh:
+                fh.write(b"not a macho")
+            with open(os.path.join(macos, "Demo"), "wb") as fh:
+                fh.write(main_bin)
+            fw_p = os.path.join(app, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework")
+            os.makedirs(os.path.dirname(fw_p), exist_ok=True)
+            with open(fw_p, "wb") as fh:
+                fh.write(main_bin)
+            with open(os.path.join(app, "Contents", "Info.plist"), "wb") as fh:
+                fh.write(
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<plist version="1.0"><dict>'
+                    b'<key>CFBundleExecutable</key><string>Demo</string>'
+                    b'</dict></plist>'
+                )
+            hlp_dir = os.path.join(app, "Contents", "Frameworks", "Demo Helper.app")
+            os.makedirs(hlp_dir, exist_ok=True)
+            # Symlink intermediate Contents dir to an outside directory.
+            ext_contents = os.path.join(ext_td, "Contents")
+            os.makedirs(os.path.join(ext_contents, "MacOS"), exist_ok=True)
+            with open(os.path.join(ext_contents, "MacOS", "Evil"), "wb") as fh:
+                fh.write(helper_bin)
+            try:
+                os.symlink(ext_contents, os.path.join(hlp_dir, "Contents"))
+                symlink_created = True
+            except (OSError, NotImplementedError):
+                symlink_created = False
+
+            rep = ef.scan_target(app)
+            self.assertEqual(len(rep["bundle_signing"]), 1)
+            self.assertTrue(rep["bundle_signing"][0]["main_path"].endswith("Demo"))
+            if symlink_created:
+                self.assertEqual(rep["bundle_signing"][0]["helpers"], [])
+
+            # PermissionError in os.listdir must not crash scan_target.
+            real_listdir = os.listdir
+            def deny_frameworks(path):
+                if path.endswith(os.path.join("Contents", "Frameworks")):
+                    raise PermissionError("denied")
+                return real_listdir(path)
+            with mock.patch.object(ef.os, "listdir", side_effect=deny_frameworks):
+                rep2 = ef.scan_target(app)
+            self.assertEqual(len(rep2["binaries"]), 1)
+            self.assertEqual(len(rep2["bundle_signing"]), 1)
+            self.assertEqual(rep2["bundle_signing"][0]["helpers"], [])
+
+
+    def test_signing_review_edge_cases(self):
+        # NUL in bundle executable name must be rejected cleanly without ValueError
+        self.assertIsNone(ef._safe_bundle_dir("/tmp", "bad\x00dir"))
+        self.assertIsNone(ef._safe_bundle_file("/tmp", "/tmp", "bad\x00exe"))
+
+        # Fat64: ad-hoc+runtime slice paired with signed-without-runtime slice emits BOTH warnings
+        adhoc_rt = self._build_macho64(signed=True, flags=0x10002)
+        signed_no_rt = self._build_macho64(signed=True, flags=0x0000)
+        mixed = self._build_fat64([adhoc_rt, signed_no_rt])
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "mixed_rt")
+            with open(p, "wb") as fh:
+                fh.write(mixed)
+            rep = ef.scan_binary(p)
+            ids = {c["id"] for c in ef.evaluate_checks([rep], [])}
+            self.assertIn("signing.adhoc", ids)
+            self.assertIn("signing.no_hardened_runtime", ids)
+
+        # Helper parse error and omitted-helper truncation emit WARN checks
+        checks = ef.evaluate_checks(
+            [],
+            [],
+            [
+                {
+                    "bundle": "/Demo.app",
+                    "main_path": "/Demo.app/Contents/MacOS/Demo",
+                    "main_signing": {"format": "macho", "signed": True, "hardened_runtime": True},
+                    "helpers": [
+                        {
+                            "path": "/Demo.app/Contents/Frameworks/H.app/Contents/MacOS/H",
+                            "signing": {"format": "macho", "signed": None, "error": "truncated"},
+                        }
+                    ],
+                    "helpers_omitted": 2,
+                }
+            ],
+        )
+        cids = {c["id"] for c in checks}
+        self.assertIn("signing.parse_error", cids)
+        self.assertIn("signing.helpers_truncated", cids)
+
+    def test_truncated_macho_load_commands_report_parse_error(self) -> None:
+        # 32-byte 64-bit Mach-O header claiming ncmds=1 with no load commands.
+        hdr = struct.pack("<8I", 0xFEEDFACF, 0x0100000C, 0, 2, 1, 16, 0, 0)
+        sig = ef._parse_macho_signature(io.BytesIO(hdr), len(hdr))
+        self.assertIsNone(sig["signed"])
+        self.assertIn("truncated", sig.get("error", "").lower())
 
 if __name__ == "__main__":
     unittest.main()

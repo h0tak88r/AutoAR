@@ -11,6 +11,7 @@ import (
 // would move the client's cursor past the gap and the reconnect would never
 // read it from the database.
 func TestBroadcasterClosesSlowSubscriber(t *testing.T) {
+	t.Parallel()
 	b := NewBroadcaster()
 	slow, unsubSlow := b.Subscribe("1")
 	fast, unsubFast := b.Subscribe("1")

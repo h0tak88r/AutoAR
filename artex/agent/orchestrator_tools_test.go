@@ -17,8 +17,9 @@ import (
 // captureToolNamesProvider records the tool names offered to the model on its
 // first completion/stream request and ends the turn immediately.
 type captureToolNamesProvider struct {
-	mu    sync.Mutex
-	names []string
+	mu     sync.Mutex
+	names  []string
+	system string
 }
 
 func (p *captureToolNamesProvider) record(req llm.CompletionRequest) {
@@ -31,6 +32,7 @@ func (p *captureToolNamesProvider) record(req llm.CompletionRequest) {
 	for _, t := range req.Tools {
 		p.names = append(p.names, t.Name)
 	}
+	p.system = strings.Join(req.System, "\n\n")
 }
 
 func (p *captureToolNamesProvider) seen() map[string]bool {
@@ -41,6 +43,12 @@ func (p *captureToolNamesProvider) seen() map[string]bool {
 		out[n] = true
 	}
 	return out
+}
+
+func (p *captureToolNamesProvider) systemText() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.system
 }
 
 func (p *captureToolNamesProvider) Complete(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
@@ -217,6 +225,7 @@ func TestOrchestratorAgentsExcludeExecutionTools(t *testing.T) {
 }
 
 func TestAutoBuiltinSeedsAndPromptContract(t *testing.T) {
+	t.Parallel()
 	byKey := map[string]ToolSeed{}
 	for _, s := range BuiltinToolSeeds() {
 		byKey[s.Key] = s

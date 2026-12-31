@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -162,8 +164,12 @@ func noClosedOrFiltered(t *testing.T, out string) {
 }
 
 func scanWith(env func(string) string, args ...string) (code int, stdout, stderr string) {
+	return scanWithContext(context.Background(), env, args...)
+}
+
+func scanWithContext(ctx context.Context, env func(string) string, args ...string) (code int, stdout, stderr string) {
 	var o, e bytes.Buffer
-	code = run(args, env, &o, &e)
+	code = run(ctx, args, env, &o, &e)
 	return code, o.String(), e.String()
 }
 
@@ -509,5 +515,113 @@ func TestParseArgsRejectsNonFiniteMaxRate(t *testing.T) {
 	}
 	if opts.maxRate != 250.5 {
 		t.Errorf("maxRate = %v, want 250.5", opts.maxRate)
+	}
+}
+
+// refuseUpTo is a SOCKS5 proxy that answers "connection refused" for ports up to
+// last and never answers for the ports above it, like a proxy that waits for a
+// host that drops packets. It calls waiting for each request it leaves unanswered.
+func refuseUpTo(t *testing.T, last int, waiting func()) func(string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				greeting, request := make([]byte, 3), make([]byte, 10) // CONNECT to an IPv4 address
+				if _, err := io.ReadFull(c, greeting); err != nil {
+					return
+				}
+				_, _ = c.Write([]byte{0x05, 0x00})
+				if _, err := io.ReadFull(c, request); err != nil {
+					return
+				}
+				if int(binary.BigEndian.Uint16(request[8:])) <= last {
+					_, _ = c.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+					return
+				}
+				waiting()
+				_, _ = io.Copy(io.Discard, c) // until the scan gives up
+			}()
+		}
+	}()
+	return envOf(map[string]string{"ALL_PROXY": "socks5h://" + ln.Addr().String()})
+}
+
+// A run that reaches its time limit must name the ports it has no answer for.
+// Counted with the probed ones they look examined, and the agent cannot tell
+// which part of the range to scan next.
+func TestTaskProxyScanNamesPortsCutOffByTheTimeLimit(t *testing.T) {
+	useServices(t)
+	old := scanBudget
+	scanBudget = 2 * time.Second
+	t.Cleanup(func() { scanBudget = old })
+	env := refuseUpTo(t, 4, func() {})
+
+	const rest = "5-30,40,50-60"
+	// -T2 probes one port at a time, so the scan stops at port 5.
+	args := []string{"-sT", "-Pn", "-n", "-T2", "-p", "1-30,40,50-60", "203.0.113.10"}
+	code, out, errOut := scanWith(env, args...)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "NOT SCANNED: 38 port(s) of 203.0.113.10") || !strings.Contains(out, "-p "+rest+"\n") {
+		t.Fatalf("output does not name the 38 ports without an answer (%s):\n%s", rest, out)
+	}
+	if strings.Contains(out, "38 port(s) INCONCLUSIVE") || strings.Contains(out, "Scan done") {
+		t.Fatalf("a scan that was cut off reads as a complete one:\n%s", out)
+	}
+	if !strings.Contains(out, "refused 4 scanned port(s)") {
+		t.Fatalf("the ports with an answer are missing:\n%s", out)
+	}
+	// The list can be passed to the next run as it is.
+	if ports, err := parsePorts(rest); err != nil || portSpec(ports) != rest {
+		t.Fatalf("parsePorts(%q) = %v, %v", rest, ports, err)
+	}
+
+	// With the XML on stdout there is no report, so stderr carries the note.
+	_, out, errOut = scanWith(env, append(args, "-oX", "-")...)
+	if strings.Contains(out, "NOT SCANNED") || !strings.Contains(errOut, "-p "+rest+"\n") {
+		t.Fatalf("stderr does not name the ports without an answer:\n%s", errOut)
+	}
+}
+
+// The runner stops a call at its timeout with SIGTERM, for a default Bash call
+// after two minutes. The scan must then report at once: 5 seconds later it is
+// killed, and a probe can wait longer than that for the proxy.
+func TestTaskProxyScanReportsWhenItIsStopped(t *testing.T) {
+	useServices(t)
+	// Cancel like the signal does. A context with a deadline would hand it to the
+	// connection too, and end the waiting probe in that way.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stopped time.Time
+	env := refuseUpTo(t, 4, func() { stopped = time.Now(); cancel() })
+	_, out, errOut := scanWithContext(ctx, env, "-sT", "-Pn", "-n", "-T2", "-p", "1-30", "203.0.113.10")
+	if ctx.Err() == nil {
+		t.Fatalf("no probe waited for the proxy:\n%s\n%s", out, errOut)
+	}
+	if took := time.Since(stopped); took > 4*time.Second {
+		t.Fatalf("the scan went on for %v after it was stopped", took)
+	}
+	if !strings.Contains(out, "was stopped from outside") || !strings.Contains(out, "-p 5-30\n") || !strings.Contains(out, "refused 4 scanned port(s)") {
+		t.Fatalf("the report of a stopped scan is incomplete:\n%s\n%s", out, errOut)
+	}
+}
+
+// Without a cut-off the report stays as it was.
+func TestTaskProxyScanCompleteRunHasNoUnscannedPorts(t *testing.T) {
+	useServices(t)
+	code, out, errOut := scanWith(refuseUpTo(t, 100, func() {}), "-sT", "-Pn", "-n", "-p", "1-60", "203.0.113.10")
+	if code != 0 || strings.Contains(out, "NOT SCANNED") || !strings.Contains(out, "Scan done: 1 address(es)") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
 }

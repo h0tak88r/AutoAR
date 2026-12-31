@@ -1,6 +1,6 @@
 "use client";
 
-import { type ComponentPropsWithoutRef, createContext, useContext, useId } from "react";
+import { type ComponentPropsWithoutRef, createContext, isValidElement, type ReactNode, useContext, useId } from "react";
 
 import { ImageOff } from "lucide-react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
@@ -100,10 +100,46 @@ export function sameOriginImageSrc(src: string | undefined, origin: string | und
   return withBasePath(url.pathname) + url.search + url.hash;
 }
 
+// GFM puts the disabled checkbox directly in a tight list item or in the
+// first paragraph of a loose one. Only the task's inline text names it.
+function labelTask(node: ExtraProps["node"], children: ReactNode) {
+  if (!node || !Array.isArray(children)) return children;
+  const box = children[0];
+  if (
+    !isValidElement<ComponentPropsWithoutRef<"input">>(box) ||
+    box.type !== "input" ||
+    box.props.type !== "checkbox"
+  ) {
+    return children;
+  }
+  // The Markdown renderer inserts a newline without a source position between
+  // blocks, including escaped HTML. Keep soft breaks and the newline after <br>.
+  const nextBlock = node.children.findIndex((child, i) => {
+    if (child.type !== "text" || child.value !== "\n" || child.position) return false;
+    const previous = node.children[i - 1];
+    return previous?.type !== "element" || previous.tagName !== "br";
+  });
+  const end = nextBlock < 0 ? children.length : nextBlock;
+  return (
+    <>
+      <label>
+        <input {...box.props} />
+        {children.slice(1, end)}
+      </label>
+      {children.slice(end)}
+    </>
+  );
+}
+
 // Tailwind-styled element overrides (no typography plugin in this project, so we
 // style each element). `node` is stripped — it's not a valid DOM attribute.
 const documentComponents: Components = {
-  p: ({ node, ...p }) => <p className="leading-relaxed" {...p} />,
+  p: ({ node, children, ...p }) => (
+    <p className="leading-relaxed" {...p}>
+      {labelTask(node, children)}
+    </p>
+  ),
+  li: ({ node, children, ...p }) => <li {...p}>{labelTask(node, children)}</li>,
   ul: ({ node, className, ...p }) => (
     <ul className={cn("my-1 list-disc space-y-0.5 ps-5 [&>.task-list-item]:list-none", className)} {...p} />
   ),

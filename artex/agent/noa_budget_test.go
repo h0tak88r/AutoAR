@@ -91,6 +91,7 @@ func irreducibleRequest() llm.CompletionRequest {
 }
 
 func TestNoaBudgetRefusesIrreducibleRequestBeforeTransport(t *testing.T) {
+	t.Parallel()
 	t.Run("atomic", func(t *testing.T) {
 		inner := &countingProvider{}
 		p := &noaBudgetProvider{Provider: inner, window: 32000}
@@ -158,6 +159,7 @@ func TestEnableNoaFailureKeepsBuiltInCompaction(t *testing.T) {
 // before transport. The payloads carry no text, so a text-only estimate reads
 // the same history as nearly empty and sends a request the provider rejects.
 func TestNoaBudgetCountsReplayedThinkingPayloads(t *testing.T) {
+	t.Parallel()
 	req := llm.CompletionRequest{System: []string{"short"}, MaxTokens: 1000}
 	for range 8 {
 		req.Messages = append(req.Messages, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{

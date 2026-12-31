@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,7 @@ func writeFixture(t *testing.T, root, rel, content string) {
 }
 
 func TestExtractDirMultiLanguageFixtures(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 
 	awsSample := "AKIA" + "IOSFODNN7EXAMPLE"
@@ -255,6 +257,7 @@ Route::post('/php/import', function () {
 }
 
 func TestExtractDirRejectsSymlinkEscapeOutsideRoot(t *testing.T) {
+	t.Parallel()
 	outside := t.TempDir()
 	outsideFile := filepath.Join(outside, "secret.py")
 	outsideStripe := "sk_" + "live_" + "outsideSecretValue123456"
@@ -305,6 +308,7 @@ func init() { http.HandleFunc("/in-root", h) }
 }
 
 func TestSecretRedactionInExtractAndParseSurfaceJSON(t *testing.T) {
+	t.Parallel()
 	awsKey := "AKIA" + "IOSFODNN7EXAMPLE"
 	ghTok := "ghp_" + "1234567890abcdef1234567890abcdef1234"
 	stripeKey := "sk_" + "live_" + "9876543210abcdef98765432"
@@ -366,6 +370,7 @@ PLACEHOLDER_KEY = "changeme"
 }
 
 func TestSurfaceHashDeterministicAndOrderIndependent(t *testing.T) {
+	t.Parallel()
 	a := &Surface{
 		Schema:   SchemaVersion,
 		RepoName: "repo-a",
@@ -409,6 +414,7 @@ func TestSurfaceHashDeterministicAndOrderIndependent(t *testing.T) {
 }
 
 func TestExtractDirRespectsSafetyCaps(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for i := 0; i < 5; i++ {
 		writeFixture(t, root, filepath.ToSlash(filepath.Join("pkg", string(rune('a'+i))+".go")), `package pkg
@@ -441,6 +447,7 @@ func init() {
 }
 
 func TestSecretRedactionCompleteQuotedCredentialsAndFileProvenance(t *testing.T) {
+	t.Parallel()
 	pwWithApostrophe := `abc'def_SuperSecretSuffix99`
 	pwWithEscapedQuote := `foo\"bar_AnotherSecret88`
 	pwSingleWithDouble := `xy"zw_SingleQuotedSecret77`
@@ -505,6 +512,7 @@ def check():
 }
 
 func TestTrailingSlashDjangoRegexSpringControllersAndNextJSAuth(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeFixture(t, root, "go/mux.go", `package main
 func routes() {
@@ -604,6 +612,7 @@ export default async function handler(req, res) {
 }
 
 func TestExtractDirSkipsSymlinksIntoExcludedDirsAndAllowsNormalAliases(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeFixture(t, root, "vendor/dep/routes.go", `package dep
 func f() { http.HandleFunc("/vendor-link-hidden", h) }
@@ -640,6 +649,7 @@ func f() { http.HandleFunc("/real-route", h) }
 }
 
 func TestBoundedCollectorCanonicalOrderAndOrderIndependentHash(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	// Create files whose lexicographical filenames sort z -> a while routes
 	// inside z.go sort earlier (/a-route) than routes in a.go (/z-route).
@@ -716,6 +726,7 @@ func f() {
 }
 
 func TestExtractDirPreservesRootWhitespaceAndErrorsOnUnreadableRoot(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("trailing-space dir names and chmod 000 are POSIX-specific")
 	}
@@ -761,6 +772,7 @@ func f() { http.HandleFunc("/wrong-sibling", h) }
 }
 
 func TestBraceDeltaOutsideStringsGoRawBacktick(t *testing.T) {
+	t.Parallel()
 	opens, closes := braceDeltaOutsideStrings("sep := `\\`; if ok {")
 	if opens != 1 || closes != 0 {
 		t.Fatalf("braceDeltaOutsideStrings got opens=%d closes=%d, want 1, 0", opens, closes)
@@ -785,5 +797,44 @@ func TestBraceDeltaOutsideStringsGoRawBacktick(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected sink attributed to Function=run Param=cmd, got %+v", surf.Sinks)
+	}
+}
+
+// Route::match takes its methods before the path, as an array or one string.
+func TestExtractLaravelMatchRoutes(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "routes/web.php", `<?php
+Route::match(['get', 'POST'], '/orders/{id}', [OrderController::class, 'edit']);
+Route::match(array('put'), '/old/{id}', [OldController::class, 'update']);
+Route::match('delete', '/single/{id}', [SingleController::class, 'drop']);
+Route::match(self::METHODS, '/skipped', [X::class, 'y']);
+Route::match(['get', /* 'post', */ 'put'], '/comment', [NoteController::class, 'edit']);
+Route::match(['delete' => 'patch', '/*x' => 'put'], '/keyed', [KeyController::class, 'edit']);
+Route::match([Verb::GET], '/constant', [ConstController::class, 'show']);
+Route::get('/plain', [PlainController::class, 'show']);
+`)
+	surf, err := ExtractDir(root, ExtractOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range surf.Routes {
+		got = append(got, r.Method+" "+r.Path+" "+r.Handler)
+	}
+	slices.Sort(got)
+	want := []string{
+		"ANY /constant ConstController@show",
+		"DELETE /single/{id} SingleController@drop",
+		"GET /comment NoteController@edit",
+		"GET /orders/{id} OrderController@edit",
+		"GET /plain PlainController@show",
+		"PATCH /keyed KeyController@edit",
+		"POST /orders/{id} OrderController@edit",
+		"PUT /comment NoteController@edit",
+		"PUT /keyed KeyController@edit",
+		"PUT /old/{id} OldController@update",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("routes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

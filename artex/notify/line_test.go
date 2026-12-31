@@ -10,6 +10,7 @@ import (
 )
 
 func TestLineValidate(t *testing.T) {
+	t.Parallel()
 	ok := map[string]any{"channel_access_token": "tok", "to": "U123"}
 	if err := (lineChannel{}).Validate(ok); err != nil {
 		t.Errorf("a token + recipient should be accepted, got %v", err)
@@ -39,6 +40,7 @@ func TestLineValidate(t *testing.T) {
 }
 
 func TestLineDeclaresTokenAsSecretAndBaseURLAsDestination(t *testing.T) {
+	t.Parallel()
 	c := lineChannel{}
 	if got := c.SecretKeys(); len(got) != 1 || got[0] != "channel_access_token" {
 		t.Fatalf("SecretKeys = %v, want [channel_access_token]", got)
@@ -52,6 +54,7 @@ func TestLineDeclaresTokenAsSecretAndBaseURLAsDestination(t *testing.T) {
 }
 
 func TestLineSendsTextPayload(t *testing.T) {
+	t.Parallel()
 	var body map[string]any
 	var method, ctype, auth string
 	srv := capturePost(t, "{}", func(t *testing.T, b map[string]any, r *http.Request) {
@@ -97,6 +100,7 @@ func TestLineSendsTextPayload(t *testing.T) {
 }
 
 func TestLineBatchReportsKeptAndDigestTitle(t *testing.T) {
+	t.Parallel()
 	var body map[string]any
 	srv := capturePost(t, "{}", func(t *testing.T, b map[string]any, _ *http.Request) { body = b })
 	cfg := map[string]any{"channel_access_token": "tok", "to": "C123", "base_url": srv.URL}
@@ -115,6 +119,7 @@ func TestLineBatchReportsKeptAndDigestTitle(t *testing.T) {
 }
 
 func TestLineMeasuresTextInUTF16(t *testing.T) {
+	t.Parallel()
 	// LINE counts UTF-16 code units: an emoji outside the BMP is two units,
 	// where a rune count would see one.
 	if got := utf16Size("🍎"); got != 2 {
@@ -136,6 +141,7 @@ func TestLineMeasuresTextInUTF16(t *testing.T) {
 }
 
 func TestLineDropsLinkTailThatWouldStarveBody(t *testing.T) {
+	t.Parallel()
 	body := "Finding: SQL injection"
 	// A link longer than the whole budget must not reduce the body to an empty
 	// stub that the caller would then mark as delivered.
@@ -150,6 +156,7 @@ func TestLineDropsLinkTailThatWouldStarveBody(t *testing.T) {
 }
 
 func TestLineEndpointBuildsPushPath(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"":                              "https://api.line.me/v2/bot/message/push",
 		"https://proxy.example.com":     "https://proxy.example.com/v2/bot/message/push",
@@ -173,6 +180,7 @@ func TestLineEndpointBuildsPushPath(t *testing.T) {
 }
 
 func TestLineErrorOmitsPeerResponseBody(t *testing.T) {
+	t.Parallel()
 	// A reflecting proxy that echoes the Authorization header (or any request
 	// content) into its error body must not leak it: the LINE channel reports
 	// only the HTTP status, so nothing sensitive reaches last_error.
@@ -197,6 +205,7 @@ func TestLineErrorOmitsPeerResponseBody(t *testing.T) {
 }
 
 func TestLineTokenNeverLeaksOnBadBaseURL(t *testing.T) {
+	t.Parallel()
 	// A base_url that fails to build must not echo it; and no path carries the
 	// token in the URL anyway (it rides the Authorization header).
 	_, err := lineEndpoint(map[string]any{"base_url": "https://ok.example.com"})

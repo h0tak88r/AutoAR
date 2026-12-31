@@ -8,6 +8,7 @@ import (
 // A queued approval survives a quiet round and a failed round: it is operator
 // input the planner must see, like an out-of-band callback (#1690).
 func TestDrainTriggersKeepsApproval(t *testing.T) {
+	t.Parallel()
 	task := &Task{ID: "902", notify: make(chan struct{}, 1)}
 	task.NotifyDone(10)
 	if task.hasPendingApproval() {

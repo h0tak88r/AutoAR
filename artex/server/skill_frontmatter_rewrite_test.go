@@ -75,6 +75,7 @@ func checkRewrite(t *testing.T, in, out string, want map[string]any) {
 }
 
 func TestRewriteSkillFrontmatterMultiline(t *testing.T) {
+	t.Parallel()
 	str := func(s string) *string { return &s }
 	list := func(s ...string) *[]string { return &s }
 	cases := []struct {
@@ -114,6 +115,7 @@ func TestRewriteSkillFrontmatterMultiline(t *testing.T) {
 
 // Without any update the file must come back unchanged.
 func TestRewriteSkillFrontmatterNoChange(t *testing.T) {
+	t.Parallel()
 	for _, in := range []string{multilineSkill, "---\nname:demo\n---", "---\r\nname: demo\r\n---\r\nbody"} {
 		out, err := rewriteSkillFrontmatter([]byte(in), nil, nil, nil, nil)
 		if err != nil {
@@ -128,6 +130,7 @@ func TestRewriteSkillFrontmatterNoChange(t *testing.T) {
 // The closing delimiter is the one the skill loader uses: a line that starts
 // with ---. An indented --- is content of a block scalar.
 func TestRewriteSkillFrontmatterIndentedDelimiter(t *testing.T) {
+	t.Parallel()
 	in := "---\nname: demo\ndescription: |\n  Report layout:\n  ---\n  one section per host\nlicense: MIT\n---\nbody\n"
 	license := "Apache-2.0"
 	out, err := rewriteSkillFrontmatter([]byte(in), nil, nil, &license, nil)
@@ -142,6 +145,7 @@ func TestRewriteSkillFrontmatterIndentedDelimiter(t *testing.T) {
 // A quoted or flow value may continue on unindented lines that look like keys,
 // which is how a description with line breaks used to be written.
 func TestRewriteSkillFrontmatterUnindentedContinuation(t *testing.T) {
+	t.Parallel()
 	description, license := "new text", "MIT"
 	for _, in := range []string{
 		"---\nname: demo\ndescription: 'Scans.\n\nUse when: asked.'\n---\nbody\n",
@@ -167,6 +171,7 @@ func TestRewriteSkillFrontmatterUnindentedContinuation(t *testing.T) {
 
 // The entries are the ones the YAML parser sees, whatever their layout.
 func TestRewriteSkillFrontmatterEntryBoundaries(t *testing.T) {
+	t.Parallel()
 	description, license := "new text", "Apache-2.0"
 	for name, header := range map[string]string{
 		"alias in a flow value":  "name: demo\nx: &ref rea\nmcps: [*ref]\nlicense: GPL\ndescription: old\n",
@@ -200,6 +205,7 @@ func TestRewriteSkillFrontmatterEntryBoundaries(t *testing.T) {
 
 // A comment at column zero stays when the fields around it are indented.
 func TestRewriteSkillFrontmatterUnindentedComment(t *testing.T) {
+	t.Parallel()
 	in := "---\n  name: demo\n  description: old\n# pinned by legal\n  license: MIT\n---\nbody\n"
 	description := "new"
 	out, err := rewriteSkillFrontmatter([]byte(in), nil, &description, nil, nil)
@@ -213,6 +219,7 @@ func TestRewriteSkillFrontmatterUnindentedComment(t *testing.T) {
 
 // A valid header that a line edit would damage, or leave as it was, is refused.
 func TestRewriteSkillFrontmatterRefusesUnsafeLayouts(t *testing.T) {
+	t.Parallel()
 	license, none := "Apache-2.0", []string{}
 	for name, header := range map[string]string{
 		"flow mapping":          "{\nname: demo,\nlicense: MIT,\nmcps: rea\n}\n",
@@ -232,6 +239,7 @@ func TestRewriteSkillFrontmatterRefusesUnsafeLayouts(t *testing.T) {
 
 // Values that are not plain text in YAML are quoted, so they read back as sent.
 func TestRewriteSkillFrontmatterQuotesValues(t *testing.T) {
+	t.Parallel()
 	in := "---\nname: demo\nlicense: MIT\n---\nbody\n"
 	for _, v := range []string{"- item", "-", "? x", "null", "~", "a: b", "---", "123", "true", "plain text", "Scans.\n\nUse when: \"asked\" <b>.", "a\r\nb", "a\u0085b: c\nd", "a\u2028b"} {
 		out, err := rewriteSkillFrontmatter([]byte(in), &[]string{"a:b", "c"}, &v, nil, nil)
@@ -248,6 +256,7 @@ func TestRewriteSkillFrontmatterQuotesValues(t *testing.T) {
 }
 
 func TestRewriteSkillFrontmatterAcceptsEmptyHeaderAndNaN(t *testing.T) {
+	t.Parallel()
 	license, none := "Apache-2.0", []string{}
 	out, err := rewriteSkillFrontmatter([]byte("---\nmcps: rea\n---\nbody\n"), &none, nil, nil, nil)
 	if err != nil || string(out) != "---\n---\nbody\n" {
@@ -262,6 +271,7 @@ func TestRewriteSkillFrontmatterAcceptsEmptyHeaderAndNaN(t *testing.T) {
 
 // The skill loader must read back the names that were sent.
 func TestRewriteSkillFrontmatterMCPNamesSurviveTheLoader(t *testing.T) {
+	t.Parallel()
 	for _, names := range [][]string{{"rea"}, {"rea", "nmap"}, {"[rea]", "nmap"}, {"null", "a, b"}, {"it's", "a:b"}, {"[x]"}} {
 		out, err := rewriteSkillFrontmatter([]byte("---\nname: demo\ndescription: d\n---\nbody\n"), &names, nil, nil, nil)
 		if err != nil {

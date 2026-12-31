@@ -45,14 +45,16 @@ type GoalsVars struct{ EngagementDescription, DataDir, Now string }
 // elapsed time (e.g. a timed benchmark's "last N hours" window).
 func nowStr() string { return time.Now().Format("2006-01-02 15:04:05 MST") }
 
-// renderSystem returns the rendered system-prompt BODY (section [A]) for agentKey.
+// renderSystem returns the rendered system-prompt BODY (section [A]) for agentKey,
+// with role-scoped code-owned guidance (such as CVE research policy for execution
+// roles) appended after rendering so DB overrides or legacy prompts cannot drop it.
 // Precedence: the DB-stored template (if any) over the built-in default template
 // (def). BOTH are Go templates now — the built-in default is seeded into the DB
 // verbatim, so the two paths render identically until a user edits the prompt.
 // Rendering always runs (def used to be pre-substituted plain text; it is now a
 // {{.Var}} template like the DB one). On any render error we fall back to the
 // default template, then to the raw default string — an agent never starts with a
-// half-rendered prompt. Callers append the code-owned tail (trafficTool /
+// half-rendered prompt. Callers append the remaining code-owned tails (trafficTool /
 // intermediate artifact output rules) AFTER this, so those can't be edited away via
 // the DB body.
 func renderSystem(agentKey, def string, vars any) string {
@@ -62,14 +64,17 @@ func renderSystem(agentKey, def string, vars any) string {
 			tmpl = t
 		}
 	}
-	if out, err := renderTmpl(tmpl, vars); err == nil {
-		return out
+	out := def
+	if rendered, err := renderTmpl(tmpl, vars); err == nil {
+		out = rendered
+	} else if rendered, err := renderTmpl(def, vars); err == nil {
+		// DB template broke (e.g. references an out-of-catalog var) → code default.
+		out = rendered
 	}
-	// DB template broke (e.g. references an out-of-catalog var) → code default.
-	if out, err := renderTmpl(def, vars); err == nil {
-		return out
+	if roleNeedsCVEResearchGuidance(agentKey) {
+		return AppendCVEResearchGuidance(out)
 	}
-	return def
+	return out
 }
 
 func renderTmpl(tmpl string, vars any) (string, error) {

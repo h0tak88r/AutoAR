@@ -67,6 +67,7 @@ func trackerStop(durations []int64) int {
 }
 
 func TestLatencyOracleIsNotStagnation(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(1))
 	fast, slow := between(r, 5, 40), between(r, 1000, 1100)
 	secret := "users:admin,guest;flag{time_based_blind_extraction_goes_on}"
@@ -96,6 +97,7 @@ func TestLatencyOracleIsNotStagnation(t *testing.T) {
 // An intent can get the first warning, which costs it one call, when its first 25
 // answers hold fewer than three fast ones; it never gets the next ones.
 func TestRandomLatencyOracleIsNotStagnation(t *testing.T) {
+	t.Parallel()
 	for _, share := range []float64{0.3, 0.5, 0.6, 0.7} {
 		warned := 0
 		for seed := range int64(100) {
@@ -123,6 +125,7 @@ func TestRandomLatencyOracleIsNotStagnation(t *testing.T) {
 
 // One speed is a loop, however slow the server and whatever its jitter.
 func TestSlowServerLoopIsStillStopped(t *testing.T) {
+	t.Parallel()
 	fixed := func(d int64) func(*rand.Rand) func() int64 {
 		return func(*rand.Rand) func() int64 { return func() int64 { return d } }
 	}
@@ -169,6 +172,7 @@ func TestSlowServerLoopIsStillStopped(t *testing.T) {
 
 // A few slow answers do not make an oracle for the tracker.
 func TestRareSlowAnswersDoNotHideALoop(t *testing.T) {
+	t.Parallel()
 	durations := make([]int64, 200)
 	for i := range durations {
 		if durations[i] = 20; i%20 == 19 {
@@ -183,6 +187,7 @@ func TestRareSlowAnswersDoNotHideALoop(t *testing.T) {
 // The budget starts at the last change of speed: a loop after an extraction is
 // stopped as usual, on the slow side as well as on the fast one.
 func TestLoopAfterAnExtractionIsStopped(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(1))
 	fast, slow := between(r, 5, 40), between(r, 1000, 1100)
 	extraction := blindExtraction("flag{time_based}", fast, slow)
@@ -207,6 +212,7 @@ func TestLoopAfterAnExtractionIsStopped(t *testing.T) {
 // Once warned, an intent whose answers turn out to be a timing oracle starts a new
 // budget instead of reaching the next tier, and the queued warning is dropped.
 func TestLatencyOracleAfterAWarning(t *testing.T) {
+	t.Parallel()
 	tr := NewStagnationTracker(25)
 	observe := func(d int64) StagnationEvent {
 		s := stagnationSample(200, "sk", `{"ok":true}`, "1700000000-0001")

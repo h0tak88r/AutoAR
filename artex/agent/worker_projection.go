@@ -507,7 +507,7 @@ func selectWorkerProjectionFacts(
 		if f == nil || f.State == "origin" {
 			continue
 		}
-		if _, ok := isHypothesisNode(f); ok {
+		if _, ok := isHypothesisNode(f); ok || isPivotNode(f) { // the brief has the tunnels
 			continue
 		}
 		if capNode, ok := isCapabilityNode(f); ok {
@@ -684,7 +684,7 @@ func collectWorkerProjectionFacts(
 			if f == nil || f.State == "origin" {
 				continue
 			}
-			if _, ok := isHypothesisNode(f); ok {
+			if _, ok := isHypothesisNode(f); ok || isPivotNode(f) {
 				continue
 			}
 			if capNode, ok := isCapabilityNode(f); ok {

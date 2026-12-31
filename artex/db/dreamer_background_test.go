@@ -12,6 +12,7 @@ import (
 )
 
 func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "dreamer_background_upgrade")
 	d, task := dreamerUpgradeTask(t, dsn, 33)
 	t.Cleanup(func() {
@@ -997,6 +998,7 @@ func TestDreamerIgnoresReplayToolActivity(t *testing.T) {
 }
 
 func TestDreamerRecordAttribution(t *testing.T) {
+	t.Parallel()
 	payload := json.RawMessage(`{"proposals":[{"text":"First note"},{"text":"Second note"}]}`)
 	first := DreamerWriteback{Kind: KindFact, Payload: map[string]any{"summary": "First note"}}
 	second := DreamerWriteback{Kind: KindFact, Payload: map[string]any{"summary": "Second note"}}
@@ -1031,8 +1033,29 @@ func TestDreamerWritebackPublication(t *testing.T) {
 		{Kind: KindFact, Payload: map[string]any{"summary": "recovered observation", "evidence": "3 records omitted", "confidence": "inferred", "source": "inference", "provenance": "unverified"}},
 		{Kind: KindIntent, Payload: map[string]any{"summary": "record the missing details"}},
 	}
-	if ok, err := d.PublishDreamerPass(ctx, *claim, 0, strings.Repeat("b", 64), payload, writebacks); err != nil || !ok {
-		t.Fatal("writeback publication", ok, err)
+	// Veto after the INSERT. The same claim must still be able to publish.
+	veto := *claim
+	vetoed := false
+	veto.LockPublication = func() func() {
+		vetoed = true
+		return nil
+	}
+	if res, err := d.PublishDreamerPassResult(ctx, veto, 0, strings.Repeat("b", 64), payload, slices.Clone(writebacks)); err != nil || res.Committed || res.Inserted {
+		t.Fatal("publication veto", res, err)
+	}
+	if !vetoed {
+		t.Fatal("publication stopped before the post-insert veto")
+	}
+	if rows, _, err := d.DreamerBatches(ctx, task.ID, 0, 10); err != nil || len(rows) != 0 {
+		t.Fatal("veto left a stored batch", len(rows), err)
+	}
+	var nodes int
+	const countNodes = `SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND origin='dreamer'`
+	if err := d.QueryRow(countNodes, task.ExplorationID).Scan(&nodes); err != nil || nodes != 0 {
+		t.Fatal("veto left writebacks", nodes, err)
+	}
+	if res, err := d.PublishDreamerPassResult(ctx, *claim, 0, strings.Repeat("b", 64), payload, writebacks); err != nil || !res.Committed || !res.Inserted {
+		t.Fatal("writeback publication", res, err)
 	}
 	origin, err := d.Exploration(task.ExplorationID).OriginFactID()
 	if err != nil || origin == 0 {
@@ -1060,11 +1083,10 @@ func TestDreamerWritebackPublication(t *testing.T) {
 	if err != nil || claim == nil {
 		t.Fatal(claim, err)
 	}
-	if ok, err := d.PublishDreamerPass(ctx, *claim, 0, strings.Repeat("b", 64), payload, writebacks); err != nil || !ok {
-		t.Fatal("repeated window", ok, err)
+	if res, err := d.PublishDreamerPassResult(ctx, *claim, 0, strings.Repeat("b", 64), payload, writebacks); err != nil || !res.Committed || res.Inserted {
+		t.Fatal("repeated window", res, err)
 	}
-	var nodes int
-	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND origin='dreamer'`, task.ExplorationID).Scan(&nodes); err != nil || nodes != 2 {
+	if err := d.QueryRow(countNodes, task.ExplorationID).Scan(&nodes); err != nil || nodes != 2 {
 		t.Fatal("repeated window duplicated writebacks", nodes, err)
 	}
 	// An invalid write-back kind is rejected before anything is stored.

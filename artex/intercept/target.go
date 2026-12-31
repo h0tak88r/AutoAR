@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/idna"
 )
@@ -246,4 +247,72 @@ func validHostname(h string) bool {
 		}
 	}
 	return true
+}
+
+// urlHostDotReplacer normalizes Unicode IDNA label separators to ASCII ".".
+var urlHostDotReplacer = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".")
+
+// extractableURLHostname reports whether h (the normalized domain host of a
+// URL parsed out of a command) should be kept as a declared target for the
+// target gate and block rules. In addition to plain ASCII/punycode hostnames
+// accepted by validHostname, it accepts multi-label names where whole-name
+// IDNA failed due to a refused label (such as an underscore, leading hyphen,
+// "--" at positions 3-4, or invalid punycode) alongside valid DNS/IDNA labels,
+// while still rejecting shell metacharacters, wildcards, and template syntax.
+// Exemptions, pins, and scope grants keep strict validHostname checks.
+func extractableURLHostname(h string) bool {
+	if validHostname(h) {
+		return true
+	}
+	h = strings.TrimRight(urlHostDotReplacer.Replace(h), ".")
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	// Require the final label (TLD) to be a valid DNS/IDNA label so fragments
+	// like "https://--flag" or punctuation junk are not treated as hosts.
+	last := labels[len(labels)-1]
+	if last == "" {
+		return false
+	}
+	if ascii, err := hostProfile.ToASCII(last); err == nil && ascii != "" {
+		last = ascii
+	}
+	if !validHostname(last) {
+		return false
+	}
+	totalLen := 0
+	for i, label := range labels {
+		if label == "" {
+			return false
+		}
+		if i > 0 {
+			totalLen++
+		}
+		if ascii, err := hostProfile.ToASCII(label); err == nil && ascii != "" && validHostname(ascii) {
+			totalLen += len(ascii)
+			continue
+		}
+		if len(label) > 63 {
+			return false
+		}
+		hasAlnum := false
+		for _, r := range label {
+			switch {
+			case unicode.IsLetter(r) || unicode.IsDigit(r):
+				hasAlnum = true
+			case unicode.IsMark(r) || r == '-' || r == '_':
+			default:
+				return false
+			}
+		}
+		if !hasAlnum {
+			return false
+		}
+		totalLen += len(label)
+	}
+	return totalLen <= 253
 }

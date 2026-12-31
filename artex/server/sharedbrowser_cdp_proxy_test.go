@@ -41,6 +41,7 @@ func openProxyWS(t *testing.T, ep string, headers http.Header) *websocket.Conn {
 }
 
 func TestSharedBrowserCDPOrigin(t *testing.T) {
+	t.Parallel()
 	b, ep, _ := proxyTestEndpoint(t)
 	openProxyWS(t, ep, http.Header{"Origin": {"http://" + b.cdpProxy.addr}})
 	for _, origin := range []string{"http://other.invalid", "https://" + b.cdpProxy.addr, "null"} {
@@ -66,6 +67,7 @@ func requireProxyClosed(t *testing.T, ws *websocket.Conn) {
 }
 
 func TestSharedBrowserCDPDisconnect(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"revoke", "operator", "close", "input", "navigate"} {
 		t.Run(reason, func(t *testing.T) {
 			b, ep, revoke := proxyTestEndpoint(t)
@@ -97,6 +99,7 @@ func TestSharedBrowserCDPDisconnect(t *testing.T) {
 }
 
 func TestSharedBrowserCDPEventAuthorization(t *testing.T) {
+	t.Parallel()
 	b, ep, _ := proxyTestEndpoint(t)
 	reqR, reqW := io.Pipe()
 	respR, respW := io.Pipe()
@@ -163,6 +166,7 @@ func TestSharedBrowserCDPEventAuthorization(t *testing.T) {
 }
 
 func TestSharedBrowserCDPConcurrentShutdown(t *testing.T) {
+	t.Parallel()
 	b, ep, revoke := proxyTestEndpoint(t)
 	ws := openProxyWS(t, ep, nil)
 	var wg sync.WaitGroup

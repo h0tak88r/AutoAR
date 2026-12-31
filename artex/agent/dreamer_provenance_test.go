@@ -10,6 +10,7 @@ import (
 )
 
 func TestDreamerCandidateProvenance(t *testing.T) {
+	t.Parallel()
 	var snapshot DreamerSnapshot
 	if err := json.Unmarshal([]byte(`{"TaskID":7,"Status":"running","Sources":[
 		{"task_id":7,"kind":"activity","id":11,"origin":"work#1","recorded_at":"2026-01-02T03:04:05Z","text":"Report generated; 3 records were omitted."},
@@ -63,6 +64,7 @@ func TestDreamerCandidateProvenance(t *testing.T) {
 }
 
 func TestDreamerMarkerCitationMatchesDisplayedSnapshot(t *testing.T) {
+	t.Parallel()
 	snapshot := dreamerSnapshot()
 	snapshot.Sources = snapshot.Sources[:1]
 	snapshot.Sources[0].Text = "The record contains ARTEX_DATA."

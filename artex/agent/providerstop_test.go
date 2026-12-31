@@ -44,6 +44,7 @@ func streamUnder(t *testing.T, ctx context.Context, stop string) {
 }
 
 func TestIsRefusalStop(t *testing.T) {
+	t.Parallel()
 	for stop, want := range map[string]bool{
 		"refusal": true, "content_filter": true,
 		"end_turn": false, "tool_use": false, "max_tokens": false, "stop": false, "": false,
@@ -57,6 +58,7 @@ func TestIsRefusalStop(t *testing.T) {
 // The tracker installed per run is fed by the LLM recorder, and each run sees only
 // its own calls.
 func TestStopTrackerFedByRecorder(t *testing.T) {
+	t.Parallel()
 	ctx := WithStopTracker(context.Background())
 	if got := LastStopReason(ctx); got != "" {
 		t.Fatalf("fresh tracker reports %q", got)
@@ -82,6 +84,7 @@ func TestStopTrackerFedByRecorder(t *testing.T) {
 }
 
 func TestTerminalTextNamesProviderRefusal(t *testing.T) {
+	t.Parallel()
 	trace := &runTrace{startedAt: time.Now()}
 	for _, stop := range []string{"refusal", "content_filter"} {
 		ctx := WithStopTracker(context.Background())

@@ -307,7 +307,7 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 	defer m.Close()
 	defer clearArtexPassword(t, m)()
 	clearPassword := func() {
-		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, authPassKey, authPwdVersionKey); err != nil {
+		if _, err := m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, authPassKey, authPwdVersionKey, authLegacyRefusedKey, authLegacyCutoffKey); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := m.pg.Exec(`UPDATE users SET password_hash=NULL WHERE lower(username)=lower($1)`, artexUsername); err != nil {
@@ -366,6 +366,7 @@ func TestAuthInitRequiresSetupToken(t *testing.T) {
 }
 
 func TestValidatePassword(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, pw string
 		wantErr  bool
@@ -388,6 +389,7 @@ func TestValidatePassword(t *testing.T) {
 }
 
 func TestExtractTokenCaseInsensitiveBearer(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		header string
 		want   string
@@ -412,6 +414,7 @@ func TestExtractTokenCaseInsensitiveBearer(t *testing.T) {
 }
 
 func TestOriginMatchesRequestValidation(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		origin string
@@ -443,6 +446,7 @@ func TestOriginMatchesRequestValidation(t *testing.T) {
 }
 
 func TestLoopbackOriginValidation(t *testing.T) {
+	t.Parallel()
 	r := httptest.NewRequest("GET", "/", nil)
 	r.Host = "localhost:8787"
 	r.Header.Set("Origin", "http://127.0.0.1:3000")

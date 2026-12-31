@@ -1,4 +1,8 @@
-import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./system-settings-page.reducer.ts";
+import {
+  initialSystemSettingsPageState,
+  showSandboxGlobalProxyWarning,
+  systemSettingsPageReducer,
+} from "./system-settings-page.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -105,4 +109,22 @@ test("an unsaved global proxy edit survives settings changes until it is saved",
   const saved = reduce([{ type: "globalProxySaved", value: "__masked__" }], reloaded);
   assert.equal(saved.globalProxyDirty, false);
   assert.equal(saved.globalProxy, "__masked__");
+});
+
+test("showSandboxGlobalProxyWarning only warns when global proxy is set, sandbox is required, and upstream proxy is explicitly false", () => {
+  const base = {
+    ...settings,
+    global_proxy: "__masked__",
+    sandbox_mode: "required",
+    egress_upstream_proxy_configured: false,
+  };
+  assert.equal(showSandboxGlobalProxyWarning(base, true), true);
+  assert.equal(showSandboxGlobalProxyWarning(base, false), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, global_proxy: "" }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, sandbox_mode: "off" }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, sandbox_mode: "" }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, egress_upstream_proxy_configured: true }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, egress_upstream_proxy_configured: null }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning({ ...base, egress_upstream_proxy_configured: undefined }, true), false);
+  assert.equal(showSandboxGlobalProxyWarning(undefined, true), false);
 });

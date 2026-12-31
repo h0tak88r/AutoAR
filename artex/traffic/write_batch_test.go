@@ -58,6 +58,7 @@ func recordPath(t *testing.T, tr *Traffic, i int) func() {
 // maxWriteBatch, in the order they came, and get the causal generation of a
 // moment after their commit.
 func TestWriteBatchSharesTransactions(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const n = maxWriteBatch + 36
 	var used []*sql.Tx
@@ -98,6 +99,7 @@ func TestWriteBatchSharesTransactions(t *testing.T) {
 // One write that fails in any way costs only itself, wherever it stands in the
 // batch, and its caller learns of it.
 func TestWriteBatchIsolatesFailures(t *testing.T) {
+	t.Parallel()
 	insert := func(tx *sql.Tx, id string) error {
 		_, err := tx.Exec(`INSERT INTO exchanges(id,url) VALUES(?,'bad')`, id)
 		return err
@@ -216,6 +218,7 @@ func hashOf(body []byte) string {
 // A large body is on disk before the write lock is taken, out of the reach of the
 // collector, and enters the store only under the lock, by a rename.
 func TestLargeBodyIsStagedOutsideTheLock(t *testing.T) {
+	t.Parallel()
 	tr, dir := openTraffic(t)
 	body := func(c string) []byte { return bytes.Repeat([]byte(c), maxInlineBody+1) }
 	shared, asked, wireAsked, wireAnswer, reused := body("s"), body("a"), body("w"), body("x"), body("r")
@@ -297,6 +300,7 @@ func TestLargeBodyIsStagedOutsideTheLock(t *testing.T) {
 // What a crash can leave behind: a staged file, and under the final name a file
 // of the right size with other content.
 func TestBlobLeftoversOfACrash(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	body := bytes.Repeat([]byte("b"), maxInlineBody+1)
 	final := filepath.Join(dir, "_blobs", "sha256", hashOf(body)[:2], hashOf(body)+".bin")
@@ -327,6 +331,7 @@ func TestBlobLeftoversOfACrash(t *testing.T) {
 // store itself the proxy keeps the preview, and the wire path reports the error
 // and writes no row. Neither costs the other recordings of the batch.
 func TestBlobWriteFailures(t *testing.T) {
+	t.Parallel()
 	tr, dir := openTraffic(t)
 	big := bytes.Repeat([]byte("b"), maxInlineBody+1)
 	if err := os.RemoveAll(stagingDir(dir)); err != nil {

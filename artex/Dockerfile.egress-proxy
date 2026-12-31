@@ -39,6 +39,11 @@ RUN set -eu; \
       amd64:3e00|arm64:b700) ;; \
       *) echo "artex-egress-proxy architecture mismatch: image is ${arch}, ELF machine is ${machine}" >&2; exit 1 ;; \
     esac
+ARG ARTEX_VERSION=dev
+ARG ARTEX_REVISION=
+LABEL org.opencontainers.image.title="ARTEX egress proxy" \
+      org.opencontainers.image.version="${ARTEX_VERSION}" \
+      org.opencontainers.image.revision="${ARTEX_REVISION}"
 USER 10001:10001
 EXPOSE 3128 1080
 ENTRYPOINT ["/usr/local/bin/artex-egress-proxy"]

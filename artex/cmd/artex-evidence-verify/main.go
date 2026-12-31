@@ -7,7 +7,7 @@
 //
 //	0  every binding present is consistent, or the export binds no traffic
 //	   (the result line then reads "no-bound-traffic")
-//	1  a check failed, the SHA-256 did not match, or the input was refused
+//	1  a check failed, the SHA-256 or signature did not match, or the input was refused
 //	   (unreadable, not a supported ZIP, over a limit)
 //	2  usage error
 //	3  -require-bindings was set and the export binds no traffic
@@ -17,11 +17,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/Autumn-27/artex/internal/clihelp"
 	"io"
 	"os"
 
 	"github.com/Autumn-27/artex/evidence/exportverify"
+	"github.com/Autumn-27/artex/internal/clihelp"
 )
 
 func main() {
@@ -33,6 +33,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("artex-evidence-verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	expected := fs.String("sha256", "", clihelp.T("SHA-256 of the ZIP the sender gave you through a channel you trust", "SHA-256 dari ZIP yang diberikan pengirim melalui kanal yang Anda percayai"))
+	publicKey := fs.String("public-key", "", clihelp.T("trusted Ed25519 public key (PEM) for a detached signature", "kunci publik Ed25519 tepercaya (PEM) untuk tanda tangan terpisah"))
+	signature := fs.String("signature", "", clihelp.T("detached Ed25519 signature file (64 raw bytes)", "berkas tanda tangan Ed25519 terpisah (64 byte mentah)"))
 	asJSON := fs.Bool("json", false, clihelp.T("print the result as JSON", "cetak hasil sebagai JSON"))
 	requireBindings := fs.Bool("require-bindings", false, clihelp.T("exit 3 when the export binds no traffic", "keluar dengan kode 3 jika ekspor tidak mengikat trafik apa pun"))
 	fs.Int64Var(&limits.MaxArchiveBytes, "max-archive-bytes", limits.MaxArchiveBytes, clihelp.T("refuse a ZIP file larger than this", "tolak berkas ZIP yang lebih besar dari nilai ini"))
@@ -55,7 +57,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	res := exportverify.VerifyFile(fs.Arg(0), *expected, limits)
+	signatureRequested := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "public-key" || f.Name == "signature" {
+			signatureRequested = true
+		}
+	})
+	if signatureRequested && (*publicKey == "" || *signature == "") {
+		fmt.Fprintln(stderr, "artex-evidence-verify: -public-key and -signature must be supplied together with nonempty values")
+		return 2
+	}
+
+	res := verificationOutput{Result: exportverify.VerifyFile(fs.Arg(0), *expected, limits)}
+	if signatureRequested {
+		if res.Outcome == exportverify.OutcomeRefused {
+			res.Signature = "unverified"
+		} else if err := verifySignature(res.SHA256, *publicKey, *signature); err != nil {
+			res.Signature = "failed"
+			res.SignatureError = err.Error()
+			res.Outcome = exportverify.OutcomeFail
+		} else {
+			res.Signature = "verified"
+		}
+	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -75,7 +99,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-func printText(w io.Writer, res exportverify.Result) {
+type verificationOutput struct {
+	exportverify.Result
+	Signature      string `json:"signature,omitempty"`
+	SignatureError string `json:"signature_error,omitempty"`
+}
+
+func printText(w io.Writer, res verificationOutput) {
 	if res.Outcome == exportverify.OutcomeRefused {
 		fmt.Fprintf(w, "refused: %s\n", res.Refusal)
 	}
@@ -87,8 +117,20 @@ func printText(w io.Writer, res exportverify.Result) {
 		case exportverify.PinMismatched:
 			fmt.Fprintln(w, "independent digest: MISMATCHED; this is not the file the supplied SHA-256 names")
 		default:
-			fmt.Fprintln(w, "independent digest: absent; no -sha256 was given, so nothing ties this file to the sender's copy")
+			if res.Signature == "verified" {
+				fmt.Fprintln(w, "independent digest: absent; verified detached signature is reported separately")
+			} else {
+				fmt.Fprintln(w, "independent digest: absent; no -sha256 was given, so nothing ties this file to the sender's copy")
+			}
 		}
+	}
+	switch res.Signature {
+	case "verified":
+		fmt.Fprintln(w, "detached signature: verified against supplied public key")
+	case "failed":
+		fmt.Fprintf(w, "detached signature: FAILED: %s\n", res.SignatureError)
+	case "unverified":
+		fmt.Fprintln(w, "detached signature: unverified; archive was refused")
 	}
 	if res.Outcome != exportverify.OutcomeRefused {
 		fmt.Fprintf(w, "entries: %d (%d outside evidence/, read for ZIP integrity only)\n", res.Entries, res.OtherEntries)

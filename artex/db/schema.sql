@@ -248,6 +248,26 @@ BEGIN
     END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS idx_expnodes_part     ON exploration_nodes(exploration_id, kind);
+CREATE INDEX IF NOT EXISTS idx_expnodes_exp_id_kind ON exploration_nodes(exploration_id, id, kind);
+-- IF NOT EXISTS also skips interrupted builds and unrelated same-named indexes.
+-- Check the ordered keys before recording any pending migrations.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_am am ON am.oid = idx.relam
+        WHERE i.indrelid = 'exploration_nodes'::regclass
+          AND idx.relname = 'idx_expnodes_exp_id_kind'
+          AND i.indisvalid AND i.indisready
+          AND am.amname = 'btree' AND i.indpred IS NULL AND i.indnkeyatts = 3
+          AND pg_get_indexdef(i.indexrelid, 1, false) = quote_ident('exploration_id')
+          AND pg_get_indexdef(i.indexrelid, 2, false) = quote_ident('id')
+          AND pg_get_indexdef(i.indexrelid, 3, false) = quote_ident('kind')
+    ) THEN
+        RAISE EXCEPTION 'idx_expnodes_exp_id_kind is missing, invalid or has an unexpected definition on exploration_nodes. See docs/ARCHITECTURE.md for index checks and recovery.';
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS idx_expnodes_frontier ON exploration_nodes(exploration_id, priority DESC)
     WHERE kind='intent' AND state='open';
 DROP TRIGGER IF EXISTS trg_expnodes_upd ON exploration_nodes;
@@ -553,6 +573,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     queued         BOOLEAN NOT NULL DEFAULT false,
     queued_at      TIMESTAMPTZ,
     queue_mode     TEXT NOT NULL DEFAULT '',
+    worker_memory_profile TEXT NOT NULL DEFAULT 'standard'
+                     CHECK (worker_memory_profile IN ('standard','heavy')),
     llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL,
     active_llm_profile_id BIGINT REFERENCES llm_profiles(id) ON DELETE SET NULL,
     llm_chain_revision BIGINT NOT NULL DEFAULT 0,
@@ -598,6 +620,8 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS coverage_enabled BOOLEAN NOT NULL DEF
 -- exploration that already owns goals/history.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queued_at TIMESTAMPTZ;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS queue_mode TEXT NOT NULL DEFAULT '';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS worker_memory_profile TEXT NOT NULL DEFAULT 'standard'
+    CHECK (worker_memory_profile IN ('standard','heavy'));
 -- Pause freeze for the task timeout budget: stamped when a task is paused; on
 -- admission out of the paused state deadline_at is shifted forward by the paused
 -- interval (now() - paused_at) so pause time does not consume the timeout (#1).
@@ -671,12 +695,15 @@ CREATE TABLE IF NOT EXISTS task_templates (
     category_id     BIGINT REFERENCES task_categories(id) ON DELETE SET NULL,
     -- Preset snapshot of task-level intercept/allow rules (AssetInterceptRuleInput array); poured into the new task when the template is applied.
     intercept_rules JSONB NOT NULL DEFAULT '[]',
+    -- True for the seeded objective templates (#2086, migration 0069); user-created templates stay false.
+    builtin     BOOLEAN NOT NULL DEFAULT false,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 -- Backfills old databases (already released; add columns with IF NOT EXISTS).
 ALTER TABLE task_templates ADD COLUMN IF NOT EXISTS category_id BIGINT REFERENCES task_categories(id) ON DELETE SET NULL;
 ALTER TABLE task_templates ADD COLUMN IF NOT EXISTS intercept_rules JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE task_templates ADD COLUMN IF NOT EXISTS builtin BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS idx_task_templates_updated ON task_templates(updated_at DESC, id DESC);
 DROP TRIGGER IF EXISTS trg_task_templates_upd ON task_templates;
 CREATE TRIGGER trg_task_templates_upd BEFORE UPDATE ON task_templates
@@ -795,6 +822,7 @@ CREATE TABLE IF NOT EXISTS task_scope (
     domain      TEXT,          -- root_domain / subdomain
     net         CIDR,          -- ip / cidr
     value       TEXT,          -- icp / keyword
+    port        INTEGER NOT NULL DEFAULT 0 CHECK (port >= 0 AND port <= 65535),
     source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual','turbo')),
     reason      TEXT,
     expanded    BOOLEAN NOT NULL DEFAULT FALSE,
@@ -804,6 +832,18 @@ ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS expanded BOOLEAN NOT NULL DEFAUL
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE;
 -- Old database upgrade: expand task scope to match the company scope's single-textbox recognition capability.
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS port INTEGER NOT NULL DEFAULT 0;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'task_scope'::regclass
+          AND conname = 'task_scope_port_check'
+    ) THEN
+        ALTER TABLE task_scope ADD CONSTRAINT task_scope_port_check
+            CHECK (port >= 0 AND port <= 65535);
+    END IF;
+END $$;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
 ALTER TABLE task_scope ADD CONSTRAINT task_scope_kind_check
     CHECK (kind IN ('company','root_domain','subdomain','exact_host','ip','cidr','icp','keyword','app'));
@@ -822,8 +862,9 @@ BEGIN
 END $$;
 -- Dedup: the same scope entry is stored only once per task (auto-fill bulk inserts rely on it for idempotence).
 DROP INDEX IF EXISTS uq_task_scope;
-CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
-    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''));
+DROP INDEX IF EXISTS uq_task_scope_v2;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v3 ON task_scope(
+    task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''), port);
 CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('root_domain','subdomain');
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
 CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';

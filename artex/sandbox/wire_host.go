@@ -4,13 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"net"
 	"net/http"
 	"net/textproto"
 	"slices"
-	"strings"
 	"sync"
 )
 
@@ -125,22 +123,4 @@ func hostOverride(w http.ResponseWriter, r *http.Request) (string, error) {
 		return "", errors.New("a request with an empty Host header cannot be sent through this proxy")
 	}
 	return host[0], nil
-}
-
-// recorderHost returns the Host that the recording proxy puts in the credentials
-// of a request it sends back through the direct leg.
-func recorderHost(proxyAuthorization string) string {
-	scheme, enc, ok := strings.Cut(proxyAuthorization, " ")
-	if !ok || !strings.EqualFold(scheme, "Basic") {
-		return ""
-	}
-	dec, err := base64.StdEncoding.DecodeString(enc)
-	if err != nil {
-		return ""
-	}
-	user, host, _ := strings.Cut(string(dec), ":")
-	if user != HostOverrideUser {
-		return ""
-	}
-	return host
 }

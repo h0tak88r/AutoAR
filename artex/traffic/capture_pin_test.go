@@ -106,6 +106,7 @@ func (p *pinRoutes) seen() []string {
 // the same connection, a CONNECT tunnel) is opened by the pin's dial, which
 // also refuses. None of the names resolves, so only the pin reaches a server.
 func TestPinUpstreamOpensEveryUpstreamConnection(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "plain %s %s", r.Host, r.URL.Path)
 	}))
@@ -149,7 +150,7 @@ func TestPinUpstreamOpensEveryUpstreamConnection(t *testing.T) {
 	}
 
 	// A connection that is not pinned is served as before, without the pin.
-	direct := proxyClient(t, tr, proxyURL)
+	direct := proxyClient(t, tr, tr.PanelProxyURL())
 	resp, err := direct.Get(plain.URL + "/direct")
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +162,7 @@ func TestPinUpstreamOpensEveryUpstreamConnection(t *testing.T) {
 }
 
 func TestPinUpstreamReleaseCancelsPendingLegDial(t *testing.T) {
+	t.Parallel()
 	tr := &Traffic{}
 	pinCtx, release := context.WithCancel(context.Background())
 	started := make(chan struct{})
@@ -200,6 +202,7 @@ func TestPinUpstreamReleaseCancelsPendingLegDial(t *testing.T) {
 }
 
 func TestPinnedFingerprintAuthenticatesTargetCertificate(t *testing.T) {
+	t.Parallel()
 	var originHits atomic.Int32
 	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		originHits.Add(1)
@@ -239,6 +242,7 @@ func TestPinnedFingerprintAuthenticatesTargetCertificate(t *testing.T) {
 }
 
 func TestPinnedHTTPSFingerprintIsRecorded(t *testing.T) {
+	t.Parallel()
 	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "recorded origin")
 	}))
@@ -266,6 +270,7 @@ func TestPinnedHTTPSFingerprintIsRecorded(t *testing.T) {
 }
 
 func TestPinnedFingerprintStreamsAndRecordsBoundedBody(t *testing.T) {
+	t.Parallel()
 	body := bytes.Repeat([]byte("x"), fingerprintRecordBodyLimit)
 	release := make(chan struct{})
 	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -309,6 +314,7 @@ func TestPinnedFingerprintStreamsAndRecordsBoundedBody(t *testing.T) {
 }
 
 func TestPinnedFingerprintMidBodyFailureIsNotRecorded(t *testing.T) {
+	t.Parallel()
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusOK)
@@ -354,6 +360,7 @@ func TestPinnedFingerprintMidBodyFailureIsNotRecorded(t *testing.T) {
 }
 
 func TestPinnedFingerprintClientDisconnectReleasesFlowState(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chunk := bytes.Repeat([]byte("x"), 32<<10)
@@ -406,6 +413,7 @@ func TestPinnedFingerprintClientDisconnectReleasesFlowState(t *testing.T) {
 }
 
 func TestPinnedFingerprintBypassesRecorderRewrites(t *testing.T) {
+	t.Parallel()
 	gotMethod := make(chan string, 1)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod <- r.Method
@@ -436,6 +444,7 @@ func TestPinnedFingerprintBypassesRecorderRewrites(t *testing.T) {
 // as every other connection of the recording proxy is, so a target never sees
 // the panel's own address.
 func TestPinUpstreamOpensThroughTheGlobalProxy(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, "plain %s", r.Host)
 	}))
@@ -509,6 +518,7 @@ func TestPinUpstreamOpensThroughTheGlobalProxy(t *testing.T) {
 // Once released, a pin opens nothing more: a connection that was pinned does
 // not fall back to the recording proxy's own dial.
 func TestPinUpstreamReleasedPinOpensNothing(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	}))
@@ -556,6 +566,7 @@ func TestPinUpstreamReleasedPinOpensNothing(t *testing.T) {
 // A pin for a connection the recording proxy does not know is an error: its
 // first request would be served unpinned.
 func TestPinUpstreamUnknownConnection(t *testing.T) {
+	t.Parallel()
 	tr, _, _ := startProxy(t)
 	dial := func(context.Context, string, string, DialFunc) (net.Conn, error) { return nil, errors.New("unused") }
 	ctx, cancel := context.WithCancel(context.Background())
@@ -579,6 +590,7 @@ func TestPinUpstreamUnknownConnection(t *testing.T) {
 // accepts the task's own citations while still rejecting foreign tasks and
 // unowned exchanges.
 func TestPinUpstreamAttributesTaskAndPassesExchangeExistsForTask(t *testing.T) {
+	t.Parallel()
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok "+r.URL.Path)
 	}))
@@ -653,6 +665,7 @@ func TestPinUpstreamAttributesTaskAndPassesExchangeExistsForTask(t *testing.T) {
 // exchanges to the signed task_id, never forward Proxy-Authorization to the
 // target, and reject forged or unsigned credentials as unowned.
 func TestTaskProxyURLAttributesLocalRequestsAndRejectsForgery(t *testing.T) {
+	t.Parallel()
 	var seenAuthMu sync.Mutex
 	var seenAuth []string
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -704,7 +717,9 @@ func TestTaskProxyURLAttributesLocalRequestsAndRejectsForgery(t *testing.T) {
 		}
 	}
 
-	// Forged task credentials must NOT attribute exchanges to task 77.
+	// Forged task/pace credentials are refused with HTTP 407 and never recorded.
+	// The legacy unsigned pace marker remains unattributed on loopback unless
+	// strict auth is enabled.
 	u, err := url.Parse(proxyURL)
 	if err != nil {
 		t.Fatal(err)
@@ -717,7 +732,6 @@ func TestTaskProxyURLAttributesLocalRequestsAndRejectsForgery(t *testing.T) {
 	}{
 		{"forged_task_sig", TaskMarkerUser, "77.00000000000000000000000000000000", "/forged-task"},
 		{"forged_pace_sig", "artex-pace", "77.deadbeef", "/forged-pace"},
-		{"plain_pace_marker", "artex-pace", "artex-pace", "/plain-pace"},
 	} {
 		fu := *u
 		fu.User = url.UserPassword(tc.user, tc.pass)
@@ -729,18 +743,55 @@ func TestTaskProxyURLAttributesLocalRequestsAndRejectsForgery(t *testing.T) {
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
+		if resp.StatusCode != http.StatusProxyAuthRequired {
+			t.Fatalf("%s: status = %d, want 407", tc.name, resp.StatusCode)
+		}
+		var count int
+		if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges WHERE url=?`, plain.URL+tc.path).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("%s: forged request was recorded (%d rows)", tc.name, count)
+		}
+	}
 
-		var id, gotTask string
-		waitFor(t, tc.name+" exchange", func() bool {
-			err := tr.DB().QueryRow(`SELECT id, task_id FROM exchanges WHERE url=?`, plain.URL+tc.path).Scan(&id, &gotTask)
-			return err == nil
-		})
-		if gotTask != "" {
-			t.Fatalf("%s: task_id = %q, want empty (unowned)", tc.name, gotTask)
-		}
-		if ok, err := tr.ExchangeExistsForTask(ctx, 77, id); err != nil || ok {
-			t.Fatalf("%s: forged exchange accepted for task 77: (%v, %v)", tc.name, ok, err)
-		}
+	// Legacy plain pace marker is rejected by default under RequireAuth, and
+	// stays unowned (never attributed to task 77) when explicitly opted out.
+	fu := *u
+	fu.User = url.UserPassword("artex-pace", "artex-pace")
+	client := proxyClient(t, tr, fu.String())
+	client.Transport.(*http.Transport).DisableKeepAlives = true
+	resp, err := client.Get(plain.URL + "/plain-pace-default")
+	if err != nil {
+		t.Fatalf("plain_pace_marker default: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("plain_pace_marker default: status = %d, want 407", resp.StatusCode)
+	}
+
+	tr.SetRequireAuth(false)
+	resp, err = client.Get(plain.URL + "/plain-pace")
+	if err != nil {
+		t.Fatalf("plain_pace_marker: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("plain_pace_marker opt-out: status = %d, want 200", resp.StatusCode)
+	}
+
+	var id, gotTask string
+	waitFor(t, "plain_pace_marker exchange", func() bool {
+		err := tr.DB().QueryRow(`SELECT id, task_id FROM exchanges WHERE url=?`, plain.URL+"/plain-pace").Scan(&id, &gotTask)
+		return err == nil
+	})
+	if gotTask != "" {
+		t.Fatalf("plain_pace_marker: task_id = %q, want empty (unowned)", gotTask)
+	}
+	if ok, err := tr.ExchangeExistsForTask(ctx, 77, id); err != nil || ok {
+		t.Fatalf("plain_pace_marker exchange accepted for task 77: (%v, %v)", ok, err)
 	}
 
 	// Proxy-Authorization must never leak to the target.

@@ -54,26 +54,26 @@ func (i *Interceptor) lookupAllowed(ctx context.Context, scope TargetScope, host
 		return lookupRefused(TargetGateUnavailable, h, err.Error())
 	}
 	ct := &checkedTarget{Target: Target{Kind: kind, Host: h}}
-	rules, err := i.targets.BlockRules(c.ref)
+	rules, err := i.blockRules(ctx, c.ref)
 	if err != nil {
-		return lookupRefused(TargetGateUnavailable, h, "the asset rules could not be read: "+err.Error())
+		return lookupRefusedErr(TargetGateUnavailable, h, "the asset rules could not be read", err)
 	}
 	if rule, hit := blockRule(rules, ct); hit {
 		return lookupRefused(TargetRuleBlocked, h, "an asset rule blocks it. "+rule.Reason())
 	}
-	ex, err := i.loadExemptions()
+	ex, err := i.loadExemptionsContext(ctx)
 	if err != nil {
-		return lookupRefused(TargetGateUnavailable, h, "the exemption list could not be read: "+err.Error())
+		return lookupRefusedErr(TargetGateUnavailable, h, "the exemption list could not be read", err)
 	}
-	grants, err := i.targets.EgressGrants(c.ref)
+	grants, err := i.egressGrants(ctx, c.ref)
 	if err != nil {
-		return lookupRefused(TargetGateUnavailable, h, "the egress grants could not be read: "+err.Error())
+		return lookupRefusedErr(TargetGateUnavailable, h, "the egress grants could not be read", err)
 	}
 	approved, err := c.nameApproved(ct, ex, grants)
 	if err != nil {
-		return lookupRefused(TargetGateUnavailable, h, "the pins could not be read: "+err.Error())
+		return lookupRefusedErr(TargetGateUnavailable, h, "the pins could not be read", err)
 	}
-	if !approved && !ex.storedName[h] {
+	if !approved && !ex.storedName[h] && !scopeGrantCoverAnyPort(grants, ct) {
 		return lookupRefused(targetNotApproved, h, "it is not approved for "+scope.scopeName())
 	}
 	return nil
@@ -85,4 +85,8 @@ const targetNotApproved = "TARGET_NOT_APPROVED"
 
 func lookupRefused(code, host, reason string) error {
 	return fmt.Errorf("%s: %s is not looked up: %s", code, host, reason)
+}
+
+func lookupRefusedErr(code, host, prefix string, err error) error {
+	return fmt.Errorf("%s: %s is not looked up: %s: %w", code, host, prefix, err)
 }

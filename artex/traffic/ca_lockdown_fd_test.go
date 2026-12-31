@@ -51,6 +51,7 @@ func openRefuses(t *testing.T, dir, victim, what string) {
 
 // Open must not chmod a host file through a symlink in place of the CA key.
 func TestOpenRefusesSymlinkedCAKey(t *testing.T) {
+	t.Parallel()
 	victim := outsideCA(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "_ca"), 0o755); err != nil {
@@ -64,6 +65,7 @@ func TestOpenRefusesSymlinkedCAKey(t *testing.T) {
 
 // Nor through a hard link, which shares the outside file's inode and mode.
 func TestOpenRefusesHardlinkedCAKey(t *testing.T) {
+	t.Parallel()
 	victim := outsideCA(t)
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "_ca"), 0o755); err != nil {
@@ -77,6 +79,7 @@ func TestOpenRefusesHardlinkedCAKey(t *testing.T) {
 
 // Nor through a symlinked _ca directory.
 func TestOpenRefusesSymlinkedCADir(t *testing.T) {
+	t.Parallel()
 	victim := outsideCA(t)
 	dir := t.TempDir()
 	if err := os.Symlink(filepath.Dir(victim), filepath.Join(dir, "_ca")); err != nil {
@@ -98,6 +101,7 @@ func wantAbsent(t *testing.T, path string) {
 // A _ca symlinked to an empty directory elsewhere: Open must refuse it before
 // go-mitmproxy creates a CA there, not after.
 func TestOpenCreatesNoCAThroughSymlinkedCADir(t *testing.T) {
+	t.Parallel()
 	dir, outside := t.TempDir(), t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(dir, "_ca")); err != nil {
 		t.Fatal(err)
@@ -116,6 +120,7 @@ func TestOpenCreatesNoCAThroughSymlinkedCADir(t *testing.T) {
 // A dangling symlink in place of the key (or of a certificate): go-mitmproxy's
 // os.Create would create its target outside the traffic directory.
 func TestOpenCreatesNoCAThroughDanglingSymlink(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"mitmproxy-ca.pem", "mitmproxy-ca-cert.pem"} {
 		t.Run(name, func(t *testing.T) {
 			dir, outside := t.TempDir(), t.TempDir()
@@ -141,6 +146,7 @@ func TestOpenCreatesNoCAThroughDanglingSymlink(t *testing.T) {
 // CA: os.OpenRoot follows a symlink on its own path, so Open must refuse it, leave
 // the key there at 0644 and create nothing there.
 func TestOpenRefusesSymlinkedTrafficDir(t *testing.T) {
+	t.Parallel()
 	victim := outsideCA(t)
 	outside := filepath.Dir(victim)
 	caDir := filepath.Join(outside, "_ca")
@@ -162,6 +168,7 @@ func TestOpenRefusesSymlinkedTrafficDir(t *testing.T) {
 
 // A traffic directory that is a regular file is refused too.
 func TestOpenRefusesNonDirectoryTrafficDir(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "traffic")
 	if err := os.WriteFile(p, nil, 0o644); err != nil {
 		t.Fatal(err)

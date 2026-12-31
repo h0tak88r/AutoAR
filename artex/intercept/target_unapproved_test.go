@@ -23,6 +23,7 @@ func bashCall(cmd string) string {
 // the lookup would leave the panel through its resolver, so the labels of the
 // name would reach the name server of the domain. It is requested by name.
 func TestUnapprovedNameIsNotResolved(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	exfil := "7365637265742d746f6b656e.x.attacker.example"
 	g.res.set(exfil, "203.0.113.66")
@@ -50,6 +51,7 @@ func TestUnapprovedNameIsNotResolved(t *testing.T) {
 // more new names than one call may request resolves nothing, and reads the
 // store a fixed number of times, whatever the number of names.
 func TestTargetCapAppliesBeforeAnyLookup(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	const n = 400
 	var parts []string
@@ -80,6 +82,7 @@ func TestTargetCapAppliesBeforeAnyLookup(t *testing.T) {
 
 // The pins of the scope are read once per call, not once per target.
 func TestPinsReadOncePerCall(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	cmd := "curl"
 	for i := 0; i < 8; i++ {
@@ -99,6 +102,7 @@ func TestPinsReadOncePerCall(t *testing.T) {
 // another address asks again with the fresh answer, and the address block
 // rules apply to every name that is resolved.
 func TestApprovedNamesStillResolveAndCompare(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.pin("app.example.com", 443, "203.0.113.7")

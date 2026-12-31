@@ -305,6 +305,7 @@ func TestGhidraJob_WaitsServerSideUntilDone(t *testing.T) {
 }
 
 func TestClipToolJSONRespectsUTF8RuneBoundary(t *testing.T) {
+	t.Parallel()
 	out := clipToolJSON(json.RawMessage(strings.Repeat("a", ghidraMaxToolBytes-1) + "€tail"))
 	if !utf8.ValidString(out) {
 		t.Fatalf("clipToolJSON produced invalid UTF-8")
@@ -634,4 +635,179 @@ func resetGhidraOwners(t *testing.T) {
 	old := ghidraOwners.jobs
 	ghidraOwners.jobs = nil
 	t.Cleanup(func() { ghidraOwners.jobs = old })
+}
+
+func TestGhidraReadTools_EnforcePollTimeout(t *testing.T) {
+	old := ghidraPollTimeout
+	ghidraPollTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { ghidraPollTimeout = old })
+
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		case <-time.After(300 * time.Millisecond):
+			_, _ = io.WriteString(w, `{"items":[]}`)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+
+	ts := ghidraToolSet(t)
+	cases := []struct {
+		name string
+		tool actool.CoreTool
+		in   string
+	}{
+		{"ghidra_functions", ts.ghidraFunctions(), `{"job_id":"j1"}`},
+		{"ghidra_strings", ts.ghidraStrings(), `{"job_id":"j1"}`},
+		{"ghidra_attack_surface", ts.ghidraAttackSurface(), `{"job_id":"j1"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := tc.tool.Call(context.Background(), json.RawMessage(tc.in), nil)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !res.IsError || !strings.Contains(res.Flatten(), "deadline exceeded") {
+				t.Fatalf("%s did not enforce ghidraPollTimeout: isError=%v out=%s", tc.name, res.IsError, res.Flatten())
+			}
+		})
+	}
+}
+
+func TestGhidraAnalyze_SupportsSharedDirAndRefusesEscape(t *testing.T) {
+	resetGhidraOwners(t)
+	base := t.TempDir()
+	runDir := filepath.Join(base, "tasks", "1", "i1")
+	sharedDir := filepath.Join(base, "tasks", "1", "shared")
+	otherShared := filepath.Join(base, "tasks", "2", "shared")
+	for _, d := range []string{runDir, sharedDir, otherShared} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload := "\x7fELF shared-binary"
+	if err := os.WriteFile(filepath.Join(sharedDir, "libtarget.so"), []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherShared, "other.so"), []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "tasks", "1", "secret.bin"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(base, "tasks", "1", "secret.bin"), filepath.Join(sharedDir, "escape.so")); err != nil {
+		t.Fatal(err)
+	}
+
+	var uploaded, gotName string
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("form file: %v", err)
+			return
+		}
+		defer file.Close()
+		gotName = header.Filename
+		b, _ := io.ReadAll(file)
+		uploaded = string(b)
+		_, _ = io.WriteString(w, `{"job_id":"job-shared","status":"queued"}`)
+	}))
+	defer srv.Close()
+	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+
+	ts := NewToolSet(nil, "")
+	ts.SetWorkBase(base)
+	ts.SetTaskID(1)
+	tool := ts.ghidraAnalyze()
+
+	// Valid binary inside ../shared of the same task must upload cleanly with basename only.
+	res, err := tool.Call(context.Background(), json.RawMessage(`{"path":"../shared/libtarget.so"}`), &actool.ToolContext{WorkingDir: runDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("shared upload failed: %s", res.Flatten())
+	}
+	if uploaded != payload || gotName != "libtarget.so" {
+		t.Fatalf("shared upload got name=%q body=%q", gotName, uploaded)
+	}
+
+	// Out-of-scope paths (parent secret, another task's shared dir, escaping symlink) must be refused.
+	callsBefore := calls.Load()
+	for _, bad := range []string{"../secret.bin", "../../2/shared/other.so", "../shared/escape.so"} {
+		res, err := tool.Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, bad)), &actool.ToolContext{WorkingDir: runDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError {
+			t.Errorf("expected refusal for %q, got success: %s", bad, res.Flatten())
+		}
+	}
+	if calls.Load() != callsBefore {
+		t.Errorf("sidecar was called %d times for refused paths", calls.Load()-callsBefore)
+	}
+}
+
+func TestGhidraJob_RespectsParentCancellation(t *testing.T) {
+	oldInterval := ghidraJobPollInterval
+	ghidraJobPollInterval = 200 * time.Millisecond
+	t.Cleanup(func() { ghidraJobPollInterval = oldInterval })
+
+	firstPoll := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-firstPoll:
+		default:
+			close(firstPoll)
+		}
+		_, _ = io.WriteString(w, `{"job_id":"j1","status":"running"}`)
+	}))
+	defer srv.Close()
+	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-firstPoll
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+
+	ts := ghidraToolSet(t)
+	res, err := ts.ghidraJob().Call(ctx, json.RawMessage(`{"job_id":"j1","wait_seconds":5}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Flatten(), "canceled") {
+		t.Fatalf("cancelled ghidra_job returned success: isError=%v out=%s", res.IsError, res.Flatten())
+	}
+}
+
+func TestGhidraOwners_TrimmedIDsAndNonTaskStarter(t *testing.T) {
+	resetGhidraOwners(t)
+	// Padded job_id from sidecar must match trimmed cancel/jobs lookups.
+	recordGhidraUpload(7, json.RawMessage(`{"job_id":" job-trim ","status":"queued"}`))
+	if refusal := ghidraCancelRefusal(7, "job-trim"); refusal != "" {
+		t.Errorf("trimmed owner refused cancel: %s", refusal)
+	}
+	own, leftOut, ok := ownGhidraJobs(7, json.RawMessage(`{"items":[{"job_id":" job-trim "},{"job_id":"other"}]}`))
+	if !ok || len(own) != 1 || leftOut != 1 {
+		t.Errorf("ownGhidraJobs padded = (len=%d, leftOut=%d, ok=%v), want (1, 1, true)", len(own), leftOut, ok)
+	}
+
+	// A job first uploaded by a non-task run (taskID=0) must not let a later
+	// task claim starter ownership even if the sidecar omits cache_hit.
+	recordGhidraUpload(0, json.RawMessage(`{"job_id":"job-notask","status":"running"}`))
+	recordGhidraUpload(9, json.RawMessage(`{"job_id":"job-notask","status":"running"}`))
+	if got := ghidraOwners.jobs["job-notask"].starter; got != 0 {
+		t.Errorf("non-task job starter was hijacked by task %d, want 0", got)
+	}
+	if refusal := ghidraCancelRefusal(9, "job-notask"); refusal == "" {
+		t.Error("task 9 was allowed to cancel a job first uploaded by task 0")
+	}
 }

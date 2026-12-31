@@ -7,6 +7,7 @@ import (
 )
 
 func TestRecoverRejectsInvalidDeleteJournalBeforeChanges(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tr, err := Open(dir, "127.0.0.1:0")
 	if err != nil {
@@ -72,6 +73,7 @@ func TestRecoverRejectsInvalidDeleteJournalBeforeChanges(t *testing.T) {
 }
 
 func TestRecoverDeleteStageWithoutLegacyTrees(t *testing.T) {
+	t.Parallel()
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +98,7 @@ func TestRecoverDeleteStageWithoutLegacyTrees(t *testing.T) {
 }
 
 func TestRecoverDeleteStageRejectsSymlinks(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"parent", "journal", "tree"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()

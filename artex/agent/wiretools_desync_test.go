@@ -47,6 +47,7 @@ func desyncTestServer(t *testing.T, total int, respond func(int) string) (string
 }
 
 func TestRawHTTPDesyncProbeRecordsTaskScopedExchangesAndVHosts(t *testing.T) {
+	t.Parallel()
 	addr, got, closeFn := desyncTestServer(t, 2, func(n int) string {
 		base := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nbase"
 		if n == 0 {
@@ -122,6 +123,7 @@ func TestRawHTTPDesyncProbeRecordsTaskScopedExchangesAndVHosts(t *testing.T) {
 }
 
 func TestRawHTTPDesyncProbeRefusesOutOfScopeCarrier(t *testing.T) {
+	t.Parallel()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
 	input, _ := json.Marshal(map[string]any{
@@ -142,6 +144,7 @@ func TestRawHTTPDesyncProbeRefusesOutOfScopeCarrier(t *testing.T) {
 }
 
 func TestRaceHTTPToolAttributesBetweenRoundTransportFailureToBetweenRequest(t *testing.T) {
+	t.Parallel()
 	addr, got, closeFn := desyncTestServer(t, 2, func(_ int) string {
 		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 	})
@@ -185,6 +188,7 @@ func TestRaceHTTPToolAttributesBetweenRoundTransportFailureToBetweenRequest(t *t
 }
 
 func TestRaceHTTPToolRoundsOutputsBuckets(t *testing.T) {
+	t.Parallel()
 	addr, got, closeFn := desyncTestServer(t, 4, func(_ int) string {
 		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 	})
@@ -247,6 +251,7 @@ func (f *failingAttemptRecorder) RecordWireExchange(traffic.WireExchange) (strin
 }
 
 func TestRaceHTTPToolMarksErrorWhenAttemptRecordingFails(t *testing.T) {
+	t.Parallel()
 	addr, got, closeFn := desyncTestServer(t, 2, func(_ int) string {
 		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 	})
@@ -287,6 +292,7 @@ func TestRaceHTTPToolMarksErrorWhenAttemptRecordingFails(t *testing.T) {
 }
 
 func TestDesyncProbeSchemaOmitsCarrierRawWire(t *testing.T) {
+	t.Parallel()
 	schema := desyncProbeSchema()
 	props := schema["properties"].(map[string]any)
 	carrierProps := props["carrier"].(map[string]any)["properties"].(map[string]any)
@@ -302,6 +308,7 @@ func TestDesyncProbeSchemaOmitsCarrierRawWire(t *testing.T) {
 }
 
 func TestRawHTTPDesyncProbeNotifiesTransportErrorOnceOnVariantFailures(t *testing.T) {
+	t.Parallel()
 	addr, got, closeFn := desyncTestServer(t, 3, func(n int) string {
 		if n == 0 {
 			return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbase"
@@ -338,6 +345,7 @@ func TestRawHTTPDesyncProbeNotifiesTransportErrorOnceOnVariantFailures(t *testin
 }
 
 func TestRawHTTPIgnoresPlaceholderSiblingModes(t *testing.T) {
+	t.Parallel()
 	addr, got, closeFn := desyncTestServer(t, 1, func(int) string {
 		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 	})

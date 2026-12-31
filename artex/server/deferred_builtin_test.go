@@ -23,9 +23,18 @@ import (
 // ghidra_* tool.
 func specialisedTools() []string {
 	names := []string{
+		"AuthMatrix",
+		"batch_probe",
 		"cve_lookup", "diff_identity",
+		"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 		"ingest_android_surface", "ingest_bbot", "ingest_scan_output", "ingest_source_surface",
-		"knowledge_lookup", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow",
+		"ingest_binary_surface",
+		"knowledge_lookup", "param_mine", "probe_body_contract", "traffic_ai_surface", "traffic_blind_diff", "traffic_object_flow", "traffic_state_twin",
+		"ingest_cloud_surface", "cloud_attack_paths",
+		"ingest_openapi_surface",
+		"ingest_ad_surface", "ad_attack_paths",
+		"register_pivot", "list_pivots", "remove_pivot",
+		"verify_graphql", "verify_jwt_oidc", "verify_sqli", "verify_timing",
 	}
 	for _, tool := range agent.NewToolSet(nil, "").WorkerTools() {
 		if strings.HasPrefix(tool.Name(), "ghidra_") {
@@ -36,12 +45,15 @@ func specialisedTools() []string {
 	return names
 }
 
-// Package intercept takes exactly these tools as deferrable. It knows a ghidra_* tool
-// from noTargetTools, so one that is added later must be added there. Each works
-// through ExecuteExtraTool.
+// Package intercept takes exactly these tools as deferrable. No-target tools
+// (including ghidra_*) stay in noTargetTools, while target-bearing verifiers
+// must never be in noTargetTools. Each works through ExecuteExtraTool.
 func TestDeferrableBuiltinNames(t *testing.T) {
+	t.Parallel()
+	ts := agent.NewToolSet(nil, "")
+	all := slices.Concat(ts.WorkerTools(), ts.WorkerWireTools(), traffic.SeedToolMetas())
 	var got []string
-	for _, tool := range append(agent.NewToolSet(nil, "").WorkerTools(), traffic.SeedToolMetas()...) {
+	for _, tool := range all {
 		name := tool.Name()
 		if !intercept.DeferrableBuiltin(name) {
 			continue
@@ -132,11 +144,13 @@ func TestDeferredBuiltinToolsInWorkerRuns(t *testing.T) {
 		return r
 	}
 
-	off := work("", "find SQL injection in the login form")
-	if other := work("off", "decompile the native library of the app"); other.tools != off.tools {
+	off := work("off", "find SQL injection in the login form")
+	// AutoAR: without a sandbox the tools that record a tunnel are not offered (deadTool).
+	offered := slices.DeleteFunc(specialisedTools(), func(name string) bool { return strings.HasSuffix(name, "_pivot") || name == "list_pivots" })
+	if other := work("0", "decompile the native library of the app"); other.tools != off.tools {
 		t.Error("option off: the lists of two workers differ")
 	}
-	for _, name := range specialisedTools() {
+	for _, name := range offered {
 		if !slices.Contains(off.names, name) {
 			t.Errorf("option off: %s is not in the list", name)
 		}
@@ -146,24 +160,31 @@ func TestDeferredBuiltinToolsInWorkerRuns(t *testing.T) {
 	}
 
 	const params = `{"source":"cwe","query":"CWE-639"}`
+	defaultOn := work("", "find SQL injection in the login form")
 	on := work("on", "find SQL injection in the login form",
 		scriptedCall{tool: "SearchExtraTools", input: `{"query":"select:knowledge_lookup,traffic_object_flow"}`},
 		scriptedCall{tool: "ExecuteExtraTool", input: `{"tool_name":"knowledge_lookup","params":` + params + `}`},
 		scriptedCall{tool: "knowledge_lookup", input: params})
+	if defaultOn.tools != on.tools || !strings.Contains(defaultOn.system, "Specialised built-in tools") {
+		t.Error("default (empty env) does not match option on")
+	}
 	t.Logf("tool list of a request: %d tools, %d bytes (off); %d tools, %d bytes (on)",
 		len(off.names), len(off.tools), len(on.names), len(on.tools))
 	want := slices.DeleteFunc(slices.Clone(off.names), func(n string) bool { return slices.Contains(specialisedTools(), n) })
 	if want = append(want, "SearchExtraTools", "ExecuteExtraTool"); !slices.Equal(on.names, want) {
 		t.Errorf("option on: tools = %v\nwant %v", on.names, want)
 	}
-	if other := work("on", "decompile the native library of the app"); other.tools != on.tools {
-		t.Error("option on: the lists of two workers differ")
+	if other := work("", "decompile the native library of the app"); other.tools != on.tools {
+		t.Error("default option: the lists of two workers differ")
 	}
 	t.Setenv("ARTEX_TOOL_RAG", "on")
+	if ragDefault := work("", "find SQL injection in the login form"); slices.Contains(ragDefault.names, "SearchExtraTools") || strings.Contains(ragDefault.system, "Specialised built-in tools") {
+		t.Error("default option did not yield to explicit ARTEX_TOOL_RAG=on")
+	}
 	if other := work("on", "decompile the native library of the app"); other.tools != on.tools {
 		t.Error("option on with tool RAG: the list depends on the intent")
 	}
-	for _, name := range specialisedTools() {
+	for _, name := range offered {
 		if !strings.Contains(on.system, "\n"+name+"\n") {
 			t.Errorf("option on: the prompt does not name %s", name)
 		}
@@ -226,7 +247,7 @@ func TestToolCallTriggerSeesDeferredBuiltinTool(t *testing.T) {
 	if err := g.m.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(last, 10)); err != nil {
 		t.Fatal(err)
 	}
-	for i, inner := range []string{"ingest_scan_output", "mcp__srv__scan", "ghidra_acme"} {
+	for i, inner := range []string{"ingest_scan_output", "verify_graphql", "verify_jwt_oidc", "mcp__srv__scan", "ghidra_acme", "verify_custom"} {
 		id := fmt.Sprintf("call-%d", i)
 		for _, a := range []db.Activity{
 			{Kind: "tool_use", Tool: "ExecuteExtraTool", ToolUseID: id, Detail: `{"tool_name":"` + inner + `","params":{"path":"scan.xml"}}`},
@@ -243,7 +264,8 @@ func TestToolCallTriggerSeesDeferredBuiltinTool(t *testing.T) {
 	}
 	(&Scheduler{pg: g.m.pg, s: g.s}).fireToolCalls([]*db.AgentTrigger{
 		trigger("on-ingest", "ingest_scan_output"),
-		trigger("on-others", "mcp__srv__scan", "ghidra_acme"),
+		trigger("on-verifiers", "verify_graphql", "verify_jwt_oidc"),
+		trigger("on-others", "mcp__srv__scan", "ghidra_acme", "verify_custom"),
 		trigger("on-wrapper", "ExecuteExtraTool"),
 	})
 	g.s.queueMu.Lock()
@@ -251,11 +273,14 @@ func TestToolCallTriggerSeesDeferredBuiltinTool(t *testing.T) {
 	if q := g.s.triggerQ["on-ingest"]; len(q) != 1 || !strings.Contains(q[0].message, "Tool: ingest_scan_output\nInput: {\"path\":\"scan.xml\"}") {
 		t.Errorf("trigger on ingest_scan_output: %+v", q)
 	}
+	if q := g.s.triggerQ["on-verifiers"]; len(q) != 2 || !strings.Contains(q[0].message, "Tool: verify_graphql\n") || !strings.Contains(q[1].message, "Tool: verify_jwt_oidc\n") {
+		t.Errorf("trigger on verify_graphql/verify_jwt_oidc: %+v", q)
+	}
 	// MCP and custom tools keep today's name in a trigger: the wrapper.
 	if q := g.s.triggerQ["on-others"]; len(q) != 0 {
 		t.Errorf("trigger on an MCP or custom tool fired: %+v", q)
 	}
-	if q := g.s.triggerQ["on-wrapper"]; len(q) != 2 {
-		t.Errorf("trigger on the wrapper fired %d times, want 2", len(q))
+	if q := g.s.triggerQ["on-wrapper"]; len(q) != 3 {
+		t.Errorf("trigger on the wrapper fired %d times, want 3", len(q))
 	}
 }

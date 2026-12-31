@@ -8,6 +8,7 @@ import (
 )
 
 func TestNormalizeAndroidPackage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ raw, want string }{
 		{"com.example.lab", "com.example.lab"},
 		{" Com.Example.Lab ", "com.example.lab"},
@@ -159,12 +160,14 @@ func TestSeedAndroidFrontierCellsPG(t *testing.T) {
 }
 
 func TestParseScopeInputRejectsAppForCompanyScopes(t *testing.T) {
+	t.Parallel()
 	if _, err := ParseScopeInput(ScopeInput{Kind: "app", Value: "com.example.lab"}); err == nil {
 		t.Fatal("ParseScopeInput accepted app; company scope APIs expect a 400 rejection")
 	}
 }
 
 func TestClampCoverageField(t *testing.T) {
+	t.Parallel()
 	if got := ClampCoverageField("short", 10); got != "short" {
 		t.Fatalf("short field changed: %q", got)
 	}

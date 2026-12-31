@@ -7,6 +7,7 @@ import (
 )
 
 func TestProbeTargetRuleBlockedChecksURLAndPinnedIP(t *testing.T) {
+	t.Parallel()
 	if probeTargetRuleBlocked(nil, "app.example.test", 443, "10.0.0.5", "https") {
 		t.Fatal("nil rules blocked the probe")
 	}

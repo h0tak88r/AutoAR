@@ -3,6 +3,7 @@ package server
 import "testing"
 
 func TestCausalHostInDeclaredScope(t *testing.T) {
+	t.Parallel()
 	targets := []declaredSignalTarget{
 		{Host: "example.test", IncludeSubdomains: true},
 		{Host: "exact.test", IncludeSubdomains: false},
@@ -27,6 +28,7 @@ func TestCausalHostInDeclaredScope(t *testing.T) {
 }
 
 func TestCausalHostInDeclaredScopeNormalizesDNSDotAndIPv6(t *testing.T) {
+	t.Parallel()
 	targets := []declaredSignalTarget{
 		{Host: "example.test", IncludeSubdomains: true},
 		{Host: "2001:db8::1", IncludeSubdomains: false},

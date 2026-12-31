@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/dataenvelope"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -36,6 +37,16 @@ const legacySSEProtocolVersion = "2024-11-05"
 // mcpMaxRPCBytes is the largest JSON-RPC response (JSON body or SSE data
 // payload) the client will buffer. A remote MCP server is untrusted.
 const mcpMaxRPCBytes = 8 << 20
+
+// mcpMaxToolPages is the most tools/list pages the client requests.
+const mcpMaxToolPages = 100
+
+// mcpDefaultTimeout bounds a request when the server has no timeout of its own.
+const mcpDefaultTimeout = 120 * time.Second
+
+// mcpCloseTimeout bounds the best-effort session DELETE in Close. It is a
+// variable so tests can shrink it.
+var mcpCloseTimeout = 5 * time.Second
 
 // ToolName mirrors mcp.ToolName so remote tools share the mcp__server__tool scheme.
 func ToolName(server, name string) string { return "mcp__" + server + "__" + name }
@@ -72,6 +83,9 @@ type Client struct {
 	mu        sync.Mutex
 	nextID    int
 	sessionID string
+	// closed is set by Close; a session renewal that finishes after
+	// Close must not install (and leak) a fresh session.
+	closed bool
 	// initialized is set once initialize succeeds. Until then the
 	// MCP-Protocol-Version header is omitted: the spec requires it on requests
 	// after initialization, and the offered version already travels in the
@@ -209,7 +223,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if err != nil {
 		return nil, err
 	}
-	timeout := 120 * time.Second
+	timeout := mcpDefaultTimeout
 	if timeoutSeconds > 0 {
 		timeout = time.Duration(timeoutSeconds) * time.Second
 	}
@@ -227,6 +241,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 		renewing: make(chan struct{}, 1),
 	}
 	if err := c.initialize(ctx); err != nil {
+		c.releaseFailedSession(ctx)
 		return nil, err
 	}
 	return c, nil
@@ -445,21 +460,46 @@ func isUnsupportedVersion(err error) bool {
 
 // Tools lists the server's tools and adapts them to CoreTools.
 func (c *Client) Tools(ctx context.Context) ([]actool.CoreTool, error) {
-	raw, err := c.call(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, err
+	out := []actool.CoreTool{}
+	params := map[string]any{}
+	names, cursors := map[string]bool{}, map[string]bool{}
+	size := 0
+	// One time limit for all pages, or a slow server could multiply it.
+	timeout := mcpDefaultTimeout
+	if c.http.Timeout > 0 {
+		timeout = c.http.Timeout
 	}
-	var res struct {
-		Tools []remoteTool `json:"tools"`
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for range mcpMaxToolPages {
+		raw, err := c.call(ctx, "tools/list", params)
+		if err != nil {
+			return nil, err
+		}
+		if size += len(raw); size > mcpMaxRPCBytes {
+			return nil, fmt.Errorf("mcp: tool list exceeds %d bytes", mcpMaxRPCBytes)
+		}
+		var res struct {
+			Tools      []remoteTool `json:"tools"`
+			NextCursor string       `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, err
+		}
+		for _, rt := range res.Tools {
+			if !names[rt.Name] {
+				names[rt.Name] = true
+				out = append(out, c.wrap(rt))
+			}
+		}
+		// A server that ignores the cursor sends the same page and cursor again.
+		if res.NextCursor == "" || cursors[res.NextCursor] {
+			return out, nil
+		}
+		cursors[res.NextCursor] = true
+		params = map[string]any{"cursor": res.NextCursor}
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
-	}
-	out := make([]actool.CoreTool, 0, len(res.Tools))
-	for _, rt := range res.Tools {
-		out = append(out, c.wrap(rt))
-	}
-	return out, nil
+	return nil, fmt.Errorf("mcp: tool list has more than %d pages", mcpMaxToolPages)
 }
 
 type remoteTool struct {
@@ -482,29 +522,42 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			return permission.AskUser("call MCP tool " + full + "?")
 		},
 		Run: func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-			var args any
-			if len(in) > 0 {
-				_ = json.Unmarshal(in, &args)
+			params := map[string]any{"name": rt.Name}
+			if trimmed := bytes.TrimSpace(in); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+				if !json.Valid(trimmed) {
+					return actool.Errorf(actool.Capture(tc, "Error: invalid MCP tool arguments JSON")), nil
+				}
+				params["arguments"] = json.RawMessage(trimmed)
 			}
-			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
+			raw, err := c.call(ctx, "tools/call", params)
 			if err != nil {
-				return actool.Errorf("Error: " + err.Error()), nil
+				return actool.Errorf(actool.Capture(tc, "Error: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
 			var res struct {
-				Content []contentBlock `json:"content"`
-				IsError bool           `json:"isError"`
+				Content    []contentBlock  `json:"content"`
+				Structured json.RawMessage `json:"structuredContent"`
+				IsError    bool            `json:"isError"`
 			}
 			if err := json.Unmarshal(raw, &res); err != nil {
-				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
+				return actool.Errorf(actool.Capture(tc, "Error: bad MCP response: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
 			var b contentWriter
+			hasText := false
 			for _, blk := range res.Content {
 				b.add(blk)
+				hasText = hasText || blk.Text != "" || blk.Resource.Text != ""
+				b.addNote(blk.note())
 				if b.Len() > mcpMaxRPCBytes {
 					break
 				}
 			}
-			text := b.String()
+			if s := string(res.Structured); !hasText && s != "null" {
+				b.addNote(s)
+			}
+			// Sanitize BEFORE Capture so both the inline result returned to the model
+			// and any spilled output file on disk have forged data-envelope markers
+			// and smuggled Unicode/chat-template controls neutralized.
+			text := sanitizeMCPToolOutput(b.String())
 			// Consistent with built-in/custom tools: oversized output goes through Capture —
 			// truncated at the session's MaxOutputChars (default 30000), and when
 			// ToolOutputDir is configured the full output spills to disk leaving only the
@@ -514,13 +567,61 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 	})
 }
 
+// sanitizeMCPToolOutput neutralizes forged ARTEX_DATA boundary markers
+// (including confusable and invisible-rune variants), strips smuggled Unicode
+// tag/bidi runes, and breaks chat-template control tokens in remote MCP tool
+// output before it reaches the agent or spills to disk.
+func sanitizeMCPToolOutput(s string) string {
+	return dataenvelope.SanitizeUntrustedText(s)
+}
+
 // contentBlock is one block of a tools/call result. An embedded resource, such
 // as a file a server returns, carries its text one level down.
 type contentBlock struct {
-	Text     string `json:"text"`
+	Type     looseString `json:"type"`
+	Text     string      `json:"text"`
+	MimeType looseString `json:"mimeType"`
+	Name     looseString `json:"name"`
+	URI      looseString `json:"uri"`
 	Resource struct {
-		Text string `json:"text"`
+		Text     string      `json:"text"`
+		URI      looseString `json:"uri"`
+		MimeType looseString `json:"mimeType"`
+		Blob     isString    `json:"blob"`
 	} `json:"resource"`
+}
+
+// looseString is a string that only a note uses. Any other JSON type reads as
+// "", so that a wrong one does not discard the text of the result.
+type looseString string
+
+func (s *looseString) UnmarshalJSON(data []byte) error {
+	var v string
+	_ = json.Unmarshal(data, &v)
+	*s = looseString(v)
+	return nil
+}
+
+// isString tells whether a JSON value is a string, an empty one included.
+type isString bool
+
+func (s *isString) UnmarshalJSON(data []byte) error {
+	*s = len(data) > 0 && data[0] == '"'
+	return nil
+}
+
+// note names a block that has no text, so that the model does not take the
+// result for an empty one. It is "" for the other blocks.
+func (b contentBlock) note() string {
+	switch {
+	case b.Type == "image" || b.Type == "audio":
+		return fmt.Sprintf("[%s %s: content not shown]", b.Type, b.MimeType)
+	case b.Type == "resource_link":
+		return fmt.Sprintf("[resource link %s: %s]", b.Name, b.URI)
+	case b.Type == "resource" && bool(b.Resource.Blob):
+		return fmt.Sprintf("[binary resource %s %s: content not shown]", b.Resource.MimeType, b.Resource.URI)
+	}
+	return ""
 }
 
 // contentWriter joins the blocks of a result. Text blocks are concatenated as
@@ -542,6 +643,19 @@ func (w *contentWriter) add(blk contentBlock) {
 		w.WriteString(s)
 		w.afterResource = resource
 	}
+}
+
+// addNote writes a note, or structured content, on its own line.
+// One that does not fit in the size limit is left out.
+func (w *contentWriter) addNote(note string) {
+	if note == "" || w.Len()+1+len(note) > mcpMaxRPCBytes {
+		return
+	}
+	if w.Len() > 0 {
+		w.WriteByte('\n')
+	}
+	w.WriteString(note)
+	w.afterResource = true
 }
 
 // Call invokes one tool and returns the concatenated text of its content blocks
@@ -588,11 +702,18 @@ func (c *Client) Close() error {
 	}
 	c.mu.Lock()
 	sid := c.sessionID
+	c.sessionID = "" // claim it: a second Close must not re-send the DELETE
+	c.closed = true
 	c.mu.Unlock()
 	if sid == "" {
 		return nil
 	}
-	req, err := http.NewRequest(http.MethodDelete, c.url, nil)
+	// Bound the DELETE separately: c.http.Timeout is the per-request tool
+	// timeout (120s by default, raisable to minutes), which would let a
+	// silent server stall shutdown for that long.
+	ctx, cancel := context.WithTimeout(context.Background(), mcpCloseTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil)
 	if err != nil {
 		return nil
 	}
@@ -663,41 +784,63 @@ func (c *Client) renewSession(ctx context.Context, expired string) error {
 		return ctx.Err()
 	}
 	c.mu.Lock()
+	closed := c.closed
 	renewed := c.sessionID != expired
 	c.mu.Unlock()
+	if closed {
+		return errors.New("mcp: client is closed")
+	}
 	if renewed {
 		return nil
 	}
 	fresh := &Client{server: c.server, url: c.url, headers: c.headers, http: c.http}
 	if err := fresh.initialize(ctx); err != nil {
-		if fresh.sessionID != "" {
-			cleanupTimeout := 5 * time.Second
-			if c.http != nil && c.http.Timeout > 0 && c.http.Timeout < cleanupTimeout {
-				cleanupTimeout = c.http.Timeout
-			}
-			if ctx.Err() != nil {
-				go func() {
-					cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
-					defer cancel()
-					fresh.closeSession(cctx)
-				}()
-			} else {
-				cctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
-				defer cancel()
-				fresh.closeSession(cctx)
-			}
-		}
+		fresh.releaseFailedSession(ctx)
 		return err
 	}
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		cctx, cancel := context.WithTimeout(context.Background(), mcpCloseTimeout)
+		defer cancel()
+		fresh.closeSession(cctx)
+		return errors.New("mcp: client is closed")
+	}
 	c.sessionID, c.protocol = fresh.sessionID, fresh.protocol
 	c.mu.Unlock()
 	return nil
 }
 
+// releaseFailedSession sends a bounded best-effort DELETE when an initialize
+// handshake fails after the server already allocated a session id.
+func (c *Client) releaseFailedSession(ctx context.Context) {
+	c.mu.Lock()
+	hasSession := c.sessionID != ""
+	c.mu.Unlock()
+	if !hasSession {
+		return
+	}
+	cleanupTimeout := mcpCloseTimeout
+	if c.http != nil && c.http.Timeout > 0 && c.http.Timeout < cleanupTimeout {
+		cleanupTimeout = c.http.Timeout
+	}
+	if ctx.Err() != nil {
+		go func() {
+			cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+			defer cancel()
+			c.closeSession(cctx)
+		}()
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+	c.closeSession(cctx)
+}
+
 func (c *Client) closeSession(ctx context.Context) {
 	c.mu.Lock()
 	sid := c.sessionID
+	initialized, version := c.initialized, c.protocol
 	c.mu.Unlock()
 	if sid == "" {
 		return
@@ -706,8 +849,11 @@ func (c *Client) closeSession(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	req.Header.Set("Mcp-Session-Id", sid)
+	if initialized && version != "" {
+		req.Header.Set("MCP-Protocol-Version", version)
+	}
 	applyHeaders(req, c.headers)
+	req.Header.Set("Mcp-Session-Id", sid)
 	if resp, err := c.http.Do(req); err == nil {
 		resp.Body.Close()
 	}

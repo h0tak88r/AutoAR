@@ -79,13 +79,23 @@ func oobPassiveSignals(st *oob.Store, taskIDs []int64, hostName, port string, in
 			path = "/[redacted]"
 		}
 		callbackMethod := truncateOOBRunes(strings.ToUpper(strings.TrimSpace(latest.CallbackMethod)), 16)
+		protocol := strings.ToLower(strings.TrimSpace(latest.Protocol))
+		if protocol == "" {
+			protocol = "http"
+		}
+		protocol = truncateOOBRunes(protocol, 16)
+		qtype := truncateOOBRunes(strings.ToUpper(strings.TrimSpace(latest.QueryType)), 16)
+		protoPart := "protocol=" + protocol
+		if qtype != "" {
+			protoPart += " qtype=" + qtype
+		}
 		keyTail := osig.OriginExchangeID
 		sampleID := osig.OriginExchangeID
-		detail := fmt.Sprintf("origin_exchange_id=%s callback_method=%s callback_path=%s remote_ip=%s",
-			osig.OriginExchangeID, callbackMethod, path, latest.RemoteIP)
+		detail := fmt.Sprintf("origin_exchange_id=%s %s callback_method=%s callback_path=%s remote_ip=%s",
+			osig.OriginExchangeID, protoPart, callbackMethod, path, latest.RemoteIP)
 		if osig.OriginAmbiguous {
-			detail = fmt.Sprintf("origin_ambiguous=true callback_method=%s callback_path=%s remote_ip=%s",
-				callbackMethod, path, latest.RemoteIP)
+			detail = fmt.Sprintf("origin_ambiguous=true %s callback_method=%s callback_path=%s remote_ip=%s",
+				protoPart, callbackMethod, path, latest.RemoteIP)
 			keyTail = "ambiguous"
 			sampleID = ""
 		}

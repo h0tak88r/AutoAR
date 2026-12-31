@@ -1115,3 +1115,217 @@ func assertGoalNodeState(t *testing.T, es *db.ExplorationStore, goalID int64, wa
 		t.Fatalf("goal %d state = %q, want %q", goalID, n.State, wantState)
 	}
 }
+
+func TestValidPoCBundleFormatsMatchServer(t *testing.T) {
+	t.Parallel()
+	want := server.PoCBundleTextFormats()
+	if !slices.Equal(validPoCBundleFormats, want) {
+		t.Fatalf("validPoCBundleFormats = %v, want %v", validPoCBundleFormats, want)
+	}
+	for _, f := range validPoCBundleFormats {
+		if !server.ValidPoCBundleFormat(f) {
+			t.Errorf("server.ValidPoCBundleFormat(%q) = false, want true", f)
+		}
+	}
+	if !server.ValidPoCBundleFormat("zip") || slices.Contains(validPoCBundleFormats, "zip") {
+		t.Fatalf("zip must be server-valid yet excluded from MCP text formats: %v", validPoCBundleFormats)
+	}
+	// Verify PoCBundleTextFormats returns a defensive copy that cannot mutate server validation.
+	want[0] = "mutated_format"
+	if !server.ValidPoCBundleFormat("json") || server.ValidPoCBundleFormat("mutated_format") {
+		t.Fatal("mutating server.PoCBundleTextFormats() affected server.ValidPoCBundleFormat")
+	}
+}
+
+// End-to-end API + PostgreSQL test exercising artex_get_finding and
+// artex_get_finding_poc_bundle against the real ARTEX HTTP handlers and database.
+// Skipped when ARTEX_PG_DSN is unset.
+func TestMCPFindingGetAndPoCBundlePG(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("ARTEX_PG_DSN")) == "" {
+		t.Skip("ARTEX_PG_DSN not set")
+	}
+	t.Setenv("ARTEX_SANDBOX", "")
+
+	mgr, err := server.NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("NewManager with ARTEX_PG_DSN set: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	pg := mgr.PG()
+	if pg == nil {
+		t.Fatal("PG store is nil with ARTEX_PG_DSN set")
+	}
+
+	sfx := strconv.FormatInt(time.Now().UnixNano(), 36)
+	const testPassword = "mcp-finding-poc-test-password-1234"
+	hash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	testUser, err := pg.CreateUser(db.NewUser{
+		Username:     "mcp-poc-" + sfx,
+		PasswordHash: string(hash),
+	})
+	if err != nil || testUser == nil {
+		t.Fatalf("CreateUser: user=%v err=%v", testUser, err)
+	}
+	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM users WHERE id=$1`, testUser.ID) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	apiSrv := server.New(ctx, mgr, t.TempDir(), t.TempDir(), t.TempDir())
+	t.Cleanup(func() {
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer drainCancel()
+		_ = apiSrv.Wait(drainCtx)
+		apiSrv.FlushLLMHealth()
+	})
+	ts := httptest.NewServer(apiSrv.Handler())
+	t.Cleanup(ts.Close)
+
+	token := loginForTestToken(t, ts.URL, testUser.Username, testPassword)
+	client, err := newAPIClient(ts.URL, token)
+	if err != nil {
+		t.Fatalf("newAPIClient: %v", err)
+	}
+	mcpSrv := newMCPServer(client)
+
+	tk1, err := mgr.CreateTaskWithOptions("mcp-poc-a-"+sfx, "verify poc bundle task 1", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions tk1: %v", err)
+	}
+	t.Cleanup(func() { _, _ = mgr.DeleteTask(tk1.ID, server.DeleteTaskOptions{}) })
+
+	tk2, err := mgr.CreateTaskWithOptions("mcp-poc-b-"+sfx, "verify poc bundle task 2", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatalf("CreateTaskWithOptions tk2: %v", err)
+	}
+	t.Cleanup(func() { _, _ = mgr.DeleteTask(tk2.ID, server.DeleteTaskOptions{}) })
+
+	tk1NumID, err := strconv.ParseInt(tk1.ID, 10, 64)
+	if err != nil {
+		t.Fatalf("ParseInt tk1.ID (%q): %v", tk1.ID, err)
+	}
+	rec, err := pg.Exploration(tk1.ExpID).RecordFinding(context.Background(), db.RecordFindingInput{
+		TaskID:        tk1NumID,
+		ExplorationID: tk1.ExpID,
+		VulnClass:     "misconfiguration",
+		Name:          "poc finding " + sfx,
+		Severity:      "medium",
+		Summary:       "poc summary " + sfx,
+		Worker:        "worker-1",
+	})
+	if err != nil {
+		t.Fatalf("RecordFinding: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pg.Exec(`DELETE FROM notification_events WHERE finding_id=$1`, rec.FindingID)
+		_, _ = pg.DeleteFinding(rec.FindingID)
+	})
+
+	findingIDStr := strconv.FormatInt(rec.FindingID, 10)
+	tk1IDStr := tk1.ID
+	tk2IDStr := tk2.ID
+
+	// 1. artex_get_finding returns the finding DTO directly and with matching context_task.
+	out := callMCPToolOK(t, mcpSrv, "artex_get_finding", map[string]any{"finding_id": findingIDStr})
+	assertFindingDTOStatus(t, out, rec.FindingID, db.FindingPending)
+
+	out = callMCPToolOK(t, mcpSrv, "artex_get_finding", map[string]any{
+		"finding_id":   findingIDStr,
+		"context_task": tk1IDStr,
+	})
+	assertFindingDTOStatus(t, out, rec.FindingID, db.FindingPending)
+	var ctxDTO struct {
+		Inherited bool `json:"inherited"`
+	}
+	if err := json.Unmarshal([]byte(out), &ctxDTO); err != nil {
+		t.Fatalf("decode context_task finding DTO: %v", err)
+	}
+	if ctxDTO.Inherited {
+		t.Fatalf("expected inherited=false for finding in its own task, got true (%s)", out)
+	}
+
+	// 2. Unrelated context_task or unknown finding_id returns HTTP 404.
+	if errText := callMCPToolErr(t, mcpSrv, "artex_get_finding", map[string]any{
+		"finding_id":   findingIDStr,
+		"context_task": tk2IDStr,
+	}); !strings.Contains(errText, "HTTP 404") {
+		t.Fatalf("unrelated context_task error = %q, want HTTP 404", errText)
+	}
+	if errText := callMCPToolErr(t, mcpSrv, "artex_get_finding", map[string]any{
+		"finding_id": "999999999",
+	}); !strings.Contains(errText, "HTTP 404") {
+		t.Fatalf("missing finding error = %q, want HTTP 404", errText)
+	}
+
+	// 3. artex_get_finding_poc_bundle returns json, python, and shell formats, and enforces context_task.
+	pocJSON := callMCPToolOK(t, mcpSrv, "artex_get_finding_poc_bundle", map[string]any{
+		"finding_id":   findingIDStr,
+		"context_task": tk1IDStr,
+	})
+	var pocResp struct {
+		Bundle struct {
+			Schema       string `json:"schema"`
+			FindingID    int64  `json:"finding_id"`
+			Completeness string `json:"completeness"`
+		} `json:"bundle"`
+		ReproPY string `json:"repro_py"`
+		ReproSH string `json:"repro_sh"`
+	}
+	if err := json.Unmarshal([]byte(pocJSON), &pocResp); err != nil {
+		t.Fatalf("decode poc-bundle JSON: %v (raw=%s)", err, pocJSON)
+	}
+	if pocResp.Bundle.Schema != "artex.poc_bundle.v1" || pocResp.Bundle.FindingID != rec.FindingID || pocResp.Bundle.Completeness != "narrative_only" {
+		t.Fatalf("unexpected poc bundle metadata: %+v", pocResp.Bundle)
+	}
+	if !strings.Contains(pocResp.ReproPY, "python3") || !strings.Contains(pocResp.ReproSH, "#!/") {
+		t.Fatalf("expected repro_py and repro_sh scripts in JSON response")
+	}
+
+	pyOut := callMCPToolOK(t, mcpSrv, "artex_get_finding_poc_bundle", map[string]any{
+		"finding_id": findingIDStr,
+		"format":     "python",
+	})
+	if !strings.Contains(pyOut, "python3") {
+		t.Fatalf("unexpected python output: %q", pyOut)
+	}
+	shOut := callMCPToolOK(t, mcpSrv, "artex_get_finding_poc_bundle", map[string]any{
+		"finding_id": findingIDStr,
+		"format":     "shell",
+	})
+	if !strings.Contains(shOut, "#!/") {
+		t.Fatalf("unexpected shell output: %q", shOut)
+	}
+
+	if errText := callMCPToolErr(t, mcpSrv, "artex_get_finding_poc_bundle", map[string]any{
+		"finding_id":   findingIDStr,
+		"context_task": tk2IDStr,
+	}); !strings.Contains(errText, "HTTP 404") {
+		t.Fatalf("unrelated poc context_task error = %q, want HTTP 404", errText)
+	}
+	if errText := callMCPToolErr(t, mcpSrv, "artex_get_finding_poc_bundle", map[string]any{
+		"finding_id": findingIDStr,
+		"format":     "zip",
+	}); !strings.Contains(errText, "invalid format") {
+		t.Fatalf("zip format error = %q, want invalid format", errText)
+	}
+
+	// 4. Unauthenticated MCP client receives HTTP 401.
+	unauthClient, err := newAPIClient(ts.URL, "")
+	if err != nil {
+		t.Fatalf("newAPIClient unauth: %v", err)
+	}
+	unauthSrv := newMCPServer(unauthClient)
+	if errText := callMCPToolErr(t, unauthSrv, "artex_get_finding", map[string]any{
+		"finding_id": findingIDStr,
+	}); !strings.Contains(errText, "HTTP 401") {
+		t.Fatalf("unauthenticated artex_get_finding error = %q, want HTTP 401", errText)
+	}
+	if errText := callMCPToolErr(t, unauthSrv, "artex_get_finding_poc_bundle", map[string]any{
+		"finding_id": findingIDStr,
+	}); !strings.Contains(errText, "HTTP 401") {
+		t.Fatalf("unauthenticated error = %q, want HTTP 401", errText)
+	}
+}

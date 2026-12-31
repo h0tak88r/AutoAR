@@ -132,6 +132,7 @@ func TestHealthReportsTheScopeGuard(t *testing.T) {
 // With the drop disabled (the server is not root, -exec-uid=-1, or no credentials
 // on this platform) the self-test reports isolation as unavailable.
 func TestIsolationSelfTestUnavailableWithoutDrop(t *testing.T) {
+	t.Parallel()
 	if err := IsolationSelfTest(ExecPrivilege{}, IsolationTargets{}); err == nil {
 		t.Fatal("a disabled drop must fail the self-test")
 	}

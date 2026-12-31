@@ -9,6 +9,7 @@ import (
 )
 
 func TestNamedMigrationOrder(t *testing.T) {
+	t.Parallel()
 	files := fstest.MapFS{
 		"0001_first.sql": {Data: []byte("SELECT 1;")},
 		"add_note.sql":   {Data: []byte("-- depends-on: users\n-- depends-on: groups\nSELECT 2;")},
@@ -30,6 +31,7 @@ func TestNamedMigrationOrder(t *testing.T) {
 }
 
 func TestNamedMigrationValidation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, body, want string }{
 		{"0000_next.sql", "SELECT 1;", "0000"},
 		{"bad-name.sql", "SELECT 1;", "bad-name"},
@@ -54,6 +56,7 @@ func TestNamedMigrationValidation(t *testing.T) {
 }
 
 func TestNamedMigrationDependencyComments(t *testing.T) {
+	t.Parallel()
 	for _, body := range []string{
 		"SELECT 'it''s\n-- depends-on: data\n';",
 		"SELECT E'it\\'s\n-- depends-on: data\n';",
@@ -71,6 +74,7 @@ func TestNamedMigrationDependencyComments(t *testing.T) {
 }
 
 func TestNamedMigrationStringSyntax(t *testing.T) {
+	t.Parallel()
 	files := numberedFiles(t)
 	d, err := openWithMigrations(scratchDSN(t, "strings"), files)
 	if err != nil {
@@ -130,6 +134,7 @@ func numberedFiles(t *testing.T) fstest.MapFS {
 }
 
 func TestNamedMigrationMergeOrders(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ a, z, first string }{
 		{"accounts.sql", "zones.sql", ""},
 		{"accounts.sql", "zones.sql", "accounts.sql"},
@@ -138,6 +143,7 @@ func TestNamedMigrationMergeOrders(t *testing.T) {
 	} {
 		a, z, first := tc.a, tc.z, tc.first
 		t.Run("first_"+first, func(t *testing.T) {
+			t.Parallel()
 			dsn := scratchDSN(t, "named")
 			files := numberedFiles(t)
 			open := func() *DB {
@@ -188,6 +194,7 @@ func TestNamedMigrationMergeOrders(t *testing.T) {
 }
 
 func TestNamedMigrationRejectsInvalidHistory(t *testing.T) {
+	t.Parallel()
 	files := numberedFiles(t)
 	files["parent.sql"] = &fstest.MapFile{Data: []byte("SELECT 1;")}
 	files["child.sql"] = &fstest.MapFile{Data: []byte("-- depends-on: parent\nSELECT 2;")}
@@ -219,6 +226,7 @@ func TestNamedMigrationRejectsInvalidHistory(t *testing.T) {
 }
 
 func TestNamedMigrationRollbackAndConcurrentRetry(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "named_retry")
 	files := numberedFiles(t)
 	files["probe.sql"] = probeMigration
@@ -259,6 +267,7 @@ func TestNamedMigrationRollbackAndConcurrentRetry(t *testing.T) {
 }
 
 func TestNamedMigrationPreservesSparseNumberedHistory(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "sparse")
 	files := numberedFiles(t)
 	// Older loaders treated all comments in numbered files as ordinary SQL.

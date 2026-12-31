@@ -62,6 +62,7 @@ func TestPathLengthLimit(t *testing.T) {
 }
 
 func TestScopedCapabilityPath(t *testing.T) {
+	t.Parallel()
 	const other = "https://db.example.test/"
 	at := "https://" + pathHost + "/"
 	for name, tc := range map[string]struct {
@@ -98,6 +99,7 @@ func TestScopedCapabilityPath(t *testing.T) {
 // What is held elsewhere comes after everything that is on the host itself, and
 // does not take the bridge away.
 func TestScopedPathInUnlockedChains(t *testing.T) {
+	t.Parallel()
 	facts := []*db.Node{
 		bridgeCapability(t, 20, "held", "attacker", "read_file", "https://db.example.test/download"),
 		bridgeCapability(t, 30, "required", "admin", "act_as_admin", "https://"+pathHost+"/admin"),

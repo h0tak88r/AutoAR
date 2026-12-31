@@ -114,6 +114,7 @@ func TestTrafficToolsAndBindingAreTaskScoped(t *testing.T) {
 // A settings read error must fail closed even though the missing-key default is
 // true; only an absent key gets the default.
 func TestBoolSettingDefaultsAndReadErrors(t *testing.T) {
+	t.Parallel()
 	const key = "traffic_capture"
 	fake := func(value string, ok bool, err error) boolSettingReader {
 		return fakeSettingReader{value: value, ok: ok, err: err}

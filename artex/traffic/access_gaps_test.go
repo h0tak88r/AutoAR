@@ -23,6 +23,7 @@ func accessGaps(t *testing.T, tr *Traffic, host string) map[string]PassiveSignal
 }
 
 func TestTrafficSignalsAccessGaps(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	jsonCT := map[string]string{"Content-Type": "application/json"}
 	alice := map[string]string{"Authorization": "Bearer alice-token"}
@@ -103,6 +104,7 @@ func TestTrafficSignalsAccessGaps(t *testing.T) {
 }
 
 func TestTrafficSignalsAccessGapsAreBounded(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	for i := 0; i < accessGapMaxPerKind+5; i++ {
 		if err := tr.RecordExternal(ExternalExchange{
@@ -152,6 +154,7 @@ func assertNoAccessSecret(t *testing.T, got map[string]PassiveSignal, secrets ..
 // A session cookie is an identity once a login the server accepted handed it
 // out, and it stays that identity when its value changes on the way.
 func TestTrafficSignalsAccessGapsFollowACookieSession(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "https://shop.example.test"
 	form := "application/x-www-form-urlencoded"
@@ -181,6 +184,7 @@ func TestTrafficSignalsAccessGapsFollowACookieSession(t *testing.T) {
 // A login that keeps the session cookie turns that cookie into the account, and
 // a second login over the same cookie turns it into the second account.
 func TestTrafficSignalsAccessGapsFollowALoginOverTheSameCookie(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "https://lab.example.test"
 	cookie := accessHeaders("Cookie", "PHPSESSID=lab-session-secret")
@@ -211,6 +215,7 @@ func TestTrafficSignalsAccessGapsFollowALoginOverTheSameCookie(t *testing.T) {
 
 // A login the server refused, and a session after logout, are no identity.
 func TestTrafficSignalsAccessGapsNeedAnAcceptedLogin(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "https://shop.example.test"
 	form := accessHeaders("Content-Type", "application/x-www-form-urlencoded")
@@ -234,6 +239,7 @@ func TestTrafficSignalsAccessGapsNeedAnAcceptedLogin(t *testing.T) {
 
 // A bearer token is the login that obtained it, across refreshed tokens.
 func TestTrafficSignalsAccessGapsNameTheLoginBehindAToken(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "https://api.example.test"
 	jsonCT := accessHeaders("Content-Type", "application/json")
@@ -283,6 +289,7 @@ func TestTrafficSignalsAccessGapsNameTheLoginBehindAToken(t *testing.T) {
 // A session cookie that is a JWT with a subject is a token: the login that set
 // it names it, and a renewed cookie keeps the name.
 func TestTrafficSignalsAccessGapsReadAJWTCookieAsAToken(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "https://spa.example.test"
 	jsonCT := accessHeaders("Content-Type", "application/json")
@@ -311,6 +318,7 @@ func TestTrafficSignalsAccessGapsReadAJWTCookieAsAToken(t *testing.T) {
 // login only on a login form: an administrator who creates a user keeps the
 // session, and the refusal of such a request is still filed.
 func TestTrafficSignalsAccessGapsKeepTheSessionThatCreatesAUser(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "https://desk.example.test"
 	form := "application/x-www-form-urlencoded"
@@ -345,6 +353,7 @@ func TestTrafficSignalsAccessGapsKeepTheSessionThatCreatesAUser(t *testing.T) {
 // A shared app-level X-API-Key combined with a per-user Bearer token must still
 // resolve the user's issued login identity rather than breaking lookup.
 func TestTrafficSignalsAccessGapsAPIKeyWithBearerToken(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "https://gateway.example.test"
 	jsonCT := accessHeaders("Content-Type", "application/json")
@@ -378,6 +387,7 @@ func TestTrafficSignalsAccessGapsAPIKeyWithBearerToken(t *testing.T) {
 // HTTP Digest auth changes nc/cnonce/response on every request; it must map to
 // one stable identity per username instead of minting phantom accounts.
 func TestTrafficSignalsAccessGapsDigestAuthStability(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "https://digest.example.test"
 	jsonCT := accessHeaders("Content-Type", "application/json")
@@ -402,6 +412,7 @@ func TestTrafficSignalsAccessGapsDigestAuthStability(t *testing.T) {
 // Clearing a session cookie via Max-Age=0 or an expired Expires attribute must
 // not bind the tombstone value (e.g. "deleted") to the previous user account.
 func TestTrafficSignalsAccessGapsIgnoreClearedSetCookie(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "https://clear.example.test"
 	form := "application/x-www-form-urlencoded"
@@ -447,6 +458,7 @@ func TestTrafficSignalsAccessGapsIgnoreClearedSetCookie(t *testing.T) {
 // cookie->account association so subsequent requests carrying that expired
 // cookie produce zero attributions.
 func TestTrafficSignalsAccessGapsInvalidateExpiredRepeatedCookie(t *testing.T) {
+	t.Parallel()
 	form := "application/x-www-form-urlencoded"
 	page := accessHeaders("Content-Type", accessHTML)
 

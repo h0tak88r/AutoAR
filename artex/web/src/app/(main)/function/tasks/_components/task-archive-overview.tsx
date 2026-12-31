@@ -32,7 +32,7 @@ function CountSection({
   );
   return (
     <section className="min-w-0 space-y-2 rounded-lg border p-3">
-      <h3 className="font-medium">{title}</h3>
+      <h3 className="font-semibold text-sm">{title}</h3>
       {rows.length === 0 ? (
         <p className="text-muted-foreground text-xs">{t("No data")}</p>
       ) : (
@@ -88,7 +88,7 @@ export function TaskArchiveOverview({ archive }: { archive: TaskArchive }) {
       </dl>
 
       <section className="space-y-2 rounded-lg border p-3">
-        <h3 className="font-medium">{t("Token usage")}</h3>
+        <h3 className="font-semibold text-sm">{t("Token usage")}</h3>
         <dl className="grid grid-cols-2 gap-3 tabular-nums sm:grid-cols-3">
           <OverviewField label={t("Calls")}>{displayCount(tokens?.calls)}</OverviewField>
           <OverviewField label={t("Input tokens")}>{displayCount(tokens?.input_tokens)}</OverviewField>
@@ -111,13 +111,13 @@ export function TaskArchiveOverview({ archive }: { archive: TaskArchive }) {
 
       {archive.error && (
         <section className="space-y-1 rounded-lg border border-destructive/30 p-3 text-destructive">
-          <h3 className="font-medium">{t("Error")}</h3>
+          <h3 className="font-semibold text-sm">{t("Error")}</h3>
           <p className="whitespace-pre-wrap text-xs [overflow-wrap:anywhere]">{archive.error}</p>
         </section>
       )}
       {warnings.length > 0 && (
         <section className="space-y-2 rounded-lg border border-amber-500/30 p-3 text-amber-700 dark:text-amber-400">
-          <h3 className="font-medium">{t("Warnings")}</h3>
+          <h3 className="font-semibold text-sm">{t("Warnings")}</h3>
           <ul className="list-disc space-y-1 ps-4 text-xs">
             {warnings.map((warning) => (
               <li key={warning} className="whitespace-pre-wrap [overflow-wrap:anywhere]">

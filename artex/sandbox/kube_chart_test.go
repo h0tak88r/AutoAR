@@ -418,6 +418,12 @@ func TestKubeChartRefuses(t *testing.T) {
 		{cpu("0.05"), "cpuLimit"}, {cpu("0.099"), "cpuLimit"}, {cpu("1.0001"), "cpuLimit"},
 		{cpu(fmt.Sprintf("%dm", req)), ""}, {cpu("0.1"), ""}, {cpu("1.5"), ""},
 		{`sandbox.worker.memoryLimit="0Gi"`, "memoryLimit"},
+		{`sandbox.worker.heavyMemoryMiB=2048`, "below heavyMemoryMiB"},
+		{`sandbox.worker.heavyMemoryMiB=32769`, "heavyMemoryMiB"},
+		{`sandbox.worker.heavyMemoryMiB=4096`, ""},
+		{`sandbox.worker.heavyMemoryRequestMiB=768`, "cannot exceed"},
+		{`sandbox.worker.heavyMemoryRequestMiB=127`, "heavyMemoryRequestMiB"},
+		{`panel.env.ARTEX_HEAVY_TASK_CONCURRENCY="101"`, "ARTEX_HEAVY_TASK_CONCURRENCY"},
 		{`sandbox.selinuxLevel="s0,c1023"`, "specifications of the schema"},
 		{`sandbox.selinuxLevel="s0,c1023,c1025"`, "specifications of the schema"},
 	} {
@@ -706,6 +712,11 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 	}
 	if _, err := b.Recover(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if cfg.WorkerHeavyMemoryMiB > 0 {
+		if _, err := b.Exec(ctx, "task-heavy", ExecRequest{Argv: []string{"true"}, WorkerMemoryProfile: "heavy"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, s := range chartScopes {
 		req := ExecRequest{Argv: []string{"id"}, ScopeDomains: s.domains, ScopeCIDRs: s.cidrs}

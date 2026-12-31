@@ -39,6 +39,7 @@ func TestCTFTaskHasNoStatefulGuard(t *testing.T) {
 }
 
 func TestCTFTaskHasNoStagnationWarning(t *testing.T) {
+	t.Parallel()
 	for mode, want := range map[string]string{db.TaskModeGoal: "tier 25", db.TaskModeCTF: ""} {
 		m := &Manager{tasks: map[string]*Task{"7": {ID: "7", TaskMode: mode}}}
 		f := newStagnationFixture(t, m, "7")
@@ -49,6 +50,7 @@ func TestCTFTaskHasNoStagnationWarning(t *testing.T) {
 }
 
 func TestCTFTaskIsNotHeldByABan(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "g")
 	f.ban(banApp, 600)
 
@@ -306,6 +308,7 @@ func TestQuietModePlansAfterAFinishedWorker(t *testing.T) {
 }
 
 func TestSkipGoalDecompositionNeedsAGoal(t *testing.T) {
+	t.Parallel()
 	(&Server{}).skipGoalDecomposition(&Task{ID: "1", Goal: "  "}) // no store: it must not reach it
 	var req createTaskReq
 	if err := json.Unmarshal([]byte(`{"goal":"g"}`), &req); err != nil || req.SkipGoalDecomposition != nil {

@@ -10,6 +10,7 @@ import (
 // The judge writer (package intercept) and the decision_source readers (package
 // db) must agree on the reason prefix; this pins them together without Postgres.
 func TestInterceptSourceMatchesJudgeWriter(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ action, message string }{
 		{"allow", ""},
 		{"deny", "destructive command outside the workspace"},
@@ -23,6 +24,7 @@ func TestInterceptSourceMatchesJudgeWriter(t *testing.T) {
 }
 
 func TestInterceptSourceLegacyModelPrefix(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"[模型] 允许", "[Model] fixture"} {
 		if got := db.InterceptSource(0, reason); got != "model" {
 			t.Fatalf("%q classified as %q, want model", reason, got)

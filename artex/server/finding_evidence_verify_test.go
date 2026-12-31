@@ -150,12 +150,15 @@ func fileSHA256(t *testing.T, path string) string {
 }
 
 func TestFindingsZipVerifiesOffline(t *testing.T) {
+	t.Parallel()
 	path := syntheticExport(t, nil)
 	digest := fileSHA256(t, path)
 
 	res := exportverify.VerifyFile(path, "", exportverify.DefaultLimits())
+	// 2 Markdown reports + 3 PoC bundle files (poc/7/{poc.json,repro.py,repro.sh})
+	// for the finding with bound traffic.
 	if res.Outcome != exportverify.OutcomePass || res.Pin != exportverify.PinAbsent || res.BindingsChecked != 2 ||
-		res.BindingsConsistent != 2 || res.IdentityNotRecomputed != 0 || res.OtherEntries != 2 || res.SHA256 != digest {
+		res.BindingsConsistent != 2 || res.IdentityNotRecomputed != 0 || res.OtherEntries != 5 || res.SHA256 != digest {
 		t.Fatalf("writer-generated export: %+v", res)
 	}
 	if res = exportverify.VerifyFile(path, digest, exportverify.DefaultLimits()); res.Outcome != exportverify.OutcomePass || res.Pin != exportverify.PinMatched {
@@ -204,6 +207,7 @@ func TestFindingsZipVerifiesOffline(t *testing.T) {
 // The verifier links no database code, so it restates the snapshot identity.
 // This fails when db.TrafficSnapshotID or the snapshot's fields move without it.
 func TestExportVerifierSnapshotIdentityMatchesDB(t *testing.T) {
+	t.Parallel()
 	base := db.TrafficEvidenceSnapshot{SourceTrafficID: "t-1", CapturedAt: 1700000000, URL: "https://target.test/?q=<a>&b= ",
 		Method: "GET", Status: 302, ContentType: "text/html", ReqHead: "GET / HTTP/1.1\r\nHost: target.test\r\n\r\n",
 		RespHead: "HTTP/1.1 302 Found\r\nLocation: /next\r\n\r\n", ReqHash: strings.Repeat("a", 64), RespHash: strings.Repeat("b", 64),

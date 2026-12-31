@@ -152,6 +152,7 @@ func TestNetworkAccessUnavailablePolicyDoesNotRequest(t *testing.T) {
 }
 
 func TestNetworkScopeRefreshRebuildsDomainPolicy(t *testing.T) {
+	t.Parallel()
 	domain := "old.example"
 	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "7", ScopeDomains: []string{domain}, RefreshScope: func(context.Context) ([]string, []string, error) {
 		return []string{domain}, nil, nil
@@ -188,6 +189,7 @@ func TestNetworkScopeRefreshRebuildsDomainPolicy(t *testing.T) {
 // Upstream retests use ResolveScope; task contexts can carry both callbacks.
 // Neither path may lose refreshes or fall back after a checked refresh fails.
 func TestNetworkScopeRefreshKeepsUpstreamResolver(t *testing.T) {
+	t.Parallel()
 	for _, checked := range []bool{false, true} {
 		t.Run(fmt.Sprint(checked), func(t *testing.T) {
 			cidrs := []string{"198.51.100.7"}
@@ -225,6 +227,7 @@ func TestNetworkScopeRefreshKeepsUpstreamResolver(t *testing.T) {
 }
 
 func TestNetworkScopeReloadForDNSAndHardDenies(t *testing.T) {
+	t.Parallel()
 	approved := []string{"old.example"}
 	var refreshErr error
 	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "7", ScopeDomains: approved, RefreshScope: func(context.Context) ([]string, []string, error) {
@@ -275,5 +278,86 @@ func TestNetworkAccessNeverDeniedAndIDN(t *testing.T) {
 		if err != nil || result.IsError || !strings.Contains(result.Flatten(), `"host":"xn--bcher-kva.invalid"`) {
 			t.Fatalf("%s: %v %s", host, err, result.Flatten())
 		}
+	}
+}
+
+type networkScopeCheckingStore struct {
+	networkScopeRecorder
+	reject   bool
+	checkErr error
+	checked  []string
+}
+
+func (s *networkScopeCheckingStore) ShouldRejectPlaceholderDomain(_ int64, raw string) (bool, error) {
+	s.checked = append(s.checked, raw)
+	return s.reject, s.checkErr
+}
+
+func TestNetworkAccessPlaceholderDomainGuard(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+
+	noRules := func(context.Context) ([]db.AssetInterceptRule, error) { return nil, nil }
+
+	// 1. Task with real domain/exact-host/CIDR scope denies RFC 2606 example domains
+	// without creating a pending task_scope row.
+	for _, info := range []SandboxRunInfo{
+		{TaskID: "7", ScopeDomains: []string{"onsexprime.fr"}, NetworkAccessRules: noRules},
+		{TaskID: "7", ScopeDomains: []string{"=www.onsexprime.fr"}, NetworkAccessRules: noRules},
+		{TaskID: "7", ScopeCIDRs: []string{"198.51.100.0/24"}, NetworkAccessRules: noRules},
+	} {
+		ctx := WithSandboxRunInfo(t.Context(), info)
+		store := &networkScopeRecorder{}
+		for _, host := range []string{"subdomain.example.com", "example.org", "api.example.net", "foo.example"} {
+			in, _ := json.Marshal(map[string]string{"host": host, "reason": "copied from docs"})
+			res, err := declareNetworkAccess(ctx, 7, store, in)
+			if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"denied"`) || !strings.Contains(res.Flatten(), "RFC 2606") {
+				t.Fatalf("scope=%v/%v host=%s: err=%v res=%s", info.ScopeDomains, info.ScopeCIDRs, host, err, res.Flatten())
+			}
+		}
+		if len(store.rows) != 0 {
+			t.Fatalf("placeholder domain created %d pending scope rows: %+v", len(store.rows), store.rows)
+		}
+		// Legitimate non-placeholder out-of-scope hosts (including .test/.invalid) still create pending requests.
+		res, err := declareNetworkAccess(ctx, 7, store, []byte(`{"host":"api.example.test","reason":"real target"}`))
+		if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"approval_pending"`) || len(store.rows) != 1 {
+			t.Fatalf("non-placeholder out-of-scope host: err=%v res=%s rows=%+v", err, res.Flatten(), store.rows)
+		}
+	}
+
+	// 2. Task explicitly scoped to example.com allows example.com subdomains (in_scope),
+	// and an example-only task does not block sibling example.org.
+	exCtx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "7", ScopeDomains: []string{"example.com"}, NetworkAccessRules: noRules})
+	exStore := &networkScopeRecorder{}
+	res, err := declareNetworkAccess(exCtx, 7, exStore, []byte(`{"host":"subdomain.example.com","reason":"explicit target"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"in_scope"`) || len(exStore.rows) != 0 {
+		t.Fatalf("explicit example.com scope: err=%v res=%s", err, res.Flatten())
+	}
+	res, err = declareNetworkAccess(exCtx, 7, exStore, []byte(`{"host":"other.example.org","reason":"example lab"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"approval_pending"`) || len(exStore.rows) != 1 {
+		t.Fatalf("example-only task sibling: err=%v res=%s", err, res.Flatten())
+	}
+
+	// 3. Unscoped task (empty approved scope, no DB declared scope) allows example.com.
+	emptyCtx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "7", NetworkAccessRules: noRules})
+	emptyStore := &networkScopeRecorder{}
+	res, err = declareNetworkAccess(emptyCtx, 7, emptyStore, []byte(`{"host":"example.com","reason":"initial target"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"approval_pending"`) || len(emptyStore.rows) != 1 {
+		t.Fatalf("unscoped task: err=%v res=%s", err, res.Flatten())
+	}
+
+	// 4. Store implementing placeholderDomainChecker enforces declared (non-approved) scope
+	// and fails closed without leaking the underlying error when the scope lookup fails.
+	dbStore := &networkScopeCheckingStore{reject: true}
+	res, err = declareNetworkAccess(emptyCtx, 7, dbStore, []byte(`{"host":"subdomain.example.com","reason":"hallucinated"}`))
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), `"status":"denied"`) || len(dbStore.rows) != 0 || len(dbStore.checked) != 1 {
+		t.Fatalf("checker reject: err=%v res=%s rows=%+v checked=%v", err, res.Flatten(), dbStore.rows, dbStore.checked)
+	}
+
+	failStore := &networkScopeCheckingStore{checkErr: errors.New("pq: connection refused")}
+	res, err = declareNetworkAccess(emptyCtx, 7, failStore, []byte(`{"host":"subdomain.example.com","reason":"hallucinated"}`))
+	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "NETWORK_POLICY_UNAVAILABLE") || strings.Contains(res.Flatten(), "pq:") || len(failStore.rows) != 0 {
+		t.Fatalf("checker error must fail closed without leaking DB error: err=%v res=%s", err, res.Flatten())
 	}
 }

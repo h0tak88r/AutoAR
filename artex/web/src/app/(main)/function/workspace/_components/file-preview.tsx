@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useQuery } from "@tanstack/react-query";
 import { DownloadIcon, WrapTextIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -12,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes } from "@/lib/format";
+import { queryKeys } from "@/lib/query/keys";
 import { cn } from "@/lib/utils";
 
 import {
@@ -84,10 +86,11 @@ export function WorkspaceTextPreview({
   const rich = !tail && canHighlight(content);
   const atEnd = tail !== undefined;
 
+  const shownAtEnd = React.useRef(true);
   React.useEffect(() => {
     const el = scrollRef.current;
-    if (atEnd && el) el.scrollTop = el.scrollHeight;
-  }, [atEnd]);
+    if (atEnd && el && shownAtEnd.current && content) el.scrollTop = el.scrollHeight;
+  }, [atEnd, content]);
 
   if (kind === "markdown" && rich) {
     return (
@@ -129,7 +132,14 @@ export function WorkspaceTextPreview({
             <TooltipContent side="bottom">{wrapLabel}</TooltipContent>
           </Tooltip>
         </div>
-        <div ref={scrollRef} className="absolute inset-0 overflow-auto py-2 font-mono text-xs">
+        <div
+          ref={scrollRef}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            shownAtEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+          }}
+          className="absolute inset-0 overflow-auto py-2 font-mono text-xs"
+        >
           {rich ? (
             splitLines(content).map((line, index) => (
               <div
@@ -216,11 +226,10 @@ export function WorkspaceImagePreview({ path, size, type }: { path: string; size
   );
 }
 
-type TailState =
-  | { status: "loading" }
-  | { status: "ready"; text: string; shown: number }
-  | { status: "none" }
-  | { status: "failed"; error: string };
+function tailText(bytes: Uint8Array | null) {
+  const text = bytes && decodeTail(bytes);
+  return text === null ? null : { text, shown: bytes?.byteLength ?? 0 };
+}
 
 /**
  * The end of a text file over the server's 2 MiB read limit, fetched with a
@@ -228,35 +237,31 @@ type TailState =
  * whose end looks binary gets the download prompt. Mount it with key={path}.
  */
 export function WorkspaceTailPreview({ path, size }: { path: string; size: number }) {
-  const [state, setState] = React.useState<TailState>({ status: "loading" });
+  const tailQuery = useQuery({
+    queryKey: queryKeys.workspaceTail(path, TAIL_PREVIEW_BYTES),
+    queryFn: ({ signal }) => api.workspaceTail(path, TAIL_PREVIEW_BYTES, signal),
+    select: tailText,
+    gcTime: 0,
+  });
 
-  React.useEffect(() => {
-    const controller = new AbortController();
-    api
-      .workspaceTail(path, TAIL_PREVIEW_BYTES, controller.signal)
-      .then((bytes) => {
-        if (controller.signal.aborted) return;
-        const text = bytes && decodeTail(bytes);
-        setState(text === null ? { status: "none" } : { status: "ready", text, shown: bytes?.byteLength ?? 0 });
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted) setState({ status: "failed", error: (err as Error).message });
-      });
-    return () => controller.abort();
-  }, [path]);
-
-  if (state.status === "loading") {
+  if (tailQuery.isPending) {
     return <div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">{t("Loading…")}</div>;
   }
-  if (state.status === "none") {
-    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
+  if (tailQuery.isError) {
+    return (
+      <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: tailQuery.error.message })} />
+    );
   }
-  if (state.status === "failed") {
-    return <WorkspaceNoPreview path={path} message={t("Preview failed: {error}", { error: state.error })} />;
+  if (tailQuery.data === null) {
+    return <WorkspaceNoPreview path={path} message={t("File too large for online preview/editing.")} />;
   }
   return (
     <>
-      <WorkspaceTextPreview content={state.text} kind="text" tail={{ shown: state.shown, total: size }} />
+      <WorkspaceTextPreview
+        content={tailQuery.data.text}
+        kind="text"
+        tail={{ shown: tailQuery.data.shown, total: size }}
+      />
       <DownloadBar path={path} />
     </>
   );

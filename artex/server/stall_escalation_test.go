@@ -95,6 +95,14 @@ type stallLab struct {
 // one unless edit changes the options.
 func newStallLab(t *testing.T, edit func(l *stallLab, opts *db.TaskCreateOptions)) *stallLab {
 	t.Helper()
+	return newStallLabWithManager(t, nil, edit)
+}
+
+// newStallLabWithManager is newStallLab with an optional hook that configures
+// the Manager before server.New starts background loops (such as
+// restoreTaskRuntimes).
+func newStallLabWithManager(t *testing.T, beforeNew func(*Manager, *testing.T), edit func(l *stallLab, opts *db.TaskCreateOptions)) *stallLab {
+	t.Helper()
 	skipWithoutDSN(t)
 	resetLLMFailStreaksForTest()
 	m, err := NewManager(t.TempDir(), "")
@@ -102,6 +110,9 @@ func newStallLab(t *testing.T, edit func(l *stallLab, opts *db.TaskCreateOptions
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
+	if beforeNew != nil {
+		beforeNew(m, t)
+	}
 	l := &stallLab{normal: &stallModel{}, esc: &stallModel{}}
 	for i, model := range []*stallModel{l.normal, l.esc} {
 		endpoint := httptest.NewServer(model)
@@ -700,6 +711,7 @@ func TestStallEscalationStream(t *testing.T) {
 // taskLLMError so the engine does not replay the worker run, without touching the task's
 // profile chain. An uncommitted quota error still falls back cleanly to the normal profile.
 func TestStallEscalationStreamCommittedQuotaNoReplay(t *testing.T) {
+	t.Parallel()
 	quota := errors.New("openai: status 402: insufficient_quota")
 
 	t.Run("committed quota disables escalation and skips worker replay", func(t *testing.T) {

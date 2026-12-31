@@ -8,6 +8,7 @@ import "testing"
 // re-adds record_coverage to a worker whose coverage_enabled=false already filtered
 // it out (#892). Keep the coverage-only tools out of the registry.
 func TestAllDomainToolsExcludesCoverageOnlyTools(t *testing.T) {
+	t.Parallel()
 	ts := NewToolSet(nil, "")
 	all := ts.AllDomainTools()
 	for name := range coverageOnlyTools {

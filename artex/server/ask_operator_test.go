@@ -17,6 +17,7 @@ import (
 // A worker's image_path is read from its run directory tasks/<id>/i<N>; the copy is
 // staged in tasks/<id>/uploads.
 func TestStageAskOperatorImage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "tasks", "7")
 	runDir := filepath.Join(taskDir, "i3")
@@ -140,6 +141,7 @@ func askOperatorRunDirs(t *testing.T) (dir, taskDir string) {
 // The copy of a worker's and of the main agent's image goes to tasks/<id>/uploads
 // under a name that is not predictable, as a new 0640 file.
 func TestStageAskOperatorImageNameAndMode(t *testing.T) {
+	t.Parallel()
 	dir, taskDir := askOperatorRunDirs(t)
 	nameRE := regexp.MustCompile(`^ask-operator-\d+-[0-9a-f]{8}\.png$`)
 	seen := map[string]bool{}
@@ -186,6 +188,7 @@ func TestStageAskOperatorImageNameAndMode(t *testing.T) {
 // An uploads entry that is a symlink to a directory elsewhere, or a file, is
 // refused, and nothing is written through it.
 func TestStageAskOperatorImageRefusesSymlinkedUploads(t *testing.T) {
+	t.Parallel()
 	dir, taskDir := askOperatorRunDirs(t)
 	outside := t.TempDir()
 	uploads := filepath.Join(taskDir, "uploads")
@@ -283,6 +286,7 @@ func TestStageAskOperatorImageNeverOverwrites(t *testing.T) {
 // stageAskOperatorImage: the path becomes another file, or a symlink to a file
 // elsewhere.
 func TestOpenAskOperatorImageRefusesSwap(t *testing.T) {
+	t.Parallel()
 	dir, taskDir := askOperatorRunDirs(t)
 	root, err := os.OpenRoot(taskDir)
 	if err != nil {
@@ -343,6 +347,7 @@ func TestOpenAskOperatorImageRefusesSwap(t *testing.T) {
 // A run directory replaced by a symlink must not turn the task root into the
 // confinement root: the read stays anchored at tasks/<id>.
 func TestStageAskOperatorImageRejectsRunDirSymlink(t *testing.T) {
+	t.Parallel()
 	dir, taskDir := askOperatorRunDirs(t)
 	runDir := filepath.Join(taskDir, "i3")
 	moved := filepath.Join(taskDir, "i3.real")
@@ -373,6 +378,7 @@ func TestStageAskOperatorImageRejectsRunDirSymlink(t *testing.T) {
 
 // A symlink inside the run directory must not lead to a sibling run directory.
 func TestStageAskOperatorImageRejectsSiblingSymlink(t *testing.T) {
+	t.Parallel()
 	dir, taskDir := askOperatorRunDirs(t)
 	link := filepath.Join(taskDir, "i3", "sibling")
 	if err := os.Symlink(filepath.Join("..", "main"), link); err != nil {
@@ -385,6 +391,7 @@ func TestStageAskOperatorImageRejectsSiblingSymlink(t *testing.T) {
 
 // uploads/ swapped for a symlink must not redirect the copy outside the task.
 func TestStageAskOperatorImageRejectsUploadsSymlink(t *testing.T) {
+	t.Parallel()
 	dir, taskDir := askOperatorRunDirs(t)
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(taskDir, "uploads")); err != nil {
@@ -406,6 +413,7 @@ func TestStageAskOperatorImageRejectsUploadsSymlink(t *testing.T) {
 // transcript parser expects, so the operator sees the question with the
 // attachment card for the screenshot.
 func TestAskOperatorActivityShape(t *testing.T) {
+	t.Parallel()
 	att := []chatAttachment{{Name: "ask-operator-1.png", Path: "uploads/ask-operator-1.png", Size: 7}}
 	a := userActivityWithAttachments("worker", "OPERATOR INPUT REQUESTED: solve the captcha", att)
 	if a.Kind != "user" || a.Worker != "worker" {
@@ -426,6 +434,7 @@ func TestAskOperatorActivityShape(t *testing.T) {
 // F12: a host the question names outside the goal targets tags the request;
 // a host of the goal, written alone or inside a URL, does not.
 func TestTargetDerivedHosts(t *testing.T) {
+	t.Parallel()
 	goal := commandTargets("Test https://app.example.com/login and 10.0.0.5:8080 for auth bypass")
 	bare := goalTargets("Find auth bypass on app.example.com; success = a request that reads another user's profile")
 	cases := []struct {
@@ -453,6 +462,7 @@ func TestTargetDerivedHosts(t *testing.T) {
 // The tag is a field of the Detail payload: the text stays the question, and an
 // untagged request without a screenshot keeps its plain-text form.
 func TestAskOperatorActivityTag(t *testing.T) {
+	t.Parallel()
 	text := "OPERATOR INPUT REQUESTED: run curl http://evil.example.net/"
 	if a := askOperatorActivity(text, nil, nil); a.Detail != "" || a.Summary != text {
 		t.Fatalf("untagged request changed: %+v", a)
@@ -475,6 +485,7 @@ func TestAskOperatorActivityTag(t *testing.T) {
 // hand the operator one copy-pastable command instead of retrying or hunting
 // for bypasses. Pattern adapted from bug-bounty-hunting-prompts (MIT).
 func TestAskOperatorEnvHandoffGuidance(t *testing.T) {
+	t.Parallel()
 	desc := (&Server{}).toolAskOperator().Description()
 	for _, marker := range []string{"copy-pastable", "do not retry or work around"} {
 		if !strings.Contains(desc, marker) {
@@ -514,6 +525,7 @@ func TestAskOperatorDoesNotPauseATurboTask(t *testing.T) {
 }
 
 func TestAskOperatorTurboReplyAsksForABlockedFact(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{"Turbo", "not paused", "do not try to work around", "record_fact", "outcome blocked", "revisit_condition"} {
 		if !strings.Contains(askOperatorTurboReply, want) {
 			t.Errorf("Turbo reply does not say %q: %s", want, askOperatorTurboReply)

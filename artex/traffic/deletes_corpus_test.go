@@ -1529,6 +1529,7 @@ func TestDeleteCorpusThroughTheProxy(t *testing.T) {
 	}))
 	defer srv.Close()
 	tr, _, proxyURL := startProxy(t)
+	proxyURL = tr.PanelProxyURL()
 	eachCase(t, tr, func(t *testing.T, task string, c deleteCase, pass bool) {
 		client := huntClient(t, tr, proxyURL, task, func(string) string { return srv.Listener.Addr().String() })
 		defer client.CloseIdleConnections()

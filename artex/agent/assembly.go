@@ -95,14 +95,19 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 		out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
 	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
-	def.DNSLogGuidance = dnslogGuidance
+	def.DNSLogGuidance = dnslogUnavailableGuidance
+	if hasResolvedTool(out, "dnslog") {
+		def.DNSLogGuidance = dnslogGuidance
+	}
 	for i, t := range out {
 		out[i] = guardPanic(t)
 	}
 	return out, def, cleanup
 }
 
-// This policy reaches all roles, even when dnslog is disabled or unbound.
+// Keep the public-service safeguards even when the external tool is absent.
+const dnslogUnavailableGuidance = "\n\n**DNSLog / OAST policy**: The operator-configured global platform for external DNSLog is disabled or unavailable for this run. Never choose a public callback service or silently fall back to one. Do not invent callback domains or expose service credentials. For scanners, disable automatic OAST registration (Nuclei: -no-interactsh; BBOT: -c interactsh_disable=true); do not launch a separate Interactsh client with its public defaults."
+
 const dnslogGuidance = "\n\n**DNSLog / OAST policy**: Use the dnslog tool and the operator-configured global platform for callback allocation and polling. Never choose a public callback service or silently fall back to one. If the tool is unavailable, disabled, or fails, report the blocker and continue non-OAST checks; ask the operator to configure DNSLog or bind the tool. Do not invent callback domains or expose service credentials. For scanners, disable automatic OAST registration (Nuclei: -no-interactsh; BBOT: -c interactsh_disable=true); do not launch a separate Interactsh client with its public defaults. Use the allocated domain only within the authorized assessment. A callback is evidence to correlate with the test, not automatic vulnerability confirmation."
 
 // guardPanic turns a panicking tool handler into an ordinary tool error. The

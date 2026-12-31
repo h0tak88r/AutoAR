@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -452,6 +454,7 @@ func TestInsertAssetsRejectsHostnameIPPerItem(t *testing.T) {
 }
 
 func TestInsertAssetsRuleLoadFailure(t *testing.T) {
+	t.Parallel()
 	if out, refused := insertAssetsRuleLoadFailure(nil); refused || out.IsError {
 		t.Fatalf("nil error must not refuse: refused=%v IsError=%v %q", refused, out.IsError, out.Flatten())
 	}
@@ -501,6 +504,7 @@ func TestInsertAssetsRefusesWhenInterceptRulesUnavailable(t *testing.T) {
 // in any spelling, zone-qualified or not, is an IP candidate, so exact_ip,
 // fuzzy_ip and cidr rules see it.
 func TestAssetInterceptCandidatesIPv6URLHost(t *testing.T) {
+	t.Parallel()
 	for _, u := range []string{"http://[fe80::1%25eth0]:8080/x", "http://[FE80:0:0:0:0:0:0:1]/"} {
 		_, ips, _ := assetInterceptCandidates(assetInputItem{Type: "service", URL: u})
 		for _, r := range []db.AssetInterceptRule{
@@ -552,5 +556,301 @@ func TestInsertAssetsFuzzyIPRuleBlocksIPv6Spellings(t *testing.T) {
 		if msg, _ := entry["error"].(string); !strings.Contains(msg, "insertion forbidden") {
 			t.Fatalf("item %v not refused by the block rule: %q", entry["index"], msg)
 		}
+	}
+}
+
+type stubPlaceholderChecker struct {
+	calls    []string
+	reject   bool
+	err      error
+	rejectFn func(raw string) (bool, error)
+}
+
+func (s *stubPlaceholderChecker) ShouldRejectPlaceholderDomain(_ int64, raw string) (bool, error) {
+	s.calls = append(s.calls, raw)
+	if s.rejectFn != nil {
+		return s.rejectFn(raw)
+	}
+	return s.reject, s.err
+}
+
+func TestCheckAssetPlaceholderDomains(t *testing.T) {
+	t.Parallel()
+	// Fast path: non-placeholder hosts never hit the checker.
+	st := &stubPlaceholderChecker{reject: true}
+	host, err := checkAssetPlaceholderDomains(st, 7, assetInputItem{
+		Domain:       "api.onsexprime.fr",
+		BoundDomains: []string{"api.example.test"},
+		URL:          "https://onsexprime.fr/redirect?next=https://example.com",
+	})
+	if err != nil || host != "" || len(st.calls) != 0 {
+		t.Fatalf("non-placeholder hit checker: host=%q err=%v calls=%v", host, err, st.calls)
+	}
+
+	// Placeholder domain rejected returns normalized host without credentials.
+	host, err = checkAssetPlaceholderDomains(st, 7, assetInputItem{
+		URL: "https://user:secret@SubDomain.Example.COM:8443/login",
+	})
+	if err != nil || host != "subdomain.example.com" || len(st.calls) != 1 {
+		t.Fatalf("placeholder rejection: host=%q err=%v calls=%v", host, err, st.calls)
+	}
+
+	// URL-specific allow rule: item.URL is passed intact (not split into bare
+	// hostname), so an exact_url allow rule for https://api.example.com/login
+	// allows the endpoint while unallowed Domain or BoundDomains are still rejected.
+	exactURLChecker := &stubPlaceholderChecker{
+		rejectFn: func(raw string) (bool, error) {
+			return raw != "https://api.example.com/login", nil
+		},
+	}
+	host, err = checkAssetPlaceholderDomains(exactURLChecker, 7, assetInputItem{
+		Type: "endpoint",
+		URL:  "https://api.example.com/login",
+	})
+	if err != nil || host != "" || len(exactURLChecker.calls) != 1 || exactURLChecker.calls[0] != "https://api.example.com/login" {
+		t.Fatalf("exact_url allowed endpoint: host=%q err=%v calls=%v", host, err, exactURLChecker.calls)
+	}
+
+	host, err = checkAssetPlaceholderDomains(exactURLChecker, 7, assetInputItem{
+		Type:   "endpoint",
+		URL:    "https://api.example.com/login",
+		Domain: "other.example.com",
+	})
+	if err != nil || host != "other.example.com" {
+		t.Fatalf("unallowed item.Domain alongside allowed URL: host=%q err=%v, want other.example.com", host, err)
+	}
+
+	host, err = checkAssetPlaceholderDomains(exactURLChecker, 7, assetInputItem{
+		Type:         "ip",
+		IP:           "198.51.100.89",
+		URL:          "https://api.example.com/login",
+		BoundDomains: []string{"other.example.com"},
+	})
+	if err != nil || host != "other.example.com" {
+		t.Fatalf("unallowed BoundDomains alongside allowed URL: host=%q err=%v, want other.example.com", host, err)
+	}
+
+	// Store lookup error propagates so insert_assets fails closed.
+	errChecker := &stubPlaceholderChecker{err: errors.New("db offline")}
+	if _, err := checkAssetPlaceholderDomains(errChecker, 7, assetInputItem{Domain: "subdomain.example.com"}); err == nil {
+		t.Fatal("expected error from placeholder checker")
+	}
+}
+
+// TestInsertAssetsAndAddTaskScopeRejectPlaceholderDomainsPG verifies #1583:
+// on a task with declared non-example scope, RFC 2606 placeholder example
+// domains copied from prompts/docs are refused per-item in insert_assets and
+// add_task_scope (creating zero asset rows and zero task_scope rows), while
+// real target hosts succeed and tasks explicitly scoped to example.com or
+// unscoped tasks remain unaffected.
+func TestInsertAssetsAndAddTaskScopeRejectPlaceholderDomainsPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+
+	stamp := time.Now().UnixNano()
+	realRoot := fmt.Sprintf("onsexprime-%d.invalid", stamp)
+	realSub := "api." + realRoot
+	placeholderSub := fmt.Sprintf("sub-%d.example.com", stamp)
+	placeholderURL := "https://" + placeholderSub + "/login"
+	placeholderOrg := fmt.Sprintf("api-%d.example.org", stamp)
+	placeholderTLD := fmt.Sprintf("foo-%d.example", stamp)
+	placeholderIP := "198.51.100.88"
+
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE domain IN ($1,$2,$3,$4,$5,'example.com','example.org') OR url=$6 OR ip=$7`,
+			realRoot, realSub, placeholderSub, placeholderOrg, placeholderTLD, placeholderURL, placeholderIP)
+	})
+
+	// 1. Task with operator-declared non-example scope rejects placeholders.
+	scopedTask, err := d.CreateTask("placeholder guard scoped", "test "+realRoot, nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(scopedTask.ID) })
+	if _, err := d.Assets().AddOperatorScope(scopedTask.ID, "root_domain", realRoot, "operator target"); err != nil {
+		t.Fatal(err)
+	}
+
+	tsx := NewToolSet(d.Exploration(scopedTask.ExplorationID), "worker")
+	tsx.SetTaskID(scopedTask.ID)
+	tsx.SetAssetStore(d.Assets(), d.Companies())
+
+	out := callInsertAssets(t, tsx, map[string]any{"assets": []any{
+		map[string]any{"type": "subdomain", "domain": realSub},
+		map[string]any{"type": "subdomain", "domain": placeholderSub},
+		map[string]any{"type": "endpoint", "url": placeholderURL, "method": "GET"},
+		map[string]any{"type": "ip", "ip": placeholderIP, "bound_domains": []string{placeholderOrg}},
+		map[string]any{"type": "subdomain", "domain": placeholderTLD},
+	}})
+	results, _ := out["results"].([]any)
+	errs, _ := out["errors"].([]any)
+	if len(results) != 1 || len(errs) != 4 {
+		t.Fatalf("insert_assets scoped task: results=%v errors=%v, want 1 result and 4 errors", results, errs)
+	}
+	for _, rawErr := range errs {
+		entry, _ := rawErr.(map[string]any)
+		msg, _ := entry["error"].(string)
+		if !strings.Contains(msg, "RFC 2606 placeholder example domain") {
+			t.Fatalf("unexpected error message for placeholder item: %q", msg)
+		}
+	}
+
+	var bogusAssets int
+	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE domain IN ($1,$2,$3) OR url=$4 OR ip=$5`,
+		placeholderSub, placeholderOrg, placeholderTLD, placeholderURL, placeholderIP).Scan(&bogusAssets); err != nil {
+		t.Fatal(err)
+	}
+	if bogusAssets != 0 {
+		t.Fatalf("placeholder items leaked %d rows into assets", bogusAssets)
+	}
+
+	// add_task_scope also refuses placeholder domains (including symbolic ports
+	// like :https) while accepting real hosts.
+	scopeIn, _ := json.Marshal(map[string]any{"reason": "recon", "entries": []any{
+		map[string]any{"kind": "subdomain", "value": placeholderSub},
+		map[string]any{"kind": "subdomain", "value": "example.com:https"},
+		map[string]any{"kind": "root_domain", "value": "example.org"},
+		map[string]any{"kind": "exact_host", "value": placeholderTLD},
+		map[string]any{"kind": "subdomain", "value": realSub},
+	}})
+	scopeRes := callGuardTool(t, tsx.addTaskScope(), string(scopeIn))
+	var scopeOut struct {
+		Added  []map[string]any  `json:"added"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(scopeRes.Flatten()), &scopeOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(scopeOut.Added) != 1 || len(scopeOut.Errors) != 4 {
+		t.Fatalf("add_task_scope = %s, want 1 added (%s) and 4 placeholder errors", scopeRes.Flatten(), realSub)
+	}
+	if !strings.Contains(scopeOut.Errors["1"], `"example.com"`) {
+		t.Fatalf("subdomain=example.com:https error = %q, want normalized example.com placeholder error", scopeOut.Errors["1"])
+	}
+	scopeRows, err := d.Assets().ListTaskScope(scopedTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range scopeRows {
+		if db.IsPlaceholderExampleDomain(row.Domain) {
+			t.Fatalf("placeholder domain leaked into task_scope: %+v", row)
+		}
+	}
+
+	// 1b. Task with real scope + exact_host=app.example.com refuses
+	// add_task_scope(kind="root_domain", value="app.example.com") because
+	// AddAgentScope normalizes root_domain to "example.com", which is not covered
+	// by exact_host=app.example.com.
+	mixedTask, err := d.CreateTask("placeholder guard mixed exact_host", "test "+realRoot, nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(mixedTask.ID) })
+	if _, err := d.Assets().AddOperatorScope(mixedTask.ID, "root_domain", realRoot, "operator target"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().AddOperatorScope(mixedTask.ID, "exact_host", "app.example.com", "explicit exact host"); err != nil {
+		t.Fatal(err)
+	}
+	mixedTools := NewToolSet(d.Exploration(mixedTask.ExplorationID), "worker")
+	mixedTools.SetTaskID(mixedTask.ID)
+	mixedTools.SetAssetStore(d.Assets(), d.Companies())
+	mixedScopeIn, _ := json.Marshal(map[string]any{"reason": "recon", "entries": []any{
+		map[string]any{"kind": "root_domain", "value": "app.example.com"},
+		map[string]any{"kind": "exact_host", "value": "app.example.com"},
+	}})
+	mixedScopeRes := callGuardTool(t, mixedTools.addTaskScope(), string(mixedScopeIn))
+	var mixedScopeOut struct {
+		Added  []map[string]any  `json:"added"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(mixedScopeRes.Flatten()), &mixedScopeOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(mixedScopeOut.Added) != 1 || len(mixedScopeOut.Errors) != 1 || !strings.Contains(mixedScopeOut.Errors["0"], `"example.com"`) {
+		t.Fatalf("mixed add_task_scope = %s, want root_domain=app.example.com rejected as example.com and exact_host allowed", mixedScopeRes.Flatten())
+	}
+	mixedRows, err := d.Assets().ListTaskScope(mixedTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range mixedRows {
+		if row.Kind == "root_domain" && row.Domain == "example.com" {
+			t.Fatalf("root_domain=example.com leaked into task_scope: %+v", row)
+		}
+	}
+
+	// 1c. Task with real scope + exact_url allow rule for https://api.example.com/login
+	// allows that endpoint in insert_assets while still rejecting unallowed
+	// item.Domain or bound_domains entries like other.example.com.
+	allowedURL := fmt.Sprintf("https://api-%d.example.com/login", stamp)
+	otherPlaceholder := fmt.Sprintf("other-%d.example.com", stamp)
+	exactURLIP := "198.51.100.89"
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM assets WHERE url=$1 OR domain IN ($2,$3,'example.com') OR ip=$4`,
+			allowedURL, fmt.Sprintf("api-%d.example.com", stamp), otherPlaceholder, exactURLIP)
+	})
+	urlAllowTask, err := d.CreateTask("placeholder guard exact_url allow", "test "+realRoot, nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(urlAllowTask.ID) })
+	if _, err := d.Assets().AddOperatorScope(urlAllowTask.ID, "root_domain", realRoot, "operator target"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().CreateTaskInterceptRule(urlAllowTask.ID, "allow", "exact_url", allowedURL, "explicit endpoint allow", true); err != nil {
+		t.Fatal(err)
+	}
+	urlAllowTools := NewToolSet(d.Exploration(urlAllowTask.ExplorationID), "worker")
+	urlAllowTools.SetTaskID(urlAllowTask.ID)
+	urlAllowTools.SetAssetStore(d.Assets(), d.Companies())
+	urlAllowOut := callInsertAssets(t, urlAllowTools, map[string]any{"assets": []any{
+		map[string]any{"type": "endpoint", "url": allowedURL, "method": "GET"},
+		map[string]any{"type": "endpoint", "url": allowedURL, "domain": otherPlaceholder, "method": "GET"},
+		map[string]any{"type": "ip", "ip": exactURLIP, "url": allowedURL, "bound_domains": []string{otherPlaceholder}},
+	}})
+	urlAllowResults, _ := urlAllowOut["results"].([]any)
+	urlAllowErrs, _ := urlAllowOut["errors"].([]any)
+	if len(urlAllowResults) != 1 || len(urlAllowErrs) != 2 {
+		t.Fatalf("insert_assets exact_url allow: results=%v errors=%v, want 1 allowed endpoint and 2 rejected items", urlAllowResults, urlAllowErrs)
+	}
+	for _, rawErr := range urlAllowErrs {
+		entry, _ := rawErr.(map[string]any)
+		msg, _ := entry["error"].(string)
+		if !strings.Contains(msg, otherPlaceholder) || !strings.Contains(msg, "RFC 2606 placeholder example domain") {
+			t.Fatalf("unexpected error for unallowed domain alongside allowed URL: %q", msg)
+		}
+	}
+
+	// 2. Task explicitly scoped to example.com allows example.com assets & scope
+	// (including symbolic port syntax).
+	exTask, err := d.CreateTask("placeholder guard example target", "test example.com", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(exTask.ID) })
+	if _, err := d.Assets().AddOperatorScope(exTask.ID, "root_domain", "example.com", "explicit operator target"); err != nil {
+		t.Fatal(err)
+	}
+	exTools := NewToolSet(d.Exploration(exTask.ExplorationID), "worker")
+	exTools.SetTaskID(exTask.ID)
+	exTools.SetAssetStore(d.Assets(), d.Companies())
+	exOut := callInsertAssets(t, exTools, map[string]any{"assets": []any{
+		map[string]any{"type": "subdomain", "domain": placeholderSub},
+	}})
+	if exErrs, _ := exOut["errors"].([]any); len(exErrs) != 0 {
+		t.Fatalf("explicitly example.com-scoped task rejected %s: %v", placeholderSub, exErrs)
+	}
+	exScopeIn, _ := json.Marshal(map[string]any{"reason": "explicit", "kind": "subdomain", "value": "example.com:https"})
+	exScopeRes := callGuardTool(t, exTools.addTaskScope(), string(exScopeIn))
+	var exScopeOut struct {
+		Added  []map[string]any  `json:"added"`
+		Errors map[string]string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(exScopeRes.Flatten()), &exScopeOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(exScopeOut.Added) != 1 || len(exScopeOut.Errors) != 0 || exScopeOut.Added[0]["domain"] != "example.com" {
+		t.Fatalf("example-only task add_task_scope(example.com:https) = %s, want domain=example.com added", exScopeRes.Flatten())
 	}
 }

@@ -231,7 +231,7 @@ func TestForgedReplayNonceHeaderStrippedAndIgnored(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetHeader, Name: "X-Rule-Req", Value: "applied"},
@@ -241,7 +241,7 @@ func TestForgedReplayNonceHeaderStrippedAndIgnored(t *testing.T) {
 		}},
 	))
 
-	resp, _ := sendThrough(t, tr, proxyURL, http.MethodGet, target.URL+"/forged", "", http.Header{
+	resp, _ := sendThrough(t, tr, tr.PanelProxyURL(), http.MethodGet, target.URL+"/forged", "", http.Header{
 		replayNonceHeader: {"0000000000000000000000000000000000000000000000000000000000000000"},
 	})
 	mu.Lock()

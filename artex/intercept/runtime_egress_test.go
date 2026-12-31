@@ -15,6 +15,7 @@ import (
 )
 
 func TestRuntimeEgressDoesNotInterpretScriptData(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	ctx := WithRuntimeEgress(g.ctx())
 	for _, command := range []string{
@@ -54,6 +55,7 @@ func TestRuntimeEgressDoesNotInterpretScriptData(t *testing.T) {
 }
 
 func TestScriptCannotOptIntoRuntimeEgress(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	requests, result := g.ic.CheckTargets(t.Context(), g.scope, "Bash", []byte(`{"command":"echo https://unknown.invalid","runtime_egress":true}`))
 	if result.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
@@ -62,6 +64,7 @@ func TestScriptCannotOptIntoRuntimeEgress(t *testing.T) {
 }
 
 func TestRuntimeEgressRetainsBlockRulesAndReadFailures(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	ctx := WithRuntimeEgress(g.ctx())
 	input := []byte(`{"command":"echo https://app.example.com/admin"}`)
@@ -100,6 +103,7 @@ func TestRuntimeEgressRetainsBlockRulesAndReadFailures(t *testing.T) {
 }
 
 func TestRuntimeEgressTaskAllowRulesAndReadFailures(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	ctx := WithRuntimeEgress(g.ctx())
 	input := []byte(`{"command":"curl http://198.51.100.7/"}`)
@@ -124,6 +128,7 @@ func TestRuntimeEgressTaskAllowRulesAndReadFailures(t *testing.T) {
 }
 
 func TestRuntimeEgressConversationUsesClassicScan(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.scope.TaskID, g.scope.ConversationID = "", 7
 	ctx := WithRuntimeEgress(g.ctx())
@@ -142,6 +147,7 @@ func TestRuntimeEgressConversationUsesClassicScan(t *testing.T) {
 // A sandboxed call of a task may name that task's own egress proxy on its
 // proxy ports without an approval; the real target is still gated.
 func TestRuntimeEgressExemptsOwnProxyPorts(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	sandboxed := WithRuntimeEgress(g.ctx())
 	// An enabled rule keeps the target scan on for sandboxed Bash.
@@ -195,6 +201,7 @@ func TestRuntimeEgressExemptsOwnProxyPorts(t *testing.T) {
 // without an approval: a connection ARTEX opens itself, a direct hop, or another
 // tool's pre-check on the same task context still needs one.
 func TestRuntimeEgressOwnProxyNotExemptOutsideWorkerCommands(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	sandboxed := WithRuntimeEgress(g.ctx())
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
@@ -239,6 +246,7 @@ func TestRuntimeEgressOwnProxyDialOpensRequest(t *testing.T) {
 // The interactive shell and rendered command handlers run in the worker too,
 // so they get the same exemption as Bash.
 func TestRuntimeEgressExemptsOwnProxyForShellAndRenderedCommands(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	sandboxed := WithRuntimeEgress(g.ctx())
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
@@ -268,6 +276,7 @@ func TestRuntimeEgressExemptsOwnProxyForShellAndRenderedCommands(t *testing.T) {
 }
 
 func TestParseADBEndpointsValidation(t *testing.T) {
+	t.Parallel()
 	got := ParseADBEndpoints("192.168.1.50:5555, tcp:127.0.0.1:5037  tcp://[::1]:5555\nAndroid-Emu.Local:5555 192.168.1.50:5555")
 	want := []string{"192.168.1.50:5555", "127.0.0.1:5037", "::1:5555", "android-emu.local:5555"}
 	if !slices.Equal(got, want) {
@@ -475,6 +484,7 @@ func TestADBEndpointDirectPanelDialOpensRequest(t *testing.T) {
 }
 
 func TestIntentURLBlockRulesEnforced(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	for _, tc := range []struct {
 		name string
@@ -527,6 +537,7 @@ func ownProxyAddrs(addrs map[int64]string) func(int64) []string {
 // on Kubernetes its proxy variables carry only the address. A worker command
 // naming that address on the proxy ports needs no approval either.
 func TestRuntimeEgressExemptsOwnProxyAddress(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	lookup := ownProxyAddrs(map[int64]string{7: "172.29.0.2", 8: "172.29.0.9"})
 	sandboxed := WithOwnProxyHosts(WithRuntimeEgress(g.ctx()), lookup)
@@ -595,6 +606,7 @@ func TestRuntimeEgressExemptsOwnProxyAddress(t *testing.T) {
 // The address exemption follows #1190's scoping: a connection ARTEX opens
 // itself, a direct hop or another tool's pre-check still needs an approval.
 func TestRuntimeEgressOwnProxyAddressNotExemptOutsideWorkerCommands(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	sandboxed := WithOwnProxyHosts(WithRuntimeEgress(g.ctx()), ownProxyAddrs(map[int64]string{7: "172.29.0.2"}))
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
@@ -642,6 +654,7 @@ func TestRuntimeEgressOwnProxyAddressDialOpensRequest(t *testing.T) {
 // After a proxy restart only the newly reported address is exempt: the old one
 // may now belong to another container on the task network.
 func TestRuntimeEgressOwnProxyAddressFollowsRestart(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	addrs := map[int64]string{7: "172.29.0.2"}
 	sandboxed := WithOwnProxyHosts(WithRuntimeEgress(g.ctx()), ownProxyAddrs(addrs))

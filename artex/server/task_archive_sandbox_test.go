@@ -178,6 +178,7 @@ func TestTaskArchiveSandboxCleanupFailure(t *testing.T) {
 }
 
 func TestTaskArchiveSandboxModes(t *testing.T) {
+	t.Parallel()
 	s := &Server{ctx: context.Background(), sandboxMode: sandbox.ModeRequired}
 	if err := s.releaseTaskSandbox(s.ctx, "1"); !errors.Is(err, sandbox.ErrRunnerUnavailable) {
 		t.Fatalf("required mode without runner: %v", err)

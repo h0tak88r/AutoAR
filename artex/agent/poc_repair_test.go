@@ -34,6 +34,7 @@ const (
 )
 
 func TestRepairCause(t *testing.T) {
+	t.Parallel()
 	const cookie, alice, bob = "req:Cookie", "sid=alice0001", "sid=bobby0002"
 	const formType = "req:Content-Type"
 	base := func(target string, headers ...string) *traffic.AccessExchange {
@@ -258,6 +259,7 @@ func TestRepairCause(t *testing.T) {
 // normal target gets the same answer, which says nothing about the claim. "@" stands for
 // the target.
 func TestRepairOfARedirectThatWasNotReached(t *testing.T) {
+	t.Parallel()
 	const login = `<form><input name=u><input type="password" name=p></form>`
 	form, jsonType := []string{"req:Content-Type", repairForm}, []string{"req:Content-Type", "application/json"}
 	for _, tc := range []struct {
@@ -292,6 +294,7 @@ func TestRepairOfARedirectThatWasNotReached(t *testing.T) {
 }
 
 func TestRepairFieldsAreBounded(t *testing.T) {
+	t.Parallel()
 	var form, said []string
 	for i := range 100 {
 		form = append(form, fmt.Sprintf("field%d=%%27", i))
@@ -319,6 +322,7 @@ func TestRepairFieldsAreBounded(t *testing.T) {
 }
 
 func TestRepairKindOf(t *testing.T) {
+	t.Parallel()
 	for claim, want := range map[string]repairKind{
 		"CSRF|": repairCSRF, "web|Cross-Site Request Forgery on /save": repairCSRF, "IDOR|": repairAccess, "bola|time of order": repairAccess,
 		"XSS|reflected in q": repairXSS, "Cross-Site Scripting|in q": repairXSS, "XSS|stored in name": repairLater, "Time-based SQLi|": repairLater, "Open Redirect|": repairRedirect,
@@ -437,6 +441,7 @@ func TestPocRepairLimits(t *testing.T) {
 }
 
 func TestPocRepairEndsAfterASemanticMiss(t *testing.T) {
+	t.Parallel()
 	_, r := WithPocRepairs(context.Background())
 	store := newRepairStore(repairX("n", "GET", "/s?q=1", "", 200, repairPage), repairX("f", "GET", "/s?q="+repairImg, "", 200, repairPage), repairX("g", "GET", "/s?q=2", "", 400, ""))
 	store.base = "n"
@@ -473,6 +478,7 @@ func TestPocRepairEndsAfterASemanticMiss(t *testing.T) {
 }
 
 func TestPocRepairSaysNothingWithoutACause(t *testing.T) {
+	t.Parallel()
 	_, r := WithPocRepairs(context.Background())
 	cut := repairX("cut", "GET", "/s?q=1", "", 400, "")
 	cut.Answer.Whole = false
@@ -502,6 +508,7 @@ func TestPocRepairSaysNothingWithoutACause(t *testing.T) {
 }
 
 func TestPocRepairChoosesTheExchanges(t *testing.T) {
+	t.Parallel()
 	ref := func(id, role string) db.TrafficRef { return db.TrafficRef{TrafficID: id, Role: role} }
 	for _, tc := range []struct {
 		refs            []db.TrafficRef
@@ -555,6 +562,7 @@ func TestPocRepairChoosesTheExchanges(t *testing.T) {
 
 // A proof without a payload is often the newest answer of the route before the next one.
 func TestPocRepairTakesNoOtherProofAsTheNormalAnswer(t *testing.T) {
+	t.Parallel()
 	claim := db.RecordFindingInput{VulnClass: "LFI"}
 	store := newRepairStore(repairX("f1", "GET", "/s?f=%2Fsrv%2F.env", "", 200, "MODE=prod"), repairX("f2", "GET", "/s?f=%2Fsrv%2F%2F.env", "", 200, "MODE=prod"))
 	store.base = "f1"
@@ -577,6 +585,7 @@ func TestPocRepairTakesNoOtherProofAsTheNormalAnswer(t *testing.T) {
 }
 
 func TestPocRepairContextText(t *testing.T) {
+	t.Parallel()
 	_, r := WithPocRepairs(context.Background())
 	store := newRepairStore(
 		repairX("n", "POST", "/s", `{"name":"bob","amount":1}`, 200, `{"state":"saved"}`, "req:Content-Type", "application/json", "Content-Type", "application/json"),
@@ -617,6 +626,7 @@ func TestPocRepairContextText(t *testing.T) {
 // Whatever the target sends, the context stays small and the text cannot leave
 // its frame.
 func TestPocRepairIsBoundedAndFramed(t *testing.T) {
+	t.Parallel()
 	if got := repairPlain("a\tb\nc\x00d\xff"); got != "a\tb\nc d." {
 		t.Errorf("%q", got)
 	}
@@ -669,6 +679,7 @@ func TestPocRepairIsBoundedAndFramed(t *testing.T) {
 // Every kind of credential, in the request and repeated by the answer, at every
 // position of the clipping borders.
 func TestPocRepairMasksCredentials(t *testing.T) {
+	t.Parallel()
 	enc := base64.RawURLEncoding.EncodeToString
 	jwt := enc([]byte(`{"alg":"HS256"}`)) + "." + enc([]byte(`{"sub":"alice"}`)) + ".c2lnbmF0dXJlLXZhbHVl"
 	secrets := map[string]string{
@@ -737,6 +748,7 @@ func TestPocRepairMasksCredentials(t *testing.T) {
 
 // Credentials that no field name of a form, a JSON body or a header gives away.
 func TestPocRepairMasksHiddenCredentials(t *testing.T) {
+	t.Parallel()
 	const secret, short, xml, jsonType = "Zq7Lm2Xc9Vb4NkTr5Yw8", "Zq7Lm2Xc9", "text/xml", "application/json"
 	base := repairX("n", "POST", "/s", "", 200, "<textarea name=api_tokens>\nAb7Lm2Xc9Vb4Nk\n</textarea>")
 	for _, tc := range []struct{ name, target, contentType, sent, body, header, secret string }{
@@ -814,6 +826,7 @@ func TestPocRepairMasksHiddenCredentials(t *testing.T) {
 }
 
 func TestPocRepairsCountConcurrentReports(t *testing.T) {
+	t.Parallel()
 	_, r := WithPocRepairs(context.Background())
 	store := newRepairStore()
 	for i := range 40 {
@@ -849,6 +862,7 @@ func TestPocRepairsCountConcurrentReports(t *testing.T) {
 }
 
 func TestExplainReport(t *testing.T) {
+	t.Parallel()
 	const evil, normal = "https%3A%2F%2Fevil88.test%2Fpath99", "/s?u=1"
 	redirect := func(id, target string, status int, location string) traffic.AccessExchange {
 		return repairX(id, "GET", target, "", status, "", "Location", location)
@@ -918,7 +932,7 @@ func TestReportFindingRepairContext(t *testing.T) {
 	previous := FindingTrafficBindingEnabled()
 	SetFindingTrafficBindingEnabled(func() bool { return true })
 	t.Cleanup(func() { SetFindingTrafficBindingEnabled(previous) })
-	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

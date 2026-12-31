@@ -17,6 +17,7 @@ import (
 const lookupRecord = `{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2025-23296","state":"PUBLISHED"},"containers":{"adp":[{"title":"CISA ADP Vulnrichment"}]}}`
 
 func TestNormalizeCVELookupID(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		input, id, path string
 	}{
@@ -36,6 +37,7 @@ func TestNormalizeCVELookupID(t *testing.T) {
 }
 
 func TestCVELookupDoesNotFollowRedirects(t *testing.T) {
+	t.Parallel()
 	var redirected atomic.Bool
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		redirected.Store(true)
@@ -58,6 +60,7 @@ func TestCVELookupDoesNotFollowRedirects(t *testing.T) {
 }
 
 func TestCVELookupIsSeededForPlannerAndWorker(t *testing.T) {
+	t.Parallel()
 	for _, seed := range BuiltinToolSeeds() {
 		if seed.Key != "cve_lookup" {
 			continue
@@ -71,6 +74,7 @@ func TestCVELookupIsSeededForPlannerAndWorker(t *testing.T) {
 }
 
 func TestCVELookupFetchesOnlyRequestedRecordAndCaches(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -95,6 +99,7 @@ func TestCVELookupFetchesOnlyRequestedRecordAndCaches(t *testing.T) {
 }
 
 func TestCVELookupNotFoundOfflineAndByteCap(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		handler    http.HandlerFunc
@@ -121,6 +126,7 @@ func TestCVELookupNotFoundOfflineAndByteCap(t *testing.T) {
 }
 
 func TestCVELookupHonorsTaskTargetPolicyBeforeFetching(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
@@ -138,6 +144,7 @@ func TestCVELookupHonorsTaskTargetPolicyBeforeFetching(t *testing.T) {
 }
 
 func TestCVELookupRechecksTargetPolicyBeforeReturningWarmCache(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
@@ -158,6 +165,7 @@ func TestCVELookupRechecksTargetPolicyBeforeReturningWarmCache(t *testing.T) {
 }
 
 func TestCVELookupUsesConfiguredEgressProxy(t *testing.T) {
+	t.Parallel()
 	var proxyRequests atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyRequests.Add(1)
@@ -177,6 +185,7 @@ func TestCVELookupUsesConfiguredEgressProxy(t *testing.T) {
 }
 
 func TestCVELookupToolFramesUntrustedRecord(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(lookupRecord)) }))
 	defer server.Close()
 	client := newCVELookupClient(server.Client(), server.URL, 1024, time.Minute)
@@ -192,6 +201,7 @@ func TestCVELookupToolFramesUntrustedRecord(t *testing.T) {
 }
 
 func TestCVELookupToolKeepsEnvelopeWhenRecordIsLarge(t *testing.T) {
+	t.Parallel()
 	largeRecord := `{"cveMetadata":{"cveId":"CVE-2025-23296"},"description":"` + strings.Repeat("x", cveLookupMaxToolRecordBytes+1) + `"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(largeRecord)) }))
 	defer server.Close()
@@ -207,6 +217,7 @@ func TestCVELookupToolKeepsEnvelopeWhenRecordIsLarge(t *testing.T) {
 }
 
 func TestCVELookupToolCapsRenderedEnvelopeAfterNeutralization(t *testing.T) {
+	t.Parallel()
 	record := `{"cveMetadata":{"cveId":"CVE-2025-23296"},"description":"` + strings.Repeat("ARTEX_DATA ", 1300) + `"}`
 	if len(record) >= cveLookupMaxToolRecordBytes {
 		t.Fatalf("fixture raw record is too large: %d bytes", len(record))

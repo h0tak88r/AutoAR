@@ -8,6 +8,7 @@ import (
 // 0023 backfills approved_by_operator=true ONLY for legacy source='manual'
 // rows while leaving source='agent' and source='auto' rows false.
 func TestTaskScopeOperatorApprovalBackfillMigration0023(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "ts_approval_0023")
 
 	d, err := Open(dsn)

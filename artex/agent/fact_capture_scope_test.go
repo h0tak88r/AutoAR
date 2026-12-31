@@ -108,7 +108,7 @@ func TestRecordFactSharedCaptureDoesNotProveGoalPG(t *testing.T) {
 		return check(shared, "tool_output", "tool_output", factProvenanceRecorded, ownStep, true)
 	}
 	withoutRecorder := shellFact()
-	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

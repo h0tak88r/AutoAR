@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -270,21 +271,42 @@ func isHostTokenByte(b byte) bool {
 }
 
 func queryParameterLocation(command string, t TargetRequest) string {
+	// Match as the target normalizer does, with strings.ToLower, and slice
+	// command only at offsets mapped back from the lowered copy.
 	needle := strings.ToLower(t.Host)
-	lower := strings.ToLower(command)
+	if needle == "" {
+		return ""
+	}
+	lower, offsets := lowerWithOffsets(command)
 	for from := 0; ; {
 		i := strings.Index(lower[from:], needle)
 		if i < 0 {
 			return ""
 		}
 		i += from
-		start := strings.LastIndexAny(command[:i], " \t\r\n\"'") + 1
-		prefix := command[start:i]
+		at := offsets[i]
+		start := strings.LastIndexAny(command[:at], " \t\r\n\"'") + 1
+		prefix := command[start:at]
 		if m := queryNameRE.FindStringSubmatch(prefix); len(m) == 2 {
 			return m[1]
 		}
 		from = i + len(needle)
 	}
+}
+
+// lowerWithOffsets lowercases s rune by rune. offsets[i] is the position in s
+// of the rune that produced byte i of the result, since the two can differ in
+// byte length.
+func lowerWithOffsets(s string) (string, []int) {
+	var b strings.Builder
+	offsets := make([]int, 0, len(s))
+	for at, r := range s {
+		n, _ := b.WriteRune(unicode.ToLower(r))
+		for ; n > 0; n-- {
+			offsets = append(offsets, at)
+		}
+	}
+	return b.String(), offsets
 }
 
 type shellConnection struct {
@@ -504,14 +526,19 @@ func networkDestinationArgs(words []callWord) ([]string, bool, bool, bool) {
 }
 
 var networkClientWrappers = map[string]bool{
-	"command": true,
-	"env":     true,
-	"exec":    true,
-	"nice":    true,
-	"nohup":   true,
-	"stdbuf":  true,
-	"sudo":    true,
-	"timeout": true,
+	"chronic":          true,
+	"command":          true,
+	"dbus-run-session": true,
+	"eatmydata":        true,
+	"env":              true,
+	"exec":             true,
+	"faketime":         true,
+	"nice":             true,
+	"nohup":            true,
+	"stdbuf":           true,
+	"sudo":             true,
+	"timeout":          true,
+	"xvfb-run":         true,
 }
 
 // unwrapNetworkClient skips simple command wrappers using the argv matcher's
@@ -566,6 +593,11 @@ func networkWrapperOptionsSupported(program string, args []callWord) bool {
 		}
 		value := args[i].Value
 		if value == "--" || value == "-" || !strings.HasPrefix(value, "-") {
+			return true
+		}
+		// A faketime relative timestamp (-1, -2d, -.5) is the
+		// positional before the command, not an option cluster.
+		if program == "faketime" && isFaketimeRelativeTimestamp(value) {
 			return true
 		}
 		if strings.HasPrefix(value, "--") {

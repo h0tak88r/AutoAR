@@ -231,8 +231,9 @@ func TestBuildBackendUpstreamProxy(t *testing.T) {
 		{"docker", "", ""},
 		{"docker", " \t", ""},
 		{"docker", "http://op:s3cr3t@proxy.example:3128", ""},
+		{"docker", "https://op:s3cr3t@proxy.example:8443", ""},
 		{"docker", "socks5://op:s3cr3t@10.0.0.5:1080", ""},
-		{"docker", "https://op:s3cr3t@proxy.example:3128", "no other scheme"},
+		{"docker", "ftp://op:s3cr3t@proxy.example:3128", "no other scheme"},
 		{"docker", "http://op:s3cr3t@proxy.example", "needs a port"},
 		{"docker", "http://op:s3cr3t@127.0.0.1:3128", "loopback"},
 		{"kubernetes", "http://op:s3cr3t@proxy.example:3128", "not supported by the Kubernetes backend"},
@@ -248,7 +249,7 @@ func TestBuildBackendUpstreamProxy(t *testing.T) {
 			t.Errorf("%s %q: error %v, want %q and no value", c.backend, c.value, err, c.refusal)
 		}
 	}
-	if s := out.String(); strings.Contains(s, "s3cr3t") || strings.Count(s, "upstream_proxy=true") != 2 || strings.Count(s, "upstream_proxy=false") != 2 {
+	if s := out.String(); strings.Contains(s, "s3cr3t") || strings.Count(s, "upstream_proxy=true") != 3 || strings.Count(s, "upstream_proxy=false") != 2 {
 		t.Errorf("log of the runner:\n%s", s)
 	}
 }
@@ -257,6 +258,7 @@ func TestBuildBackendUpstreamProxy(t *testing.T) {
 // targets directly.
 func TestRunnerHandsTheUpstreamProxyToTheTaskProxy(t *testing.T) {
 	envs := make(chan []string, 1)
+	var taskNet map[string]any
 	sock := serveDocker(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /networks":
@@ -264,8 +266,13 @@ func TestRunnerHandsTheUpstreamProxyToTheTaskProxy(t *testing.T) {
 		case "GET /networks/egress-net":
 			_, _ = io.WriteString(w, `{}`)
 		case "GET /networks/artex-task-n1":
-			w.WriteHeader(http.StatusNotFound)
+			if taskNet == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(taskNet)
 		case "POST /networks/create":
+			_ = json.NewDecoder(r.Body).Decode(&taskNet)
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"Id":"net"}`)
 		case "POST /containers/create":
@@ -359,5 +366,20 @@ func TestRunnerStartAndTheOldEgressProxies(t *testing.T) {
 			!strings.Contains(out.String(), c.logs) || strings.Contains(out.String(), "s3cr3t") {
 			t.Errorf("%s, setting %q: started %v, %v, log:\n%s", c.name, c.value, started, cmd.ProcessState, out.String())
 		}
+	}
+}
+
+func TestBuildBackendAllowUnisolatedPodmanWarning(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	t.Setenv(sandbox.EnvRunnerBackend, sandbox.BackendDocker)
+	t.Setenv(sandbox.EnvEgressUpstreamProxy, "")
+	t.Setenv(sandbox.EnvAllowUnisolatedPodmanBridge, "1")
+	if _, err := buildBackend(); err != nil {
+		t.Fatalf("buildBackend: %v", err)
+	}
+	if !strings.Contains(out.String(), "WARNING: "+sandbox.EnvAllowUnisolatedPodmanBridge+"=1") {
+		t.Fatalf("expected startup warning for %s=1, got:\n%s", sandbox.EnvAllowUnisolatedPodmanBridge, out.String())
 	}
 }

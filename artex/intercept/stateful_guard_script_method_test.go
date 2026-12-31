@@ -16,6 +16,7 @@ import (
 // it could run beside another intent's mutation of the same stateful host
 // and be recorded as that host's read-only baseline.
 func TestClassifyHTTPActionScriptPositionalMethodMutations(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		command string
@@ -193,6 +194,7 @@ func TestClassifyHTTPActionScriptPositionalMethodMutations(t *testing.T) {
 // hide the body argument from the scan. A data= inside the quoted URL
 // and a printed example stay reads under the same decoding.
 func TestClassifyHTTPActionShellEscapedFallback(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		command string
@@ -219,11 +221,16 @@ func TestClassifyHTTPActionShellEscapedFallback(t *testing.T) {
 // note here is printed documentation, so the scan must also stay a read.
 func TestScriptPositionalScanRepeatedNotesLinear(t *testing.T) {
 	text := strings.Repeat(`print("example; Request(url, data=body)");`, 16384)
+	idx := newStatementIndex(text)
 	start := time.Now()
-	if scriptPositionalMethodMutating(text) {
+	if scriptPositionalMethodMutatingWithIndex(text, idx) {
 		t.Fatalf("scriptPositionalMethodMutating(repeated notes) = true, want false")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if maxSteps := 2 * len(text); idx.buildSteps > maxSteps || idx.scanSteps > maxSteps {
+		t.Fatalf("scriptPositionalMethodMutating(repeated notes) non-linear scan: buildSteps=%d scanSteps=%d (len=%d, want <= %d)",
+			idx.buildSteps, idx.scanSteps, len(text), maxSteps)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("scriptPositionalMethodMutating(repeated notes) took %v, want linear scan", elapsed)
 	}
 }
@@ -235,11 +242,16 @@ func TestScriptPositionalScanRepeatedNotesLinear(t *testing.T) {
 // match here is printed documentation, so the scan must stay a read.
 func TestScriptPositionalScanSingleStatementLinear(t *testing.T) {
 	text := `print("` + strings.Repeat(`Request(url, data=body); `, 16384) + `")`
+	idx := newStatementIndex(text)
 	start := time.Now()
-	if scriptPositionalMethodMutating(text) {
+	if scriptPositionalMethodMutatingWithIndex(text, idx) {
 		t.Fatalf("scriptPositionalMethodMutating(single printed statement) = true, want false")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if maxSteps := 2 * len(text); idx.buildSteps > maxSteps || idx.scanSteps > maxSteps {
+		t.Fatalf("scriptPositionalMethodMutating(single printed statement) non-linear scan: buildSteps=%d scanSteps=%d (len=%d, want <= %d)",
+			idx.buildSteps, idx.scanSteps, len(text), maxSteps)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("scriptPositionalMethodMutating(single printed statement) took %v, want linear scan", elapsed)
 	}
 }

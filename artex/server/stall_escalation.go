@@ -48,6 +48,7 @@ func escalationAfterStalls() int {
 // stallEscalation is the escalation of one worker run or planning round. It travels in
 // the run's context, so only the calls of that run see it.
 type stallEscalation struct {
+	route     profileRoute
 	s         *Server
 	task      *Task
 	intentID  int64 // 0 = a planning round
@@ -57,6 +58,11 @@ type stallEscalation struct {
 	sessionCap, ownCap int
 	off                atomic.Bool
 }
+
+// profileRoute says why a run is on a second profile, for its traces.
+type profileRoute struct{ mode, label, profile string }
+
+var stallRoute = profileRoute{mode: "stall_escalation", label: "stall escalation", profile: "escalation"}
 
 type stallEscalationKey struct{}
 
@@ -93,7 +99,7 @@ func escalationSetting(ctx context.Context, t *Task) (setting string, byName boo
 // it returns ctx.
 func (s *Server) withStallEscalation(ctx context.Context, t *Task, intent *db.Node) context.Context {
 	if setting, branch := branchProfile(intent); setting != "" {
-		return s.escalate(ctx, t, setting, true, "worker", intent.ID,
+		return s.escalate(ctx, t, stallRoute, setting, true, "worker", intent.ID,
 			fmt.Sprintf("the start of tournament branch %s, which has a profile of its own", branch))
 	}
 	setting, byName := escalationSetting(ctx, t)
@@ -112,7 +118,7 @@ func (s *Server) withStallEscalation(ctx context.Context, t *Task, intent *db.No
 	if host != "" {
 		host = " on " + oneLineBounded(host, 120)
 	}
-	return s.escalate(ctx, t, setting, byName, "worker", intent.ID,
+	return s.escalate(ctx, t, stallRoute, setting, byName, "worker", intent.ID,
 		fmt.Sprintf("%d finished intents%s in a row without a verified fact, capability or finding (threshold %d)", stalls, host, threshold))
 }
 
@@ -175,7 +181,7 @@ func (s *Server) withPlannerEscalation(ctx context.Context, t *Task, planner *ag
 	}
 	threshold := escalationAfterStalls()
 	if n := planner.ReassessmentRounds(); n >= threshold {
-		return s.escalate(ctx, t, setting, byName, "planner", 0,
+		return s.escalate(ctx, t, stallRoute, setting, byName, "planner", 0,
 			fmt.Sprintf("%d planning rounds in a row with a hypothesis to reassess (threshold %d)", n, threshold))
 	}
 	// The MaxPlanningFailures-th failed round is the last one until new input arrives.
@@ -195,21 +201,21 @@ func (s *Server) withPlannerEscalation(ctx context.Context, t *Task, planner *ag
 	if now.Fingerprint != progress.Fingerprint {
 		return ctx
 	}
-	return s.escalate(ctx, t, setting, byName, "planner", 0,
+	return s.escalate(ctx, t, stallRoute, setting, byName, "planner", 0,
 		fmt.Sprintf("%d failed planning rounds in a row on the same input (threshold %d)", progress.Failures, threshold))
 }
 
-// escalate returns the context of a run of agentKey on the escalation profile, or ctx
+// escalate returns the context of a run of agentKey on the second profile of route, or ctx
 // when the run has to stay on its normal one.
-func (s *Server) escalate(ctx context.Context, t *Task, setting string, byName bool, agentKey string, intentID int64, reason string) context.Context {
+func (s *Server) escalate(ctx context.Context, t *Task, route profileRoute, setting string, byName bool, agentKey string, intentID int64, reason string) context.Context {
 	runtime := &taskLLMRuntime{s: s, taskID: t.ID, agentKey: agentKey}
 	normal, err := runtime.currentFor(ctx)
 	if err != nil {
 		return ctx // the run fails on it as it does without escalation
 	}
-	esc := &stallEscalation{s: s, task: t, intentID: intentID, normalID: normal.sourceID}
+	esc := &stallEscalation{route: route, s: s, task: t, intentID: intentID, normalID: normal.sourceID}
 	if esc.profileID, err = s.escalationProfileID(setting, byName); err != nil {
-		esc.stayNormal(err)
+		esc.stayNormal(fmt.Errorf("the %s setting: %w", route.profile, err))
 		return ctx
 	}
 	if esc.profileID == esc.normalID {
@@ -217,24 +223,26 @@ func (s *Server) escalate(ctx context.Context, t *Task, setting string, byName b
 	}
 	_, cfg, ok := s.providerForProfile(esc.profileID)
 	if !ok {
-		esc.stayNormal(errEscalationProfileUnusable)
+		esc.stayNormal(esc.unusable())
 		return ctx
 	}
 	if s.llmHealth.IsOpen(esc.profileID) {
-		esc.stayNormal(errors.New("the escalation profile is cooling down after failed calls"))
+		esc.stayNormal(fmt.Errorf("the %s profile is cooling down after failed calls", route.profile))
 		return ctx
 	}
 	esc.sessionCap, esc.ownCap = turnMaxTokens(runtime.maxTokens()), turnMaxTokens(cfg.MaxTokens)
 	next, previous := s.llmAuditProfile(esc.profileID), s.llmAuditProfile(esc.normalID)
-	esc.trace(fmt.Sprintf("stall escalation: %s runs on %s instead of %s after %s",
-		esc.run(), llmAuditProfileLabel(next), llmAuditProfileLabel(previous), reason), reason, previous, next)
+	esc.trace(fmt.Sprintf("%s: %s runs on %s instead of %s after %s",
+		route.label, esc.run(), llmAuditProfileLabel(next), llmAuditProfileLabel(previous), reason), reason, previous, next)
 	ctx = context.WithValue(ctx, stallEscalationKey{}, esc)
 	return agent.WithSecondModel(ctx, func() (agent.SecondModel, bool) {
 		return agent.SecondModel{Window: cfg.CompactionWindow(), NonStreaming: !cfg.Stream}, !esc.off.Load()
 	})
 }
 
-var errEscalationProfileUnusable = errors.New("the escalation profile is missing or cannot be used")
+func (e *stallEscalation) unusable() error {
+	return fmt.Errorf("the %s profile is missing or cannot be used", e.route.profile)
+}
 
 // escalationProfileID resolves the setting to a stored profile. byName also accepts an
 // exact profile name; an id wins over a name made of digits.
@@ -259,7 +267,7 @@ func (s *Server) escalationProfileID(setting string, byName bool) (int64, error)
 			}
 		}
 	}
-	return 0, fmt.Errorf("no LLM profile matches the escalation setting %q", setting)
+	return 0, fmt.Errorf("no LLM profile matches %q", setting)
 }
 
 func turnMaxTokens(configured int) int {
@@ -277,7 +285,7 @@ func (e *stallEscalation) apply(sel *taskLLMSelection) bool {
 	}
 	prov, cfg, ok := e.s.providerForProfile(e.profileID)
 	if !ok {
-		e.giveUp(errEscalationProfileUnusable)
+		e.giveUp(e.unusable())
 		return false
 	}
 	sel.provider, sel.retry, sel.escalation = prov, cfg.Retry, e
@@ -318,8 +326,8 @@ func (e *stallEscalation) stayNormal(cause error) {
 		return
 	}
 	previous, next := e.s.llmAuditProfile(e.profileID), e.s.llmAuditProfile(e.normalID)
-	e.trace(fmt.Sprintf("stall escalation: %s uses its normal profile %s: %v",
-		e.run(), llmAuditProfileLabel(next), cause), cause.Error(), previous, next)
+	e.trace(fmt.Sprintf("%s: %s uses its normal profile %s: %v",
+		e.route.label, e.run(), llmAuditProfileLabel(next), cause), cause.Error(), previous, next)
 }
 
 // run names the run for the operator.
@@ -332,12 +340,12 @@ func (e *stallEscalation) run() string {
 
 func (e *stallEscalation) trace(summary, reason string, previous, next *llmAuditProfile) {
 	metadata, _ := json.Marshal(llmActivityMetadata{LLMTransition: llmTransitionAudit{
-		Mode: "stall_escalation", Reason: reason, Previous: previous, Next: next,
+		Mode: e.route.mode, Reason: reason, Previous: previous, Next: next,
 	}})
 	var node *int64
 	if e.intentID != 0 {
 		node = &e.intentID
 	}
 	e.s.engine.emitActivity(e.task, db.Activity{NodeID: node, Worker: "system", Kind: "llm_switch", Summary: summary, Detail: reason, Metadata: metadata})
-	log.Printf("[stall-escalation] task %s: %s", e.task.ID, summary)
+	log.Printf("[%s] task %s: %s", strings.ReplaceAll(e.route.label, " ", "-"), e.task.ID, summary)
 }

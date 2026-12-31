@@ -9,6 +9,7 @@ import (
 )
 
 func TestPlannerTimeBudgetRenderingAndFocusThreshold(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1_800_000_000, 0)
 	cases := []struct {
 		name      string
@@ -56,6 +57,7 @@ func TestPlannerTimeBudgetRenderingAndFocusThreshold(t *testing.T) {
 }
 
 func TestSeedIntentBudgetCaps(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name               string
 		taskTimeoutSeconds int
@@ -119,7 +121,7 @@ func TestSeedIntentBudgetAndFirstWriteNotify(t *testing.T) {
 	tsx.SetAssetStore(as, as.Companies())
 	var woken atomic.Int32
 	tsx.SetNotify(func() { woken.Add(1) })
-	tsx.SetNotifyFinding(func(int64, string) {})
+	tsx.SetNotifyFinding(func(int64, string, bool) {})
 
 	// Arbitrary record_fact does NOT wake planner.
 	res, err := tsx.recordFact().Call(t.Context(), json.RawMessage(`{"facts":[{"summary":"Seed checked robots.txt","evidence":"curl 404","confidence":"observed","source":"tool_output"}]}`), nil)

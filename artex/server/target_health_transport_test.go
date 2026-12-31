@@ -19,6 +19,7 @@ import (
 )
 
 func TestTargetHealthEgressAuditFeedsTransportHealth(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")
 	if err := os.MkdirAll(taskDir, 0o755); err != nil {
@@ -81,6 +82,7 @@ func TestTargetHealthEgressAuditFeedsTransportHealth(t *testing.T) {
 }
 
 func TestTargetHealthEscalationCallsUnreachableHandler(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("7", 42, func(error) {})
 	m := &Manager{}
@@ -152,6 +154,7 @@ func escalatedTargetHealth(t *testing.T, host string, base time.Time) (*traffic.
 }
 
 func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
+	t.Parallel()
 	base := time.Unix(1_700_000_000, 0)
 	const host = "10.0.0.5:43300"
 
@@ -211,6 +214,7 @@ func TestShouldPauseForTargetHealthUsesProbeAndHealthySibling(t *testing.T) {
 }
 
 func TestTargetHealthEgressAuditReadsNewTasksFromZero(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	e := NewEngine(nil)
 	e.registerWorkForTask("8", 42, func(error) {})
@@ -260,9 +264,10 @@ func TestTargetHealthEgressAuditReadsNewTasksFromZero(t *testing.T) {
 	}
 }
 
-// Neither the entry before a hop through the operator's upstream proxy nor a
-// failure of that proxy is a failure of the target.
+// Neither the entry before a hop through the operator's upstream proxy or a tunnel
+// of the task nor a failure of that hop is a failure of the target.
 func TestUpstreamProxyAuditEntriesAreNoTargetFailures(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	e.registerWorkForTask("9", 42, func(error) {})
 	dir := t.TempDir()
@@ -273,11 +278,12 @@ func TestUpstreamProxyAuditEntriesAreNoTargetFailures(t *testing.T) {
 	l.scanEgressAudit()
 	base := time.Now().UTC().Add(-20 * time.Second)
 	var raw []byte
-	for i := 0; i < 20; i++ {
+	hops := []string{sandbox.EgressDecisionUpstreamProxy, sandbox.EgressDecisionUpstreamProxyError, sandbox.EgressDecisionTunnel, sandbox.EgressDecisionTunnelError}
+	for i := 0; i < 40; i++ {
 		line, _ := json.Marshal(sandbox.EgressLogEntry{
-			TaskID: "9", TS: base.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano),
+			TaskID: "9", TS: base.Add(time.Duration(i) * time.Second / 2).Format(time.RFC3339Nano),
 			Host: "10.0.0.7", Port: 43300, ResolvedIP: "10.0.0.7", Protocol: "capture-https-connect",
-			Decision: []string{sandbox.EgressDecisionUpstreamProxy, sandbox.EgressDecisionUpstreamProxyError}[i%2],
+			Decision: hops[i%len(hops)],
 		})
 		raw = append(append(raw, line...), '\n')
 	}
@@ -334,6 +340,7 @@ func TestProbeTargetLivenessRejectsOversizedStatusLine(t *testing.T) {
 }
 
 func TestProbeTargetLivenessWithDial(t *testing.T) {
+	t.Parallel()
 	portOf := func(s *httptest.Server) string {
 		_, p, err := net.SplitHostPort(s.Listener.Addr().String())
 		if err != nil {

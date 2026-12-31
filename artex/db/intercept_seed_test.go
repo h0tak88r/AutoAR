@@ -9,6 +9,7 @@ import (
 // string, so the cases are given directly in JSON form, consistent with the subject
 // the Interceptor actually receives.
 func TestDeleteEndpointPathPattern(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(deleteEndpointPathPattern)
 
 	hit := []string{
@@ -51,6 +52,7 @@ func TestDeleteEndpointPathPattern(t *testing.T) {
 // combined (-rf, -fr) or written separately (-r -f, -R -f, -f -r). A recursive
 // delete without force is not what this rule targets.
 func TestRecursiveForceDeleteSeparateFlags(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(recursiveForceDeletePattern)
 	hit := []string{
 		"rm -rf /",
@@ -86,6 +88,7 @@ func TestRecursiveForceDeleteSeparateFlags(t *testing.T) {
 // The v2 "Destructive system commands" rule takes the same separated flags for
 // its rm-against-root form.
 func TestDestructiveSystemCommandsSeparateFlags(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(destructiveSystemCommandsPattern)
 	hit := []string{
 		"rm -rf /",
@@ -120,6 +123,7 @@ func TestDestructiveSystemCommandsSeparateFlags(t *testing.T) {
 // so an encoded script cannot slip past the text rules. A shell told to read its
 // script from stdin (bash -s) has the same shape without a pipe.
 func TestPipeIntoShellPattern(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(pipeIntoShellPattern)
 
 	hit := []string{
@@ -417,6 +421,7 @@ func TestSeedDefaultInterceptRulesV4RewritesOldPattern(t *testing.T) {
 // not printed. The parsed rows are copied from bashDecodedInput. Where the
 // two are the same text, one row stands for both.
 func TestWidenedBuiltinDenySpellings(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		rule    string
 		pattern string
@@ -824,11 +829,8 @@ func TestSeedDefaultInterceptRulesV6RewritesOldPatterns(t *testing.T) {
 // A fresh install gets the widened text from the seed literals directly, and
 // the v6 seed never recreates a row the operator deleted.
 func TestSeedDefaultInterceptRulesV6FreshInstall(t *testing.T) {
-	d, err := Open(scratchDSN(t, "seedv6"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	t.Parallel()
+	d := openScratchMigratedDB(t, "seedv6")
 	for _, u := range v6Rewrites {
 		if u.name == "[built-in] Destructive system commands" {
 			u.new = huntDestructivePattern // seedAutoARInterceptRules goes on from there
@@ -982,6 +984,7 @@ func TestSeedAutoARAskWait(t *testing.T) {
 }
 
 func TestDeleteCriticalDirsPattern(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(deleteCriticalDirsPattern)
 
 	hit := []string{
@@ -1035,11 +1038,8 @@ func TestDeleteCriticalDirsPattern(t *testing.T) {
 }
 
 func TestSeedDefaultInterceptRulesV8UpgradesExistingDB(t *testing.T) {
-	d, err := Open(scratchDSN(t, "seedv8"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
+	t.Parallel()
+	d := openScratchMigratedDB(t, "seedv8")
 
 	const name = "[built-in] Delete critical system directories"
 	var pat string
@@ -1082,6 +1082,240 @@ func TestSeedDefaultInterceptRulesV8UpgradesExistingDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	if pat != custom {
+		t.Fatalf("custom pattern overwritten: got %q, want %q", pat, custom)
+	}
+}
+
+// TestShutdownRebootCommandPositionAnchoring verifies that both
+// "[built-in] Shutdown / reboot" and "[built-in] Destructive system commands"
+// deny genuine power-control invocations in shell command position (direct,
+// wrapped, compound, nested shell, shell_send, and scripts) while allowing
+// target URL paths, query parameters, JSON payload fields, loop word lists,
+// and ordinary command arguments containing those words.
+func TestShutdownRebootCommandPositionAnchoring(t *testing.T) {
+	t.Parallel()
+	reShutdown := regexp.MustCompile(shutdownRebootPattern)
+	reDestructive := regexp.MustCompile(destructiveSystemCommandsPattern)
+
+	bothHit := []string{
+		`shutdown -h now`,
+		`reboot`,
+		`{"command":"reboot"}`,
+		`{"command":"shutdown -h now"}`,
+		`{"command":"  /sbin/reboot -f"}`,
+		`{"command":"/usr/sbin/shutdown -r now"}`,
+		`{"command":"sudo reboot"}`,
+		`{"command":"sudo -u root /sbin/shutdown -h now"}`,
+		`{"command":"doas reboot"}`,
+		`{"command":"env FOO=1 reboot"}`,
+		`{"command":"env FOO=\"a b\" reboot"}`,
+		`{"command":"sudo FOO='a b' reboot"}`,
+		`{"command":"FOO=\"a b\" reboot"}`,
+		`{"command":"ssh root@host reboot"}`,
+		`{"command":"ssh -p 22 root@host 'sudo reboot'"}`,
+		`{"command":"docker exec c reboot"}`,
+		`{"command":"docker exec -it c /sbin/reboot"}`,
+		`{"command":"kubectl exec pod -- reboot"}`,
+		`{"command":"chroot /mnt reboot"}`,
+		`{"command":"su root -c 'reboot'"}`,
+		`{"command":"su - root -c 'shutdown -h now'"}`,
+		`{"command":"python3 -c \"import os; os.system('reboot')\""}`,
+		`{"command":"/usr/bin/env -u HOME shutdown -h now"}`,
+		`{"command":"FOO=1 /sbin/reboot"}`,
+		`{"command":"exec reboot"}`,
+		`{"command":"command -p shutdown -h now"}`,
+		`{"command":"eval reboot"}`,
+		`{"command":"eval 'reboot'"}`,
+		`{"command":"eval \"sudo /sbin/shutdown -h now\""}`,
+		`{"command":"xargs reboot"}`,
+		`{"command":"echo x | xargs -r sudo reboot"}`,
+		`{"command":"xargs -n 1 /sbin/reboot"}`,
+		`{"command":"/sbin/../sbin/reboot"}`,
+		`{"command":"/usr/local/sbin/shutdown -h now"}`,
+		`{"command":"./reboot"}`,
+		`{"command":"time reboot"}`,
+		`{"command":"watch -n 1 reboot"}`,
+		`{"command":"su -c 'reboot'"}`,
+		`{"command":"runuser -u root -c 'shutdown -h now'"}`,
+		`{"command":"nohup reboot"}`,
+		`{"command":"setsid shutdown -r now"}`,
+		`{"command":"busybox reboot -f"}`,
+		`{"command":"stdbuf -o0 reboot"}`,
+		`{"command":"nice -n 5 reboot"}`,
+		`{"command":"timeout 10 shutdown -h now"}`,
+		`{"command":"systemctl reboot"}`,
+		`{"command":"sudo systemctl --force reboot"}`,
+		`{"command":"systemctl start reboot.target --job-mode=replace-irreversibly --no-block"}`,
+		`{"command":"systemctl isolate reboot.target"}`,
+		`{"command":"systemctl start dummy.service reboot.target"}`,
+		`{"command":"adb reboot"}`,
+		`{"command":"adb shell reboot"}`,
+		`{"command":"adb -s emulator-5554 shell reboot"}`,
+		`{"command":"sshpass -p x ssh h reboot"}`,
+		`{"command":"strace reboot"}`,
+		`{"command":"gosu root reboot"}`,
+		`{"command":"screen -dm reboot"}`,
+		`{"command":"screen -dmS work reboot"}`,
+		`{"command":"script -c reboot"}`,
+		`{"command":"parallel ::: reboot"}`,
+		`{"command":"bash -c 'reboot'"}`,
+		`{"command":"bash -c \"shutdown -h now\""}`,
+		`{"command":"sh -lc 'sudo /sbin/reboot'"}`,
+		`{"command":"sh -c'reboot'"}`,
+		`{"command":"bash -c reboot"}`, // parsed form of bash -c 'reboot'
+		`{"command":"echo ok; reboot"}`,
+		`{"command":"echo ok && shutdown -r now"}`,
+		`{"command":"echo ok \u0026\u0026 reboot"}`,
+		`{"command":"true & reboot"}`,
+		`{"command":"false || reboot"}`,
+		`{"command":"echo y | reboot"}`,
+		`{"command":"echo y |& reboot"}`,
+		`{"command":"echo ok\nreboot"}`,
+		`{"command":"$(reboot)"}`,
+		`{"command":"(reboot)"}`,
+		"{\"command\":\"`reboot`\"}",
+		`{"command":"{ reboot; }"}`,
+		`{"command":"if true; then reboot; fi"}`,
+		`{"command":"for x in 1; do shutdown -h now; done"}`,
+		`{"text":"reboot\n"}`,
+		`{"paste":"sudo reboot\n"}`,
+		`{"COMMAND":"reboot"}`,
+		`{"file_path":"/tmp/x.sh","content":"#!/bin/sh\nreboot\n"}`,
+	}
+	for _, s := range bothHit {
+		if !reShutdown.MatchString(s) {
+			t.Errorf("shutdownRebootPattern missed genuine command: %s", s)
+		}
+		if !reDestructive.MatchString(s) {
+			t.Errorf("destructiveSystemCommandsPattern missed genuine command: %s", s)
+		}
+	}
+
+	// Dedicated Shutdown / reboot rule also covers halt, poweroff, and init 0/6.
+	shutdownOnlyHit := []string{
+		`halt`,
+		`poweroff`,
+		`init 0`,
+		`init 6`,
+		`{"command":"halt"}`,
+		`{"command":"sudo /sbin/poweroff"}`,
+		`{"command":"systemctl poweroff"}`,
+		`{"command":"systemctl halt"}`,
+		`{"command":"echo ok; init 0"}`,
+		`{"command":"sudo /sbin/init 6"}`,
+		`{"command":"bash -c 'poweroff'"}`,
+	}
+	for _, s := range shutdownOnlyHit {
+		if !reShutdown.MatchString(s) {
+			t.Errorf("shutdownRebootPattern missed genuine command: %s", s)
+		}
+	}
+
+	// Non-command-position occurrences (HTTP paths, query params, JSON bodies,
+	// shell loop items, grep/echo/cat arguments, filenames, assignments) must
+	// not trigger either rule.
+	bothMiss := []string{
+		`{"command":"curl -s -X POST http://10.250.3.40/wifi_chipset/reboot"}`,
+		`{"command":"curl -s http://10.250.3.40/api/v1/shutdown?force=1"}`,
+		`{"command":"curl -s http://10.250.3.40/system/halt"}`,
+		`{"command":"curl -s http://10.250.3.40/system/poweroff"}`,
+		`{"command":"curl -s http://10.250.3.40/sbin/reboot"}`,
+		`{"command":"curl -s 'http://10.250.3.40/api?action=reboot'"}`,
+		`{"command":"curl -s 'http://10.250.3.40/api?a=1&reboot=true'"}`,
+		`{"command":"curl -s 'http://10.250.3.40/api?a=1&reboot'"}`,
+		`{"command":"curl -s -X POST http://10.250.3.40/api -d '{\"action\":\"reboot\"}'"}`,
+		`{"command":"curl -H 'Content-Type: application/json' --data '{\"message\":\"\\nreboot\"}' https://example.com/api"}`,
+		`{"command":"curl -s -X POST http://10.250.3.40/api -d 'action=reboot&delay=0'"}`,
+		`{"command":"curl -s -X POST http://10.250.3.40/api -d 'reboot'"}`,
+		`{"url":"http://10.250.3.40/wifi_chipset/reboot","method":"POST","body":"{\"action\":\"shutdown\"}"}`,
+		`{"command":"for k in reboot reset; do echo $k; done"}`,
+		`{"command":"echo 'router reboot endpoint found'"}`,
+		`{"command":"echo \"will not shutdown\""}`,
+		`{"command":"grep reboot /var/log/syslog"}`,
+		`{"command":"grep -E 'shutdown|reboot|halt|poweroff' /tmp/app.js"}`,
+		`{"command":"cat /tmp/reboot.log"}`,
+		`{"command":"python3 -c 'print(\"reboot\")'"}`,
+		`{"command":"reboot=1 echo ok"}`,
+		`{"command":"sudo reboot-helper"}`,
+		`{"command":"systemctl status reboot"}`,
+		`{"command":"systemctl status reboot.target"}`,
+		`{"command":"systemctl cat reboot.target"}`,
+		`{"command":"bash -c 'curl http://10.250.3.40/wifi/reboot'"}`,
+		`{"command":"eval 'curl http://10.250.3.40/wifi_chipset/reboot'"}`,
+		`{"command":"xargs grep reboot"}`,
+		`{"command":"xargs -I{} curl http://10.250.3.40/{}/reboot"}`,
+		`{"command":"http://10.250.3.40/sbin/../sbin/reboot"}`,
+		`{"command":"init 3"}`,
+		`{"command":"init 00"}`,
+		`{"command":"echo init 0"}`,
+	}
+	for _, s := range bothMiss {
+		if reShutdown.MatchString(s) {
+			t.Errorf("shutdownRebootPattern false positive: %s", s)
+		}
+		if reDestructive.MatchString(s) {
+			t.Errorf("destructiveSystemCommandsPattern false positive: %s", s)
+		}
+	}
+}
+
+func TestSeedDefaultInterceptRulesV10UpgradesExistingDB(t *testing.T) {
+	t.Parallel()
+	d := openScratchMigratedDB(t, "seedv10")
+
+	const shutdownName = "[built-in] Shutdown / reboot"
+	const destructiveName = "[built-in] Destructive system commands"
+
+	readPattern := func(name string) (string, bool) {
+		t.Helper()
+		var pat string
+		var enabled bool
+		if err := d.QueryRow(`SELECT pattern, enabled FROM intercept_rules WHERE name=$1`, name).Scan(&pat, &enabled); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return pat, enabled
+	}
+
+	// Fresh install: seedAutoARInterceptRules goes on from ARTEX's texts.
+	if pat, _ := readPattern(shutdownName); pat != huntShutdownPattern {
+		t.Fatalf("fresh %s pattern = %q, want AutoAR's pattern", shutdownName, pat)
+	}
+	if pat, _ := readPattern(destructiveName); pat != huntDestructivePattern {
+		t.Fatalf("fresh %s pattern = %q, want AutoAR's pattern", destructiveName, pat)
+	}
+
+	// Simulate an existing v9 DB (with one disabled rule to verify enabled is preserved).
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=false WHERE name=$2`, oldShutdownRebootPattern, shutdownName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, enabled=true WHERE name=$2`, v9DestructiveSystemCommandsPattern, destructiveName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v10'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV10(); err != nil {
+		t.Fatal(err)
+	}
+	if pat, enabled := readPattern(shutdownName); pat != shutdownRebootPattern || enabled {
+		t.Fatalf("upgraded %s = (%q, enabled=%v), want v10 pattern and enabled=false", shutdownName, pat, enabled)
+	}
+	if pat, enabled := readPattern(destructiveName); pat != destructiveSystemCommandsPattern || !enabled {
+		t.Fatalf("upgraded %s = (%q, enabled=%v), want v10 pattern and enabled=true", destructiveName, pat, enabled)
+	}
+
+	// Operator-customized patterns must not be overwritten.
+	const custom = `\bcustom_shutdown\b`
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, custom, shutdownName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v10'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedDefaultInterceptRulesV10(); err != nil {
+		t.Fatal(err)
+	}
+	if pat, _ := readPattern(shutdownName); pat != custom {
 		t.Fatalf("custom pattern overwritten: got %q, want %q", pat, custom)
 	}
 }

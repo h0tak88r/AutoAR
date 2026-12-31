@@ -198,7 +198,7 @@ func parseInitialGoalTarget(goal string, appScopes map[string]bool, androidTask 
 	return best.kind, best.value, best.targetURL, true
 }
 
-// seedInitialOperatorScope grants an initial exact-host operator scope row from
+// seedInitialOperatorScope grants an initial operator scope row for the goal host from
 // the primary target of an operator-submitted Goal when the task has no linked
 // company or existing manual scope. Must only be called from operator HTTP task
 // creation (createTask), never from LLM-triggered paths such as spawn_task.
@@ -233,6 +233,10 @@ func (s *Server) seedInitialOperatorScope(t *Task, goal string, hasCompanyScope 
 	}
 	if gw := db.DomainKey(s.llmHost()); gw != "" && db.DomainKey(value) == gw {
 		log.Printf("[seed] task %s: refusing initial operator scope for LLM gateway host %q", t.ID, value)
+		return
+	}
+	if kind == "subdomain" && db.IsPublicSuffixHost(value) {
+		log.Printf("[seed] task %s: refusing initial operator scope for public suffix host %q; add the scope by hand", t.ID, value)
 		return
 	}
 	seeded, err := as.SeedInitialGoalOperatorScope(taskID, kind, value, targetURL, "initial target from task goal")

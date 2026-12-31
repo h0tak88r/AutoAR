@@ -167,8 +167,10 @@ func secretRow(n int, task, host, path string) leadRow {
 }
 
 func TestTaskLeadsEqualAFullScan(t *testing.T) {
+	t.Parallel()
 	for seed := range int64(6) {
 		t.Run(strconv.FormatInt(seed, 10), func(t *testing.T) {
+			t.Parallel()
 			tr, _ := openTraffic(t)
 			store, err := oob.NewStore("http://callback.example.test")
 			if err != nil {
@@ -255,6 +257,7 @@ SELECT ?1,COALESCE(MAX(seq),0)+1,1,?2,1,0,?3 FROM stream_messages WHERE exchange
 }
 
 func TestTaskLeadsParseEachExchangeOnce(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	parses := watchParses(tr)
 	var rows []leadRow
@@ -307,6 +310,7 @@ func TestTaskLeadsParseEachExchangeOnce(t *testing.T) {
 }
 
 func TestTaskLeadsWindow(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	parses := watchParses(tr)
 	var rows []leadRow
@@ -344,6 +348,7 @@ func TestTaskLeadsWindow(t *testing.T) {
 // Exchanges on another port must not crowd out a port-qualified target's window,
 // either on the initial index pass or on incremental updates.
 func TestTaskLeadsPortFilterBeforeWindowLimit(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var rows []leadRow
 	rows = append(rows, leadRow{id: "p443-old", task: "7", host: "app.test", port: ":443", path: "/secret443", ts: 100, respBody: `{"k":"AKIAIOSFODNN7EXAMPLE"}`})
@@ -375,6 +380,7 @@ func TestTaskLeadsPortFilterBeforeWindowLimit(t *testing.T) {
 }
 
 func TestTaskLeadsIndexPlans(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if plan := queryPlan(t, tr, leadIndexAll, "7", 100); !strings.Contains(plan, "idx_ex_task_ts (task_id=?)") {
 		t.Errorf("the first pass does not go by the task index:\n%s", plan)
@@ -385,6 +391,7 @@ func TestTaskLeadsIndexPlans(t *testing.T) {
 }
 
 func TestTaskLeadsSubdomainsOfATarget(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	for i, h := range []string{"app.test", "a.app.test", "deep.b.app.test", "notapp.test", "app.test.evil.test"} {
 		insertRow(t, tr, secretRow(i, "7", h, "/x"))
@@ -404,6 +411,7 @@ func TestTaskLeadsSubdomainsOfATarget(t *testing.T) {
 
 // The leads of one host of a domain do not crowd out those of another.
 func TestTaskLeadsOfManySubdomains(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var rows []leadRow
 	for i := range 2 * (signalMaxLimit + 20) { // each lead twice, so that they come first
@@ -422,6 +430,7 @@ func TestTaskLeadsOfManySubdomains(t *testing.T) {
 // A round that runs out of time answers with what the last complete one found, and the
 // goroutine goes on for the next.
 func TestTaskLeadsOutOfTime(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	parses := watchParses(tr)
 	insertRow(t, tr, secretRow(1, "7", "one.test", "/a"))
@@ -454,6 +463,7 @@ func TestTaskLeadsOutOfTime(t *testing.T) {
 
 // Of several hosts the ones with little to read are ready first.
 func TestTaskLeadsOutOfTimeOnABusyHost(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	parses := watchParses(tr)
 	var rows []leadRow
@@ -482,6 +492,7 @@ func TestTaskLeadsOutOfTimeOnABusyHost(t *testing.T) {
 // What a cut short first read knows is what was parsed: nothing is concluded from the
 // exchanges that are missing.
 func TestTaskLeadsOutOfTimeAtFirst(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	parses := watchParses(tr)
 	n := 0
@@ -524,6 +535,7 @@ func TestTaskLeadsOutOfTimeAtFirst(t *testing.T) {
 
 // The state reads the database, so it has what no observer is told of.
 func TestTaskLeadsSeeUnownedAndRewrittenExchanges(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if got := readLeads(t, tr, 7, domains("app.test")); len(got) != 0 {
 		t.Fatalf("leads %+v", got)
@@ -545,6 +557,7 @@ func TestTaskLeadsSeeUnownedAndRewrittenExchanges(t *testing.T) {
 }
 
 func TestTaskLeadsOfDeletedTrafficAreGone(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	insertRow(t, tr, secretRow(1, "7", "one.test", "/a"))
 	insertRow(t, tr, secretRow(2, "7", "two.test", "/b"))
@@ -568,6 +581,7 @@ func TestTaskLeadsOfDeletedTrafficAreGone(t *testing.T) {
 // While the goroutine is busy with one exchange, a read without time left knows that
 // its windows lack what came since, and shows nothing that was deleted.
 func TestTaskLeadsBehindABusyCatchUp(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	insertRow(t, tr, secretRow(1, "7", "one.test", "/a"), secretRow(2, "7", "two.test", "/b"))
 	targets := domains("one.test", "two.test")
@@ -684,6 +698,7 @@ func TestTaskLeadsPauseAfterALongRun(t *testing.T) {
 // Two reads of a task can ask for different targets. The one whose windows are gone
 // when its turn comes is not told that there is nothing.
 func TestTaskLeadsTargetsChangeDuringARead(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	held, release := holdParses(watchParses(tr))
 	insertRow(t, tr, secretRow(1, "7", "one.test", "/a"), secretRow(2, "7", "two.test", "/b"))
@@ -711,6 +726,7 @@ func TestTaskLeadsTargetsChangeDuringARead(t *testing.T) {
 // An exchange can be recorded again under its id after the windows were built and
 // before its body is read.
 func TestTaskLeadsReplacedBeforeItIsParsed(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	held, release := holdParses(watchParses(tr))
 	insertRow(t, tr, secretRow(1, "7", "app.test", "/a"), secretRow(2, "7", "app.test", "/b"))
@@ -731,6 +747,7 @@ func TestTaskLeadsReplacedBeforeItIsParsed(t *testing.T) {
 
 // After a deletion SQLite gives the rowid of the last exchange to the next one.
 func TestTaskLeadsRowIDOfAnotherExchange(t *testing.T) {
+	t.Parallel()
 	t.Run("of a declared host", func(t *testing.T) { testRowIDReused(t, "app.test") })
 	t.Run("of another host", func(t *testing.T) { testRowIDReused(t, "two.test") })
 }
@@ -758,6 +775,7 @@ func testRowIDReused(t *testing.T, host string) {
 }
 
 func TestTaskLeadsBounds(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var rows []leadRow
 	for i := range 300 {
@@ -810,6 +828,7 @@ func TestTaskLeadsBounds(t *testing.T) {
 // What was dropped for space is gone from the leads of every host, and a new pass over
 // the whole task does not parse it again.
 func TestTaskLeadsForgetWhatWasDropped(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var rows []leadRow
 	for i := range 50 {
@@ -879,6 +898,7 @@ func checkSize(t *testing.T, st *leadState) {
 // before parsing begins, and empty windows are removed when dropOldest evicts
 // all of their references.
 func TestTaskLeadsIndexMetadataBudgetAndEmptyWindowCleanup(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	// Seed an older task so store-wide eviction can be observed during cold indexing.
 	insertRow(t, tr, secretRow(1, "6", "other.test", "/old-task"))
@@ -967,6 +987,7 @@ func TestTaskLeadsIndexMetadataBudgetAndEmptyWindowCleanup(t *testing.T) {
 
 // The size is right however the rows come and go.
 func TestTaskLeadsSizeReturnsToZero(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var rows []leadRow
 	for i := range 60 {
@@ -1031,6 +1052,7 @@ func TestTaskLeadsLeaveNoGoroutine(t *testing.T) {
 
 // A new exchange has the states it belongs to parse it before the next round asks.
 func TestCaptureWakesThePlannerStates(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	parses := watchParses(tr)
 	tr.leads.wakeDelay = 0
@@ -1077,6 +1099,7 @@ func TestCaptureWakesThePlannerStates(t *testing.T) {
 
 // A blob that comes back is read in the next round.
 func TestTaskLeadsReadAMissingBlobLater(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	b := tr.spill([]byte("AKIAIOSFODNN7EXAMPLE "+strings.Repeat("x", maxInlineBody)), "text/plain")
 	if b.hash == "" {
@@ -1101,6 +1124,7 @@ func TestTaskLeadsReadAMissingBlobLater(t *testing.T) {
 
 // Whatever a state keeps of the traffic, it is no credential and no body.
 func TestTaskLeadsKeepNoSecret(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	tok := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"subject-31337"}`)) + ".sigsigsig-3141"
 	insertRow(t, tr, leadRow{id: "x-1", task: "7", host: "app.test", path: "/login", method: "POST", ts: 1, reqHead: "Content-Type: application/json\nCookie: session=cookie-secret-1\n",
@@ -1198,6 +1222,7 @@ func TestTaskLeadsHoldNoHeadAndNoURL(t *testing.T) {
 }
 
 func TestTaskLeadsConcurrently(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	tr.leads.wakeDelay = time.Millisecond
 	targets := domains("h0.test", "h1.test", "h2.test")
@@ -1348,7 +1373,9 @@ func BenchmarkPlannerRead(b *testing.B) {
 }
 
 func TestLeadStoreEvictionProtectsActiveCallers(t *testing.T) {
+	t.Parallel()
 	t.Run("mid_catchup_eviction_does_not_cancel_active_caller", func(t *testing.T) {
+		t.Parallel()
 		tr, err := Open(t.TempDir(), "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -1406,6 +1433,7 @@ func TestLeadStoreEvictionProtectsActiveCallers(t *testing.T) {
 	})
 
 	t.Run("pre_start_eviction_cannot_run_untracked", func(t *testing.T) {
+		t.Parallel()
 		tr, err := Open(t.TempDir(), "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)

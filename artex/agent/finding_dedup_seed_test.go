@@ -7,6 +7,7 @@ import "testing"
 // existing finding before registering) and in the reporter (no duplicate
 // reports, one finding per report).
 func TestPromptSeedsCarryDedupDiscipline(t *testing.T) {
+	t.Parallel()
 	for name, tmpl := range BuiltinPromptSeeds() {
 		switch name {
 		case "worker", "pentest":

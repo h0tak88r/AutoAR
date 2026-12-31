@@ -30,6 +30,7 @@ Extraction runs automatically when a task reaches a terminal status
 
 ```
 POST /api/tasks/{id}/lessons/extract
+POST /api/tasks/{id}/lessons/extract?include_retests=true
 ```
 
 It is idempotent for the same disposition. `rsi_lesson_evidence` is keyed by
@@ -38,28 +39,50 @@ no evidence and cannot inflate support. A later extract after a reversed
 disposition withdraws that finding's evidence from the opposite-kind lesson,
 including every retest of the finding, and retires the lesson when its live
 support hits zero. The evidence row stays, with `withdrawn_at` set. Confirming
-again clears that timestamp and restores the evidence; a retired lesson is
-un-retired only when it has no remaining live evidence. A negative disposition
-also withdraws the cautions written from the finding's retests. A change inside
-the negative group (`false_positive`, `duplicate`, `ignored`, `risk_accepted`)
-withdraws the finding from the previous negative lesson before writing the
-new action text.
+again inserts a new live row while keeping prior withdrawal rows for history; a
+retired lesson is un-retired only when it has no remaining live evidence. A
+negative disposition also withdraws the cautions written from the finding's
+retests and any machine-verified lesson written before manual triage. A change
+inside the negative group (`false_positive`, `duplicate`, `ignored`,
+`risk_accepted`) withdraws the finding from the previous negative lesson before
+writing the new action text.
 
 Extraction also runs after a disposition change (`SetFindingStatusWithNotify`,
 including bulk) and after a completed retest, in addition to terminal status
 and `POST /api/tasks/{id}/lessons/extract`. Reopening a finding
-(`pending` / `in_progress`) produces nothing and retracts nothing.
+(`pending` / `in_progress`) retracts no human-sourced evidence.
 
 Rules:
 
-| source | kind | action |
-|---|---|---|
-| finding `confirmed` / `resolved` / `fixed` | positive | `Confirmed <vulnclass>: <summary>` |
-| retest `reproduced` on such a finding | positive | `Reproduced <vulnclass> on retest: <summary>` |
-| finding `false_positive` / `duplicate` / `ignored` / `risk_accepted` | negative | `Do not re-report without new mechanics: <summary> (prior <status>)` |
-| retest `fixed` / `inconclusive` on a `confirmed` / `resolved` / `fixed` finding | caution | `Recheck before reporting <vulnclass>: a prior retest was <verdict>` |
+| source | kind | source_kind | action |
+|---|---|---|---|
+| finding `confirmed` / `resolved` / `fixed` | positive | `finding` | `Confirmed <vulnclass>: <summary>` |
+| retest `reproduced` on such a finding (or S1-verified / opt-in unattended) | positive | `retest` | `Reproduced <vulnclass> on retest: <summary>` |
+| finding `false_positive` / `duplicate` / `ignored` / `risk_accepted` | negative | `finding` | `Do not re-report without new mechanics: <summary> (prior <status>)` |
+| retest `fixed` / `inconclusive` on a `confirmed` / `resolved` / `fixed` finding (or S1-verified / opt-in unattended) | caution | `retest` | `Recheck before reporting <vulnclass>: a prior retest was <verdict>` |
+| `pending` / `in_progress` finding with machine-checked S1 proof (`verification_status='verified'`, `poe_level >= 3`) | positive | `finding_verified` | `Verified <vulnclass>: <summary>` |
+| `pending` / `in_progress` finding with `verification_status='false_positive'` | negative | `finding_verified` | `Do not re-report without new mechanics: <summary> (prior verified_false_positive)` |
 
-Pending and in-progress findings produce nothing: there is no outcome yet.
+Unverified `pending` and `in_progress` findings without an outcome still
+produce nothing: the evidence gate refuses unverified guesses.
+
+For unattended and benchmark runs where operators do not triage findings in the
+UI:
+
+- Findings that pass ARTEX's deterministic S1 proof gate
+  (`verification_status='verified'` with `poe_level >= 3`, or
+  `verification_status='false_positive'`) automatically extract under
+  `source_kind='finding_verified'`. A later human disposition cleanly
+  supersedes (on confirm) or retracts (on negative disposition) the
+  `finding_verified` evidence, and losing S1 verification before triage
+  withdraws only `finding_verified` evidence (leaving any reopened
+  human-sourced evidence untouched).
+- Setting `ARTEX_RSI_AUTO_EXTRACT=true` (or passing `?include_retests=true` to
+  `POST /api/tasks/{id}/lessons/extract`) additionally allows completed retests
+  (`status='completed' AND verdict<>''`) on unverified `pending` /
+  `in_progress` findings to extract under `source_kind='retest'`. A later
+  negative human disposition retracts all retest evidence automatically.
+
 Empty cue, action, or source is refused by the gate.
 
 An action is capped at 320 runes. In a negative action the summary is cut, not
@@ -79,17 +102,37 @@ company attribution is a later change.
 ## Selection
 
 `GET /api/tasks/{id}/lessons` returns the lessons visible to a task plus the
-rendered block. Selection is scoped:
+rendered block, `cue_matched` count, and `auto_extract` state. Selection is
+scoped, cue-aware, and balanced:
 
 - a lesson with no company is visible only to a task that also has no company;
-- company scope comes from `task_scope`, not `tasks.company_id`; a lesson is
-  company-scoped only when the source task had exactly one company, and a
-  task with several companies is not given a new lesson;
+- company scope comes from operator-approved `task_scope`, not `tasks.company_id`;
+  a lesson is company-scoped only when the source task had exactly one company,
+  and a task with several companies is not given a new lesson;
+- a bounded per-kind candidate pool is fetched from PostgreSQL ordered by scope
+  match and `support DESC`, preventing any single kind from starving the others
+  at the SQL layer;
 - lessons from the same company or the same task category rank first
   (company/category matches sort ahead of generic rows);
-- within a scope: positive before negative before caution, then support, then
-  recency;
-- at most eight lessons are rendered, and the block stops at 1800 characters
+- within a scope tier, lessons rank deterministically (zero LLM calls) by:
+  1. `cue` relevance score against the task's name, goal, description, linked
+     asset URLs/domains/services/titles/technologies (capped to 64 rows), and
+     existing task finding classes — using normalized word-boundary tokens and
+     a compact canonical security-class synonym table (e.g. `sqli` <->
+     `sql injection`, `xss` <-> `cross-site scripting`, `idor` <-> `bola`,
+     `ssrf` <-> `server-side request forgery`, `rce` <-> `command injection`,
+     `lfi` <-> `path traversal`, `ssti` <-> `template injection`, `xxe` <->
+     `xml external entity`, `graphql`, `upload`, `jwt`, `oauth`, `auth`), plus
+     a smaller tiebreaker for overlapping non-stopword tokens in `action`;
+  2. `support DESC` (evidence count beats lower support regardless of kind —
+     `positive` lessons no longer drown out high-support `negative` or
+     `caution` lessons);
+  3. kind tiebreaker (`negative`, `positive`, `caution`) and recency (`id DESC`);
+- when `limit >= 3` and multiple kinds exist in the candidate pool, balanced
+  kind representation reserves at least one slot per present kind and caps
+  `positive` lessons at `ceil(limit/2)` while non-positive candidates remain,
+  then backfills any remaining slots in strict rank order;
+- at most eight lessons are injected, and the block stops at 1800 characters
   (runes, not bytes).
 
 Duplicates are merged at extraction time by a dedupe key over kind, scope, cue,

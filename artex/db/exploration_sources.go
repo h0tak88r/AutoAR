@@ -24,7 +24,11 @@ func (s *ExplorationStore) DirectSourceStores() ([]DirectSourceStore, error) {
 }
 
 func (s *ExplorationStore) DirectSourceStoresContext(ctx context.Context) ([]DirectSourceStore, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return s.directSourceStoresWithQueryer(ctx, s.db)
+}
+
+func (s *ExplorationStore) directSourceStoresWithQueryer(ctx context.Context, q contextQuerier) ([]DirectSourceStore, error) {
+	rows, err := q.QueryContext(ctx, `
 SELECT source.id, source.exploration_id, source.description, source.goal, source.status
 FROM tasks owner
 JOIN task_relations relation ON relation.task_id=owner.id
@@ -350,20 +354,43 @@ func (s *ExplorationStore) ActivityTraceSearchAllWithSourcesContext(ctx context.
 	if limit <= 0 {
 		limit = 100
 	}
-	out, err := s.ActivityTraceSearchExcludingContext(ctx, excludeNodeID, q, limit, includeDetail)
+	probeLimit := 0
+	if includeDetail {
+		probeLimit = traceSearchProbeLimit()
+	}
+	var db contextQuerier = s.db
+	var tx *sql.Tx
+	if probeLimit > 0 {
+		var err error
+		tx, err = s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		db = tx
+	}
+	search := func(scope traceScope) ([]Activity, error) {
+		return scope.search(ctx, db, q, limit, includeDetail, probeLimit)
+	}
+	out, err := search(traceScope{expID: s.expID, excludeNodeID: excludeNodeID})
 	if err != nil {
 		return nil, err
 	}
-	sources, err := s.DirectSourceStoresContext(ctx)
+	sources, err := s.directSourceStoresWithQueryer(ctx, db)
 	if err != nil {
 		return nil, err
 	}
 	for _, source := range sources {
-		acts, err := source.Store.ActivityTraceSearchTerminalIntentsContext(ctx, q, limit, includeDetail)
+		acts, err := search(traceScope{expID: source.Store.ID(), inherited: true})
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, markInheritedActivities(acts, source.Task.TaskID)...)
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	if len(out) > limit {

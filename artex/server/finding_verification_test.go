@@ -19,6 +19,7 @@ import (
 const verificationBody = "HTTP/1.1 200 OK\nuser   admin:\tx7\nend of dump"
 
 func TestNormalizeEvidenceText(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"  a\t\tb\r\n c  ": "a b c",
 		"Admin  User":      "Admin User", // case is kept
@@ -32,6 +33,7 @@ func TestNormalizeEvidenceText(t *testing.T) {
 }
 
 func TestShortQuoteCapsAtSixtyRunes(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("é", 100)
 	if got := []rune(shortQuote(long)); len(got) != verificationNoteQuoteLen {
 		t.Fatalf("shortQuote kept %d runes, want %d", len(got), verificationNoteQuoteLen)

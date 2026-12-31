@@ -17,6 +17,7 @@ import (
 )
 
 func TestConnectionConfirmsProfileTimeout(t *testing.T) {
+	t.Parallel()
 	endpoint, _, _ := keyRecorder(t)
 	s := &Server{allowLoopbackModels: true}
 	for _, tc := range []struct{ input, want int }{{600, 600}, {0, 0}, {-1, -1}, {90000, 86400}} {
@@ -561,6 +562,7 @@ func TestGlobalProfileReloadKeepsNewerTimeout(t *testing.T) {
 }
 
 func TestProfileChatCacheRejectsLateBuild(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	s.invalidateProfileAgents()
 	before := s.provCacheGen
@@ -609,6 +611,7 @@ func TestConfigFromProfileRequestTimeout(t *testing.T) {
 }
 
 func TestProfileTimeoutDefaults(t *testing.T) {
+	t.Parallel()
 	if got := profileTimeoutSeconds(nil, nil); got != 0 {
 		t.Fatalf("new profile timeout = %d, want 0", got)
 	}

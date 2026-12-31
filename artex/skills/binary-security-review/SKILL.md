@@ -19,6 +19,7 @@ This skill says what to check in a compiled program, in which order, and what co
 
 | Tool | Use | Where it exists |
 |---|---|---|
+| `ingest_binary_surface` | metadata in one call: hash, format, toolchain, hardening checks, imports by category, sections, addresses, secret previews; keeps a fact | built in, needs no sidecar |
 | `ghidra_*` tools | functions, pseudocode, strings, ranked attack surface | when the sidecar is configured (`ghidra_status`) |
 | `mcp__rea__*` tools | layout, headers, imports, disassembly, packages | when the rea server is configured, see `rea` |
 | python3, sha256sum, od | hashes and header fields | both images |
@@ -31,12 +32,16 @@ Commands below are written for a machine that has them. If neither they nor a si
 
 ### Phase 1: identification
 
+Call `ingest_binary_surface` first, with `target_host` or `android_package` when the file belongs to a declared target. Its result answers the first two points, and for Go and Rust programs lists the packages with their versions.
+
 - [ ] SHA-256, format, architecture, linking (static or dynamic), stripped or not: `file`, `readelf -h`.
 - [ ] compiler, language and build identifier: `readelf -n`, strings. Go and Rust binaries follow other rules than C and C++.
 - [ ] bundled libraries with their versions, checked against known vulnerabilities (`cve_lookup` for one CVE id). A version match is a lead, not a proof.
 - [ ] role of the program: privileges, user it runs as, setuid bit or file capabilities, which inputs cross a trust boundary.
 
 ### Phase 2: hardening (ELF)
+
+`ingest_binary_surface` returns these checks for ELF, PE and Mach-O as `present`, `partial`, `absent`, `unknown` or `not_applicable`; `unknown` means the file does not tell, so look further instead of reporting it. The table explains them and serves to confirm one by hand.
 
 | Protection | How to read it | Expected |
 |---|---|---|

@@ -94,6 +94,39 @@ func TestInterruptedCallsNoteFramesTheCalls(t *testing.T) {
 	}
 }
 
+// A tool killed by run cancellation may return a non-synthetic error result
+// (for example "[exit code -1]") before the harness synthesizes its own
+// interrupted message. Metadata stamps it interrupted so resume still warns.
+func TestInterruptedCallsRecognizesInterruptedMetadata(t *testing.T) {
+	f := newCheckpointFixture(t)
+	intent := f.intent("open")
+	f.call(intent, "Bash", map[string]any{"command": "echo first"}, "ok")
+	if _, err := f.s.AppendActivity(db.Activity{
+		NodeID: &intent, Kind: "tool_use", Tool: "Bash", ToolUseID: "call-2",
+		Summary: "Bash sleep 60", Detail: `{"command":"sleep 60"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.AppendActivity(db.Activity{
+		NodeID: &intent, Kind: "tool_result", Tool: "Bash", ToolUseID: "call-2",
+		IsError: true, Summary: "(no output)", Detail: "(no output)\n\n[exit code -1]",
+		Metadata: toolActivityMeta{Interrupted: true}.raw(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	history := []llm.Message{llm.UserText("start")}
+	history = append(history, known("call-1")...)
+	history = append(history, known("call-2")...)
+
+	got, err := interruptedCalls(f.s, intent, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "sleep 60") || !strings.Contains(got[0], "[no result") {
+		t.Fatalf("got %q, want interrupted call-2", got)
+	}
+}
+
 // A paused worker is told about the call that was running, and one whose process
 // died about the turn its transcript lacks. A worker that lost nothing is not.
 func TestResumedWorkerIsToldAboutInterruptedCalls(t *testing.T) {

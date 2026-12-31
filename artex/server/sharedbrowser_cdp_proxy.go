@@ -42,6 +42,8 @@ type cdpProxy struct {
 	tokens map[string]string // token -> holder
 	active map[*websocket.Conn]cdpClient
 	epoch  uint64 // invalidates upgrades in progress during an operator takeover
+
+	harvest *cdpHarvest // reads which requests the pages made, nil when off
 }
 
 type cdpClient struct {
@@ -73,6 +75,7 @@ func newCDPProxy(b *sharedBrowser) (*cdpProxy, error) {
 		Handler:           p,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	p.harvest = newCDPHarvest(b.parent, b.cfg.Harvest, b.now)
 	go func() { _ = p.srv.Serve(ln) }()
 	return p, nil
 }
@@ -86,6 +89,7 @@ func (p *cdpProxy) Close() {
 	p.disconnectLocked("")
 	p.mu.Unlock()
 	_ = p.srv.Close()
+	p.harvest.close()
 }
 
 func (p *cdpProxy) IssueToken(holder string) (token string, endpoint string, revoke func()) {
@@ -272,6 +276,7 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 
 	var mu sync.Mutex
 	sessions := map[string]bool{root.SessionID: true}
+	taskID := cdpHarvestTask(holder)
 	// Serialize event and reply delivery, restoring the browser session to
 	// the unscoped form expected by the client.
 	deliver := func(raw []byte, command string) error {
@@ -288,6 +293,7 @@ func (p *cdpProxy) handleWS(w http.ResponseWriter, r *http.Request, token, holde
 			if !sessions[frame.SessionID] || frame.Method == "Page.screencastFrame" {
 				return nil
 			}
+			p.harvest.offer(taskID, frame.Method, frame.Params)
 			if frame.Method == "Target.attachedToTarget" || frame.Method == "Target.detachedFromTarget" {
 				var child cdpMessage
 				if json.Unmarshal(frame.Params, &child) != nil || child.SessionID == "" {

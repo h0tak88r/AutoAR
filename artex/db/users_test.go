@@ -64,6 +64,7 @@ func countUsers(t *testing.T, d *DB) int {
 // A fresh install has no password yet: the seed creates ARTEX without a hash,
 // and running the migration again neither fails nor adds a second row.
 func TestUsersMigrationFreshInstall(t *testing.T) {
+	t.Parallel()
 	dsn, d := openScratch(t, "users_fresh")
 	if u := mustBreakGlass(t, d); u.PasswordHash != "" {
 		t.Fatalf("fresh install: password_hash = %q, want none", u.PasswordHash)
@@ -79,6 +80,7 @@ func TestUsersMigrationFreshInstall(t *testing.T) {
 // the setting, which stays as it was. A rerun leaves an existing ARTEX row (in
 // any letter case) unchanged.
 func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
+	t.Parallel()
 	dsn, d := openScratch(t, "users_upgrade")
 	// Simulate a database from before 0029 that already has a password.
 	if _, err := d.Exec(`DROP TABLE user_sessions, user_identities, users`); err != nil {
@@ -113,6 +115,7 @@ func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
 // Every CHECK constraint on the 0029 tables has a name a later migration can
 // use.
 func TestUsersMigrationNamesChecks(t *testing.T) {
+	t.Parallel()
 	_, d := openScratch(t, "users_checks")
 	rows, err := d.Query(`SELECT conname FROM pg_constraint
 WHERE contype='c' AND conrelid IN ('users'::regclass, 'user_identities'::regclass, 'user_sessions'::regclass)`)
@@ -141,7 +144,8 @@ WHERE contype='c' AND conrelid IN ('users'::regclass, 'user_identities'::regclas
 }
 
 func TestUsersStore(t *testing.T) {
-	_, d := openScratch(t, "users_store")
+	t.Parallel()
+	d := openScratchMigratedDB(t, "users_store")
 
 	email := "alice@example.com"
 	alice, err := d.CreateUser(NewUser{Username: " Alice ", DisplayName: "Alice", Email: &email, PasswordHash: "h1"})

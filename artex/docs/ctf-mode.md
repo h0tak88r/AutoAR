@@ -22,7 +22,7 @@ Defaults, each of which the request can still set:
 
 | Field | `goal` | `ctf` |
 | --- | --- | --- |
-| `plan_quiet_mode` | `true` | `false`: the planner looks at every finished worker |
+| `plan_quiet_mode` | `true` | `false`: the planner looks at every finished worker, and at any other event once it brought a new result |
 | `coverage_enabled` | `true` | `false` |
 | `skip_goal_decomposition` | `false` | `true`: the goal, as typed, is the single goal and no model call precedes the first round |
 

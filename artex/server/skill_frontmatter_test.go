@@ -11,6 +11,7 @@ import (
 )
 
 func TestYamlScalar(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ in, want string }{
 		{"rea", "rea"},
 		{"api-recon", "api-recon"},
@@ -34,6 +35,7 @@ func TestYamlScalar(t *testing.T) {
 // a colon+space and quotes in the description. The pre-fix format (raw
 // interpolation) fails exactly there and falls back to the directory name.
 func TestSkillFrontmatterRoundTrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	skillDir := filepath.Join(dir, "colon-skill")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {

@@ -47,6 +47,40 @@ func canonicalInterceptDomain(s string) (d string, mapped bool) {
 	return d, false
 }
 
+// idnaDotReplacer normalizes Unicode IDNA label separators to ASCII ".".
+var idnaDotReplacer = strings.NewReplacer("\u3002", ".", "\uff0e", ".", "\uff61", ".")
+
+// canonicalInterceptDomainPerLabel canonicalizes each DNS label independently
+// through idna.Lookup.ToASCII, keeping only labels refused by IDNA (such as an
+// underscore, leading hyphen, or invalid punycode label) lower-cased as
+// written. Block-rule matching uses this as a fallback alongside whole-name
+// CanonicalInterceptDomain so an IDN block rule still matches hosts carrying a
+// refused sibling label; allow rules keep whole-name matching only.
+func canonicalInterceptDomainPerLabel(s string) string {
+	d := strings.TrimSpace(s)
+	if d == "" {
+		return ""
+	}
+	d = strings.TrimSuffix(idnaDotReplacer.Replace(strings.ToLower(d)), ".")
+	if d == "" {
+		return ""
+	}
+	labels := strings.Split(d, ".")
+	for i, l := range labels {
+		if l == "" {
+			continue
+		}
+		if ascii, err := idna.Lookup.ToASCII(l); err == nil && ascii != "" {
+			labels[i] = ascii
+		}
+	}
+	return strings.Join(labels, ".")
+}
+
+func domainSuffixPatternPerLabel(s string) string {
+	return canonicalInterceptDomainPerLabel(DomainOfSuffix(s))
+}
+
 // ValidInterceptDomain checks an exact_domain pattern (and the domain of a
 // domain_suffix pattern) before it is stored, and returns the canonical form,
 // which is always CanonicalInterceptDomain's. It refuses:
@@ -73,6 +107,33 @@ func canonicalInterceptDomain(s string) (d string, mapped bool) {
 // positions) is kept lower-cased as written, as before: lower-casing is all the
 // profile would do to it, so the rule and the target spell it the same way.
 func ValidInterceptDomain(s string) (string, error) {
+	return validInterceptDomain(s, func(string) bool { return false })
+}
+
+// reservedNames are the single labels that name no public domain: special-use names
+// (RFC 2606, 6761, 6762, 7686) and "internal", which ICANN keeps for private use.
+var reservedNames = map[string]bool{"example": true, "internal": true, "invalid": true,
+	"local": true, "localhost": true, "onion": true, "test": true}
+
+// ValidBlockDomain is ValidInterceptDomain for the domain of a new block rule. It also
+// takes a reserved name such as "localhost" or "test". Any other single label is a whole
+// TLD, which is more likely a typing error.
+func ValidBlockDomain(s string) (string, error) {
+	return validInterceptDomain(s, func(label string) bool { return reservedNames[label] })
+}
+
+// StoredBlockDomain is ValidInterceptDomain for the domain of a block rule that is
+// already stored, maybe from before the names were checked. It takes every single label:
+// the target gate and the egress policy both enforce one, and enforcing it only denies more.
+// A hexadecimal number is refused as a decimal one is: the gate reads it as an IP address.
+func StoredBlockDomain(s string) (string, error) {
+	return validInterceptDomain(s, func(label string) bool {
+		digits, hex := strings.CutPrefix(label, "0x")
+		return !hex || strings.Trim(digits, "0123456789abcdef") != ""
+	})
+}
+
+func validInterceptDomain(s string, singleLabel func(string) bool) (string, error) {
 	for _, r := range strings.TrimSpace(s) {
 		if unicode.IsSpace(r) || unicode.IsControl(r) {
 			return "", fmt.Errorf("contains whitespace or a control character")
@@ -91,7 +152,7 @@ func ValidInterceptDomain(s string) (string, error) {
 			return "", fmt.Errorf("has an empty label (leading, doubled or extra trailing dot)")
 		}
 	}
-	if len(labels) < 2 {
+	if len(labels) < 2 && !singleLabel(d) {
 		return "", fmt.Errorf("is a single label, not a domain (e.g. example.com)")
 	}
 	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
@@ -146,18 +207,18 @@ func ValidFuzzyDomainPattern(s string) (string, error) {
 // with one leading "*." or "." dropped, so "*.Example.com" and ".example.com"
 // both mean example.com and its subdomains. Empty when nothing is left.
 func DomainSuffixPattern(s string) string {
-	return CanonicalInterceptDomain(domainSuffixDomain(s))
+	return CanonicalInterceptDomain(DomainOfSuffix(s))
 }
 
 // ValidDomainSuffixPattern is DomainSuffixPattern for a pattern about to be
 // stored: the domain left once the prefix is dropped must pass
 // ValidInterceptDomain.
 func ValidDomainSuffixPattern(s string) (string, error) {
-	return ValidInterceptDomain(domainSuffixDomain(s))
+	return ValidInterceptDomain(DomainOfSuffix(s))
 }
 
-// domainSuffixDomain drops one leading "*." or "." from a domain_suffix pattern.
-func domainSuffixDomain(s string) string {
+// DomainOfSuffix drops one leading "*." or "." from a domain_suffix pattern.
+func DomainOfSuffix(s string) string {
 	d := strings.TrimSpace(s)
 	if rest, ok := strings.CutPrefix(d, "*."); ok {
 		return rest
@@ -223,19 +284,27 @@ func (r AssetInterceptRule) Reason() string {
 // such as %2F, a trailing slash, an added query, /./), and fuzzy_url misses an
 // encoded form of its substring. At tool dispatch the string is the URL the
 // call declares (intercept, targetCheck.run).
-func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) {
+func matchOne(r AssetInterceptRule, domains, ips, urls []string, allowPerLabel bool) (string, bool) {
 	p := strings.TrimSpace(r.Pattern)
 	if p == "" {
 		return "", false
 	}
+	perLabel := allowPerLabel && r.Action != "allow"
 	switch r.Kind {
 	case "exact_domain":
 		want := CanonicalInterceptDomain(p)
-		if want == "" {
+		wantPL := ""
+		if perLabel {
+			wantPL = canonicalInterceptDomainPerLabel(p)
+		}
+		if want == "" && wantPL == "" {
 			return "", false
 		}
 		for _, d := range domains {
-			if CanonicalInterceptDomain(d) == want {
+			if want != "" && CanonicalInterceptDomain(d) == want {
+				return d, true
+			}
+			if wantPL != "" && canonicalInterceptDomainPerLabel(d) == wantPL {
 				return d, true
 			}
 		}
@@ -260,22 +329,44 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 		// matches "a.example.com" but not "a.example.com.evil.net" or
 		// "badexample.com", which fuzzy_domain's substring match lets through.
 		want := DomainSuffixPattern(p)
-		if want == "" {
+		wantPL := ""
+		if perLabel {
+			wantPL = domainSuffixPatternPerLabel(p)
+		}
+		if want == "" && wantPL == "" {
 			return "", false
 		}
 		for _, d := range domains {
-			if cd := CanonicalInterceptDomain(d); cd == want || strings.HasSuffix(cd, "."+want) {
-				return d, true
+			if want != "" {
+				if cd := CanonicalInterceptDomain(d); cd == want || strings.HasSuffix(cd, "."+want) {
+					return d, true
+				}
+			}
+			if wantPL != "" {
+				if cd := canonicalInterceptDomainPerLabel(d); cd == wantPL || strings.HasSuffix(cd, "."+wantPL) {
+					return d, true
+				}
 			}
 		}
 	case "fuzzy_domain":
 		lp := CanonicalInterceptDomain(p)
-		if lp == "" {
+		lpPL := ""
+		if perLabel {
+			lpPL = canonicalInterceptDomainPerLabel(p)
+		}
+		if lp == "" && lpPL == "" {
 			return "", false
 		}
 		for _, d := range domains {
-			if cd := CanonicalInterceptDomain(d); cd != "" && strings.Contains(cd, lp) {
-				return d, true
+			if lp != "" {
+				if cd := CanonicalInterceptDomain(d); cd != "" && strings.Contains(cd, lp) {
+					return d, true
+				}
+			}
+			if lpPL != "" {
+				if cd := canonicalInterceptDomainPerLabel(d); cd != "" && strings.Contains(cd, lpPL) {
+					return d, true
+				}
 			}
 		}
 	case "fuzzy_ip":
@@ -322,13 +413,19 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 
 // MatchAssetInterceptRules returns the first enabled rule matching the given
 // domain/IP/URL candidates, plus the concrete matched value.
-// Used by insert_assets to match raw input (assetInputItem not yet persisted).
+// Used by insert_assets and block-rule checks; block rules also compare IDN
+// domains label by label so a single IDNA-refused label cannot evade a block
+// rule, while allow rules remain strictly whole-name.
 func MatchAssetInterceptRules(rules []AssetInterceptRule, domains, ips, urls []string) (AssetInterceptRule, string, bool) {
+	return matchAssetInterceptRules(rules, domains, ips, urls, true)
+}
+
+func matchAssetInterceptRules(rules []AssetInterceptRule, domains, ips, urls []string, allowPerLabel bool) (AssetInterceptRule, string, bool) {
 	for _, r := range rules {
 		if !r.Enabled {
 			continue
 		}
-		if v, ok := matchOne(r, r.notSpared(domains), ips, urls); ok {
+		if v, ok := matchOne(r, r.notSpared(domains), ips, urls, allowPerLabel); ok {
 			return r, v, true
 		}
 	}
@@ -408,11 +505,11 @@ type AssetGateDecision struct {
 // (i.e. no whitelist, everything is allowed), so that "no allow rules
 // configured" does not block every asset.
 func EvaluateAssetGate(blockRules, allowRules []AssetInterceptRule, domains, ips, urls []string) AssetGateDecision {
-	if rule, _, ok := MatchAssetInterceptRules(blockRules, domains, ips, urls); ok {
+	if rule, _, ok := matchAssetInterceptRules(blockRules, domains, ips, urls, true); ok {
 		return AssetGateDecision{Allowed: false, Reason: rule.Reason()}
 	}
 	if hasEnabledRule(allowRules) {
-		if _, _, ok := MatchAssetInterceptRules(allowRules, domains, ips, urls); !ok {
+		if _, _, ok := matchAssetInterceptRules(allowRules, domains, ips, urls, false); !ok {
 			return AssetGateDecision{Allowed: false, Reason: "Not in the task's allowed (whitelist) scope; testing is not permitted"}
 		}
 	}

@@ -11,6 +11,7 @@ import (
 )
 
 func TestParseExecArgs(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		args       []string
@@ -97,6 +98,7 @@ func TestParseExecArgs(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			mode, grants, timeoutMS, argv, err := parseExecArgs(tc.args)
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
@@ -123,6 +125,7 @@ func TestParseExecArgs(t *testing.T) {
 // Each is a single labelled stderr line: a two-line diagnostic reads like a
 // command error in a task transcript.
 func TestUnenforceablePolicy(t *testing.T) {
+	t.Parallel()
 	err := landlock.ErrUnsupported
 	enforce := unenforceablePolicy(landlockEnforce, err)
 	if strings.Contains(enforce, "\n") {

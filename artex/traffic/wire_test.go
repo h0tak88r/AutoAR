@@ -14,6 +14,7 @@ import (
 )
 
 func TestRecordWireExchangeStoresRawExchangeAndObserver(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var observed []Observed
 	tr.SetObserver(func(o Observed) { observed = append(observed, o) })
@@ -60,6 +61,7 @@ func TestRecordWireExchangeStoresRawExchangeAndObserver(t *testing.T) {
 }
 
 func TestRecordWireExchangeStoresAmbiguousFraming(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	head := "POST /ambiguous HTTP/1.1\r\nHost: app.example\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n"
 	id, err := tr.RecordWireExchange(WireExchange{
@@ -81,6 +83,7 @@ func TestRecordWireExchangeStoresAmbiguousFraming(t *testing.T) {
 }
 
 func TestRecordWireExchangeRefusesBlobFailure(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	// Make the blob parent path a regular file so creating the blob directory fails.
 	blobRoot := strings.TrimSuffix(tr.dir, "/") + "/_blobs"
@@ -101,6 +104,7 @@ func TestRecordWireExchangeRefusesBlobFailure(t *testing.T) {
 }
 
 func TestGetWireExchangeDoesNotInsertExtraNewline(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	reqHead := "GET /raw HTTP/1.1\r\nHost: app.example\r\n\r\n"
 	respHead := "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"
@@ -124,6 +128,7 @@ func TestGetWireExchangeDoesNotInsertExtraNewline(t *testing.T) {
 }
 
 func TestSpillReplacesPartialExistingBlob(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	body := bytes.Repeat([]byte("z"), maxInlineBody+256)
 	sum := sha256.Sum256(body)
@@ -162,6 +167,7 @@ func TestSpillReplacesPartialExistingBlob(t *testing.T) {
 }
 
 func TestIncompleteWireExchangeDoesNotSatisfyTaskCoverage(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	partial, err := tr.RecordWireExchange(WireExchange{
 		TaskID: "9", Method: "GET", URL: "http://app.example/partial",
@@ -207,6 +213,7 @@ func TestIncompleteWireExchangeDoesNotSatisfyTaskCoverage(t *testing.T) {
 }
 
 func TestRecordWireExchangeDechunksBeforeDecodingAndObserver(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	var observed []Observed
 	tr.SetObserver(func(o Observed) { observed = append(observed, o) })

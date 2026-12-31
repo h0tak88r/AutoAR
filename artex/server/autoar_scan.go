@@ -69,7 +69,7 @@ func (s *Server) scopeForScan(hunt int64) ([]taskScopeReq, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, rules, err := readTaskScope(s.m.PG(), s.m.dir, strconv.FormatInt(hunt, 10), false)
+	_, rules, err := readTaskScope(context.Background(), s.m.PG(), s.m.dir, strconv.FormatInt(hunt, 10), false)
 	if err != nil {
 		return nil, err
 	}

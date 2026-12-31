@@ -71,6 +71,7 @@ func TestUpsertIPStoresCanonicalAddress(t *testing.T) {
 }
 
 func TestCalcCSegmentMappedAndCanonical(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"::ffff:10.1.2.3": "10.1.2.0/24",
 		"2001:DB8:1:2::5": "2001:db8:1::/48",

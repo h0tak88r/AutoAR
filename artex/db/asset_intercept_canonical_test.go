@@ -7,6 +7,7 @@ import "testing"
 // a malformed target still has to meet the rules (the built-in fuzzy ".gov.cn"
 // rule must still hit "x..gov.cn").
 func TestCanonicalInterceptDomainUnchanged(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		want string

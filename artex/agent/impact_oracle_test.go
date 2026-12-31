@@ -37,6 +37,7 @@ func cite(role, rawURL string, status int, body string, headers ...string) cited
 }
 
 func TestImpactOracle(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/go?next=x"
 	const ok, doubt, refuse = "ok", "doubt", "refuse"
 	for _, tc := range []struct {
@@ -161,6 +162,7 @@ func TestImpactOracle(t *testing.T) {
 
 // An address that cannot be read proves nothing and stops nothing.
 func TestImpactRedirectAddresses(t *testing.T) {
+	t.Parallel()
 	const next = "next=https%3A%2F%2Fevil.test%2F"
 	to := func(page, location string) []citedExchange {
 		return []citedExchange{cite("proof", page, 302, "", "Location", location)}
@@ -186,6 +188,7 @@ func (r exchangeRecorder) FindingExchange(context.Context, int64, string) (traff
 
 // What cannot be read contradicts nothing.
 func TestImpactOracleNeedsWholeExchanges(t *testing.T) {
+	t.Parallel()
 	in, refs := db.RecordFindingInput{VulnClass: "xss", Name: "x"}, []db.TrafficRef{{TrafficID: "x-1", Role: "proof"}}
 	empty := cite("", "https://app.test/", 302, "").AccessExchange
 	ts := NewToolSet(nil, "worker")
@@ -231,7 +234,7 @@ func TestReportFindingImpactCheck(t *testing.T) {
 	previous := FindingTrafficBindingEnabled()
 	SetFindingTrafficBindingEnabled(func() bool { return true })
 	t.Cleanup(func() { SetFindingTrafficBindingEnabled(previous) })
-	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +252,7 @@ func TestReportFindingImpactCheck(t *testing.T) {
 	ts.SetTaskID(task.ID)
 	ts.SetFindingRecorder(evidence.New(d, tr, t.TempDir()))
 	woken := 0
-	ts.SetNotifyFinding(func(int64, string) { woken++ })
+	ts.SetNotifyFinding(func(int64, string, bool) { woken++ })
 	report := func(class, path, refs string) actool.Result {
 		t.Helper()
 		return callGuardTool(t, ts.addFinding(), fmt.Sprintf(`{"vulnclass":%q,"name":"%s on %s","severity":"high","summary":"GET https://app.test%s","counterevidence":"tried two encodings"%s}`, class, class, path, path, refs))
@@ -364,6 +367,7 @@ func TestReportFindingImpactCheck(t *testing.T) {
 }
 
 func TestSystemicFindingsAreOnePerHost(t *testing.T) {
+	t.Parallel()
 	in := func(name, summary string) db.RecordFindingInput {
 		return db.RecordFindingInput{VulnClass: "misconfiguration", Name: name, Summary: summary}
 	}
@@ -450,13 +454,14 @@ func TestSystemicFindingsAreOnePerHost(t *testing.T) {
 // The wire tools ask the guard before they send, for everything they are about
 // to send.
 func TestWireToolsKeepPredefinedAccountsFromLocking(t *testing.T) {
+	t.Parallel()
 	hits := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		http.Error(w, "wrong", http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,6 +512,7 @@ func TestWireToolsKeepPredefinedAccountsFromLocking(t *testing.T) {
 }
 
 func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int64
 	var delay atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -520,7 +526,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 
 	newEnv := func(t *testing.T) (context.Context, *ToolSet, *traffic.Traffic) {
 		t.Helper()
-		tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+		tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -681,7 +687,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 		}))
 		defer mSrv.Close()
 
-		tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+		tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}

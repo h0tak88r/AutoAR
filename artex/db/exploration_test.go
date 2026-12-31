@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -300,6 +301,7 @@ func TestNodesPageQueryMatchesID(t *testing.T) {
 }
 
 func TestMissingAnchorAssetIDs(t *testing.T) {
+	t.Parallel()
 	found := map[int64]bool{2: true, 5: true}
 	if got := missingAnchorAssetIDs([]int64{2, 5, 2}, found); len(got) != 0 {
 		t.Fatalf("expected no missing IDs, got %v", got)
@@ -308,6 +310,19 @@ func TestMissingAnchorAssetIDs(t *testing.T) {
 	want := []int64{9, 7, 0}
 	if !slices.Equal(got, want) {
 		t.Fatalf("missingAnchorAssetIDs = %v, want %v", got, want)
+	}
+
+	var nilErr *MissingAnchorAssetsError
+	if nilErr.Error() != "" {
+		t.Fatalf("nil MissingAnchorAssetsError.Error() = %q, want empty", nilErr.Error())
+	}
+	err := error(&MissingAnchorAssetsError{Missing: []int64{1, 2, 3}})
+	if wantMsg := "asset IDs do not exist: [1 2 3]; use existing IDs or register the assets first"; err.Error() != wantMsg {
+		t.Fatalf("MissingAnchorAssetsError.Error() = %q, want %q", err.Error(), wantMsg)
+	}
+	var typed *MissingAnchorAssetsError
+	if !errors.As(err, &typed) || !slices.Equal(typed.Missing, []int64{1, 2, 3}) {
+		t.Fatalf("errors.As(MissingAnchorAssetsError) failed: %+v", typed)
 	}
 }
 
@@ -343,6 +358,10 @@ func TestAddNodeAndRecordFindingRejectMissingAnchors(t *testing.T) {
 		t.Helper()
 		if err == nil {
 			t.Fatal("expected missing-asset error, got nil")
+		}
+		var missingErr *MissingAnchorAssetsError
+		if !errors.As(err, &missingErr) || !slices.Equal(missingErr.Missing, []int64{deletedID}) {
+			t.Fatalf("expected *MissingAnchorAssetsError with [%d], got %T: %v", deletedID, err, err)
 		}
 		msg := err.Error()
 		if !strings.Contains(msg, "do not exist") || !strings.Contains(msg, strconv.FormatInt(deletedID, 10)) ||

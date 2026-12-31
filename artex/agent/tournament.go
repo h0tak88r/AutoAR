@@ -92,7 +92,7 @@ func CheckTournamentObjective(ctx context.Context, ts *db.ExplorationStore, summ
 	for _, id := range parents {
 		it.ParentIDs = append(it.ParentIDs, json.RawMessage(fmt.Sprint(id)))
 	}
-	if _, err := t.checkClosedHypothesis(it); err != nil {
+	if _, _, err := t.checkClosedHypothesis(it); err != nil {
 		return err
 	}
 	if _, err := t.checkGateConstantIntent(it); err != nil {

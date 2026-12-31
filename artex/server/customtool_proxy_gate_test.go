@@ -1,7 +1,15 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -94,8 +102,9 @@ func TestCustomHTTPOwnProxyHostnameRebindingRefused(t *testing.T) {
 	}
 }
 
-// Gate off (sandbox off): the proxy is not checked, as on c03939c1. The tool
-// URL itself is not checked in that mode either.
+// Gate off (sandbox off) inside a task scope: a loopback lab proxy still works
+// (just like a loopback target URL when TargetGate is off), while cloud
+// metadata / link-local / unspecified proxy addresses remain hard-blocked.
 func TestCustomHTTPOwnProxyGateOffUnchanged(t *testing.T) {
 	g := newGateServer(t)
 	off := false
@@ -105,6 +114,11 @@ func TestCustomHTTPOwnProxyGateOffUnchanged(t *testing.T) {
 		Exec: execJSON(t, map[string]any{"url": "http://api.example.com/", "proxy": "http://" + host + ":" + port})})
 	if out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil); isErr || !strings.Contains(out, "probe-reached") || hits.Load() != 1 {
 		t.Fatalf("gate off, loopback proxy: error=%v out=%q hits=%d", isErr, out, hits.Load())
+	}
+	metaTool := g.s.buildCustomTool(&db.Tool{Key: "probe_gate_off_meta", Kind: "http",
+		Exec: execJSON(t, map[string]any{"url": "http://api.example.com/", "proxy": "http://169.254.169.254:80"})})
+	if out, isErr := callTool(t, metaTool, gatedCtx(task, 0), `{}`, nil); !isErr || !strings.Contains(out, "proxy blocked") {
+		t.Fatalf("gate off, metadata proxy: error=%v out=%q", isErr, out)
 	}
 }
 
@@ -201,5 +215,156 @@ func TestSandboxHTTPToolGatesOwnProxy(t *testing.T) {
 	out, isErr = call(proxied)
 	if isErr || !strings.Contains(out, "CANARY_BODY") || proxyHits.Load() != 1 || targetHits.Load() != before {
 		t.Fatalf("required mode, approved in-scope proxy: error=%v out=%q proxy hits=%d", isErr, out, proxyHits.Load())
+	}
+}
+
+func TestValidateHTTPToolProxyRejectsInternalAndInvalid(t *testing.T) {
+	blocked := []string{
+		"http://127.0.0.1:18081",
+		"127.0.0.1:18081",
+		"http://[::1]:18081",
+		"http://[::ffff:127.0.0.1]:18081",
+		"http://2130706433:18081",
+		"http://0x7f000001:18081",
+		"http://0177.0.0.1:18081",
+		"http://0.0.0.0:18081",
+		"http://localhost:18081",
+		"http://sub.localhost:18081",
+		"http://169.254.169.254:80",
+		"http://100.100.100.200:80",
+		"http://[fd00:ec2::254]:80",
+		"http://10.0.0.5:3128",
+		"http://172.16.0.5:3128",
+		"http://192.168.1.5:3128",
+		"socks5://127.0.0.1:1080",
+		"ftp://203.0.113.1:21",
+		"file:///etc/passwd",
+		"http://",
+		"http://{proxy_host}:8080",
+	}
+	for _, p := range blocked {
+		if err := validateHTTPToolProxy(p); err == nil {
+			t.Errorf("validateHTTPToolProxy(%q) = nil, want refusal", p)
+		}
+	}
+
+	allowed := []string{
+		"",
+		"http://203.0.113.1:8080",
+		"https://203.0.113.1:8443",
+		"socks5://203.0.113.1:1080",
+		"socks5h://proxy.example.com:1080",
+	}
+	for _, p := range allowed {
+		if err := validateHTTPToolProxy(p); err != nil {
+			t.Errorf("validateHTTPToolProxy(%q) = %v, want nil", p, err)
+		}
+	}
+
+	// Cloud metadata remains hard-blocked even when listed in the allowlist.
+	t.Setenv(CustomToolProxyAllowlistEnv, "127.0.0.1:18081,169.254.169.254:80")
+	if err := validateHTTPToolProxy("http://127.0.0.1:18081"); err != nil {
+		t.Fatalf("allowlisted loopback proxy refused: %v", err)
+	}
+	if err := validateHTTPToolProxy("http://169.254.169.254:80"); err == nil {
+		t.Fatal("cloud metadata proxy accepted despite hard block")
+	}
+}
+
+func TestRunHTTPToolBlocksInternalProxy(t *testing.T) {
+	noSandbox(t)
+	var hits atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"data":[{"id":"hit-marker"}]}`))
+	}))
+	defer listener.Close()
+
+	u, err := url.Parse(listener.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := u.Port()
+
+	s := &Server{
+		modelLookupIP: func(_ context.Context, host string) ([]netip.Addr, error) {
+			if host == "rebind.example.test" {
+				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			}
+			return nil, fmt.Errorf("unexpected lookup %s", host)
+		},
+	}
+
+	for _, proxy := range []string{
+		listener.URL,
+		"http://localhost:" + port,
+		"http://2130706433:" + port,
+		"http://0x7f000001:" + port,
+		"http://0177.0.0.1:" + port,
+		"http://[::1]:" + port,
+		"http://169.254.169.254:80",
+		"http://rebind.example.test:" + port,
+	} {
+		raw, _ := json.Marshal(map[string]any{
+			"method": "GET",
+			"url":    "http://example.com/",
+			"proxy":  proxy,
+		})
+		res, err := s.runHTTPTool(context.Background(), "test", raw, map[string]any{}, nil)
+		if err != nil {
+			t.Fatalf("proxy %q: unexpected error: %v", proxy, err)
+		}
+		if !res.IsError || !strings.Contains(res.Flatten(), "proxy blocked") {
+			t.Fatalf("proxy %q was not blocked: isError=%v out=%q", proxy, res.IsError, res.Flatten())
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("blocked internal proxies hit loopback listener %d time(s)", n)
+	}
+
+	// Explicitly allowlisting the exact host:port permits the loopback proxy.
+	t.Setenv(CustomToolProxyAllowlistEnv, u.Host)
+	raw, _ := json.Marshal(map[string]any{
+		"method": "GET",
+		"url":    "http://example.com/",
+		"proxy":  listener.URL,
+	})
+	res, err := s.runHTTPTool(context.Background(), "test", raw, map[string]any{}, nil)
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), "hit-marker") || hits.Load() != 1 {
+		t.Fatalf("allowlisted proxy failed: err=%v isError=%v out=%q hits=%d", err, res.IsError, res.Flatten(), hits.Load())
+	}
+}
+
+func TestCustomToolTestEndpointBlocksLoopbackOwnProxy(t *testing.T) {
+	g := newGateServer(t)
+	_, hits, host, port := countingServer(t)
+	proxyURL := "http://" + host + ":" + port
+	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(
+		`{"kind":"http","exec":{"method":"GET","url":"http://example.com/","proxy":%q},"params":{}}`, proxyURL))
+	if code != 400 {
+		t.Fatalf("POST /api/tools/custom/test with loopback proxy = HTTP %d %v, want 400", code, out)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("loopback listener received %d hit(s)", n)
+	}
+}
+
+func TestCreateCustomToolRejectsInternalProxy(t *testing.T) {
+	g := newGateServer(t)
+	schema := `{"type":"object","properties":{"q":{"type":"string"}}}`
+	for i, proxy := range []string{
+		"http://127.0.0.1:18081",
+		"http://[::1]:18081",
+		"http://169.254.169.254:80",
+		"http://localhost:18081",
+		"http://10.0.0.5:3128",
+	} {
+		key := fmt.Sprintf("t_badproxy_%d", i)
+		code, out := g.do(t, "POST", "/api/tools/custom", fmt.Sprintf(
+			`{"key":%q,"kind":"http","enabled":true,"schema":%s,"exec":{"method":"GET","url":"http://example.com/","proxy":%q}}`,
+			key, schema, proxy))
+		if code != 400 {
+			t.Errorf("create with proxy %q = HTTP %d %v, want 400", proxy, code, out)
+		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 )
 
 func TestBuildRequestIPv6HostHeader(t *testing.T) {
+	t.Parallel()
 	head, _, _, err := (RawHTTPRequest{URL: "http://[::1]:8080/a"}).BuildRequest()
 	if err != nil {
 		t.Fatal(err)
@@ -33,6 +34,7 @@ func TestBuildRequestIPv6HostHeader(t *testing.T) {
 }
 
 func TestRawHTTPInterimResponseAndFraming(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +143,7 @@ func TestRawHTTPTimeoutBeforeDialAndCancelInterrupts(t *testing.T) {
 }
 
 func TestRaceLastByteRejectsInvalidShapeBeforeDial(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	dial := func(context.Context, string, string) (net.Conn, error) {
 		calls.Add(1)
@@ -157,6 +160,7 @@ func TestRaceLastByteRejectsInvalidShapeBeforeDial(t *testing.T) {
 }
 
 func TestRaceH2RejectsFlowWindowAndTLSOptionsBeforeDial(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	dial := func(context.Context, string, string) (net.Conn, error) {
 		calls.Add(1)
@@ -181,6 +185,7 @@ func TestRaceH2RejectsFlowWindowAndTLSOptionsBeforeDial(t *testing.T) {
 }
 
 func TestRaceH2LargeResponsesReceiveFlowControlCredit(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat("z", 200000)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, body)
@@ -211,6 +216,7 @@ func TestRaceH2LargeResponsesReceiveFlowControlCredit(t *testing.T) {
 }
 
 func TestRawHTTPStrictContentLengthAndHeadLimit(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{"", "+2", "-2", "2x"} {
 		fr := framingForResponse("GET", 200, []Header{{Name: "Content-Length", Value: value}})
 		if fr.err == nil || fr.kind == framingLength {
@@ -269,6 +275,7 @@ func TestRawHTTPStrictContentLengthAndHeadLimit(t *testing.T) {
 }
 
 func TestRawHTTPCancellationAndPartialTimeout(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -295,6 +302,7 @@ func TestRawHTTPCancellationAndPartialTimeout(t *testing.T) {
 }
 
 func TestRaceH2RejectsUnequalTimeoutsBeforeDial(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	dial := func(context.Context, string, string) (net.Conn, error) {
 		calls.Add(1)
@@ -310,6 +318,7 @@ func TestRaceH2RejectsUnequalTimeoutsBeforeDial(t *testing.T) {
 }
 
 func TestRaceH2DecodedHeaderLimitRejectsOversizedHeaders(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Big", strings.Repeat("h", maxH2HeaderPerStream+1024))
 		_, _ = io.WriteString(w, "ok")
@@ -334,6 +343,7 @@ func TestRaceH2DecodedHeaderLimitRejectsOversizedHeaders(t *testing.T) {
 }
 
 func TestRaceLastByteSetupFailurePreservesSentAttempts(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	accepted := make(chan net.Conn, 2)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -385,6 +395,7 @@ func TestRaceLastByteSetupFailurePreservesSentAttempts(t *testing.T) {
 }
 
 func TestWireRoutingIdentityMustMatchApprovedURL(t *testing.T) {
+	t.Parallel()
 	if _, _, _, err := (RawHTTPRequest{URL: "http://app.example.test/", Headers: []Header{{Name: "Host", Value: "other.example.test"}}}).BuildRequest(); err == nil || !strings.Contains(err.Error(), "does not match URL host") {
 		t.Fatalf("mismatched Host header err=%v", err)
 	}
@@ -401,6 +412,7 @@ func TestWireRoutingIdentityMustMatchApprovedURL(t *testing.T) {
 }
 
 func TestRawHTTPWriteProgressPreservedOnError(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -426,6 +438,7 @@ func TestRawHTTPWriteProgressPreservedOnError(t *testing.T) {
 }
 
 func TestRawHTTPResponseLostKeepsSendProgress(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -446,6 +459,7 @@ func TestRawHTTPResponseLostKeepsSendProgress(t *testing.T) {
 }
 
 func TestRacePerRequestSendCheckIsInvoked(t *testing.T) {
+	t.Parallel()
 	called := 0
 	check := func() error { called++; return errors.New("denied") }
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

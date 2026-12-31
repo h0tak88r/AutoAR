@@ -150,12 +150,40 @@ func TestPropertyDomainAllowedEquivalenceAndBoundary(t *testing.T) {
 	}
 }
 
-// Property 4: canonScopeDomain fast ASCII path == scopeDomainRE + canonical scope
-// entries never hold comma/space/NUL/zone + ValidateExecRequest workdir confinement
-// + ValidateEnv forbidden/reserved invariants (fixes 3eedbdc3, 3666be70).
+// Property 4: canonScopeDomain fast ASCII path == scopeDomainRE (plus optional
+// "=" exact marker and optional valid ":port") + canonical scope entries never
+// hold comma/space/NUL/zone + ValidateExecRequest workdir confinement +
+// ValidateEnv forbidden/reserved invariants (fixes 3eedbdc3, 3666be70).
 func TestPropertyValidateInvariants(t *testing.T) {
 	rng := rand.New(rand.NewPCG(3666, 3666))
-	ascii := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-* /,@%:"
+	ascii := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-* /,@%:="
+	wantCanonDomain := func(raw string) bool {
+		if len(raw) == 0 || len(raw) > 260 {
+			return false
+		}
+		s := raw
+		exact := false
+		if strings.HasPrefix(s, "=") {
+			exact = true
+			s = s[1:]
+			if s == "" || strings.Contains(s, "=") || strings.HasPrefix(s, "*.") {
+				return false
+			}
+		}
+		if idx := strings.IndexByte(s, ':'); idx >= 0 {
+			if strings.IndexByte(s[idx+1:], ':') >= 0 {
+				return false
+			}
+			if _, err := parseScopePort(s[idx+1:]); err != nil {
+				return false
+			}
+			s = s[:idx]
+		}
+		if exact && strings.HasPrefix(s, "*.") {
+			return false
+		}
+		return len(s) > 0 && len(s) <= 253 && scopeDomainRE.MatchString(s)
+	}
 	for range 5000 {
 		n := rng.IntN(30)
 		b := make([]byte, n)
@@ -164,7 +192,7 @@ func TestPropertyValidateInvariants(t *testing.T) {
 		}
 		s := string(b)
 		_, got := canonScopeDomain(s)
-		want := len(s) <= 253 && scopeDomainRE.MatchString(s)
+		want := wantCanonDomain(s)
 		if got != want {
 			t.Fatalf("canonScopeDomain(%q) = %v, want regex=%v", s, got, want)
 		}

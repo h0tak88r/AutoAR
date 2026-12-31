@@ -8,6 +8,7 @@ import (
 )
 
 func TestParseWireCallCoverageRoutesAndVhosts(t *testing.T) {
+	t.Parallel()
 	t.Run("RawHTTP direct request Host pinned", func(t *testing.T) {
 		cov := ParseWireCallCoverage("RawHTTP", `{"method":"GET","url":"http://app.example.test:8080/profile","headers":[{"name":"Host","value":"internal.router"}]}`)
 		if !cov.CoversRoute("app.example.test:8080", "GET", "/profile") {
@@ -130,6 +131,7 @@ func TestParseWireCallCoverageRoutesAndVhosts(t *testing.T) {
 }
 
 func TestRenderPassiveSignalsUnconsumedDirtyCausalLead(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	signals := []PassiveSignalSummary{
 		{
@@ -196,6 +198,7 @@ func TestRenderPassiveSignalsUnconsumedDirtyCausalLead(t *testing.T) {
 }
 
 func TestPlannerPassiveSignalsResurfacesDirtyWhenCoverageBecomesKnown(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	sig := PassiveSignalSummary{
 		Host: "app.example.test:443", Severity: "high", Kind: "DIRTY_STATE_MUTATION",
@@ -227,6 +230,7 @@ func TestPlannerPassiveSignalsResurfacesDirtyWhenCoverageBecomesKnown(t *testing
 }
 
 func TestPlannerPassiveSignalsPrioritizesUnconsumedDirtyWithinCap(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	signals := make([]PassiveSignalSummary, 0, plannerMaxPassiveSignals+1)
 	for i := 0; i < plannerMaxPassiveSignals; i++ {
@@ -252,6 +256,7 @@ func TestPlannerPassiveSignalsPrioritizesUnconsumedDirtyWithinCap(t *testing.T) 
 }
 
 func TestCausalLeadEscalationPromptTerms(t *testing.T) {
+	t.Parallel()
 	planner := BuiltinPromptSeeds()["planner"]
 	for _, want := range []string{
 		"status=UNCONSUMED_CAUSAL_LEAD", "status=UNTESTED_CANDIDATE_VHOST",
@@ -264,6 +269,7 @@ func TestCausalLeadEscalationPromptTerms(t *testing.T) {
 }
 
 func TestPlannerProxyStacksSignatureTracksTestedState(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	stack := traffic.ProxyStack{Asset: "app.example.test:443", CandidateVhosts: []string{"internal.router"}}
 	p := &Planner{}
@@ -284,6 +290,7 @@ func TestPlannerProxyStacksSignatureTracksTestedState(t *testing.T) {
 }
 
 func TestRenderProxyStacksUntestedCandidateVhosts(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	stack := traffic.ProxyStack{
 		Asset:           "app.example.test:443",

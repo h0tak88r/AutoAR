@@ -70,9 +70,8 @@ func (t *Traffic) RecordExternal(e ExternalExchange, marks ...func(tx *sql.Tx, i
 	reqB := t.spill([]byte(e.RequestBody), reqCT)
 	respB := t.spill([]byte(e.ResponseBody), respCT)
 
-	n := t.seq.Add(1)
 	now := time.Now()
-	id := fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+	id := t.newExchangeID(now)
 
 	if err := t.insertExchange(id, now.Unix(), host, method, db.TemplatePath(u.EscapedPath()), u.String(), status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB, marks...); err != nil {
 		slog.Error("[traffic] failed to ingest external exchange", "url", u.String(), "err", err)
@@ -91,14 +90,15 @@ func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate,
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		return fmt.Errorf("clearing rewrite trace: %w", err)
+	// An id can repeat (seconds plus a rolling counter); remove every
+	// dependent row of the exchange it replaces — including ex_fts and
+	// ex_fts_pending — before INSERT OR REPLACE assigns a new rowid.
+	if err := clearReplacedExchange(tx, id, t.fts); err != nil {
+		return err
 	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
-		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen)
+	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,ordinal)
+VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`,
+		id, ts, host, method, urlTemplate, rawURL, status, contentType, reqLen, respLen, t.nextOrdinal(time.Now()))
 	if err != nil {
 		return fmt.Errorf("writing index: %w", err)
 	}

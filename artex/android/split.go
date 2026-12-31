@@ -83,11 +83,25 @@ func parseSplitArchive(apkPath string, size int64, sum string, files map[string]
 		}
 		all = append(all, parsed{name: name, surface: ms})
 	}
+	splitCounts := map[string]int{}
+	for _, p := range all {
+		if p.surface.Splits != nil && p.surface.Splits.Split != "" && p.surface.App.Package != "" {
+			splitCounts[p.surface.App.Package]++
+		}
+	}
 	baseIdx := -1
+	bestScore := -1
 	for i, p := range all {
-		if p.surface.Splits == nil || p.surface.Splits.Split == "" {
+		if p.surface.Splits != nil && p.surface.Splits.Split != "" {
+			continue
+		}
+		score := 0
+		if p.surface.App.Package != "" {
+			score = 1 + splitCounts[p.surface.App.Package]
+		}
+		if baseIdx < 0 || score > bestScore {
 			baseIdx = i
-			break
+			bestScore = score
 		}
 	}
 	if baseIdx < 0 {
@@ -103,12 +117,12 @@ func parseSplitArchive(apkPath string, size int64, sum string, files map[string]
 	out.Permissions, out.Components, out.NetworkSecurity = nil, nil, nil
 	out.URLs, out.Hosts, out.Secrets, out.NativeLibs, out.Assets = nil, nil, nil, nil, nil
 	out.CustomPerms, out.ProviderPaths, out.BackupRules, out.Frameworks = nil, nil, nil, nil
-	out.MetaData, out.Truncated = nil, nil
+	out.MetaData, out.Truncated, out.CodeAnchors = nil, nil, nil
 
 	acc := newSplitMerge()
 	for i, p := range all {
 		ms := p.surface
-		if i != baseIdx && ms.App.Package != base.surface.App.Package {
+		if i != baseIdx && (base.surface.App.Package == "" || ms.App.Package != base.surface.App.Package) {
 			set.MembersSkipped++
 			continue
 		}
@@ -150,18 +164,39 @@ func parseNestedAPK(zf *zip.File) (*Surface, error) {
 	return parseAPKFile(tmp.Name(), false)
 }
 
+// splitAnchorAcc accumulates one risky API's code anchors across split members.
+type splitAnchorAcc struct {
+	riskArea      string
+	api           string
+	callSites     int
+	callerMethods int
+	callers       []CodeCaller
+	callersCut    bool
+	args          map[string]int
+	argsCut       bool
+}
+
 // splitMerge accumulates the surfaces of the members of one split archive.
 type splitMerge struct {
-	perms      map[string]struct{}
-	components map[string]struct{}
-	customPerm map[string]struct{}
-	urls       map[string]struct{}
-	hosts      map[string]map[string]struct{}
-	secrets    map[string]*SecretRef
-	frameworks map[string]*Framework
-	metaData   map[MetaData]struct{}
-	truncated  map[string]struct{}
-	out        Surface
+	perms          map[string]struct{}
+	components     map[string]struct{}
+	customPerm     map[string]struct{}
+	urls           map[string]struct{}
+	hosts          map[string]map[string]struct{}
+	secrets        map[string]*SecretRef
+	frameworks     map[string]*Framework
+	metaData       map[MetaData]struct{}
+	truncated      map[string]struct{}
+	hasAnchors     bool
+	dexFiles       int
+	dexSkipped     []string
+	classesScanned int
+	methodsScanned int
+	classesUnread  int
+	methodsUnread  int
+	anchorsCut     bool
+	anchors        map[string]*splitAnchorAcc
+	out            Surface
 }
 
 func newSplitMerge() *splitMerge {
@@ -175,6 +210,7 @@ func newSplitMerge() *splitMerge {
 		frameworks: map[string]*Framework{},
 		metaData:   map[MetaData]struct{}{},
 		truncated:  map[string]struct{}{},
+		anchors:    map[string]*splitAnchorAcc{},
 	}
 }
 
@@ -255,8 +291,75 @@ func (m *splitMerge) add(s *Surface, prefix string) {
 				cur.Evidence = append(cur.Evidence, prefix+ev)
 			}
 		}
-		if cur.HermesBytecode == nil {
-			cur.HermesBytecode = fw.HermesBytecode
+		if fw.HermesBytecode != nil && (cur.HermesBytecode == nil || (!*cur.HermesBytecode && *fw.HermesBytecode)) {
+			v := *fw.HermesBytecode
+			cur.HermesBytecode = &v
+		}
+	}
+	if s.CodeAnchors != nil {
+		m.addCodeAnchors(s.CodeAnchors, prefix)
+	}
+}
+
+func (m *splitMerge) addCodeAnchors(ca *CodeAnchors, prefix string) {
+	m.hasAnchors = true
+	m.dexFiles += ca.DexFiles
+	m.classesScanned += ca.ClassesScanned
+	m.methodsScanned += ca.MethodsScanned
+	m.classesUnread += ca.ClassesUnread
+	m.methodsUnread += ca.MethodsUnread
+	if ca.Truncated {
+		m.anchorsCut = true
+	}
+	for _, entry := range ca.DexSkipped {
+		if len(m.dexSkipped) >= maxAnchorSkipListed {
+			m.anchorsCut = true
+			break
+		}
+		m.dexSkipped = append(m.dexSkipped, prefix+entry)
+	}
+	for _, a := range ca.Anchors {
+		key := a.RiskArea + "\x00" + a.API
+		cur := m.anchors[key]
+		if cur == nil {
+			cur = &splitAnchorAcc{riskArea: a.RiskArea, api: a.API}
+			m.anchors[key] = cur
+		}
+		cur.callSites += a.CallSites
+		cur.callerMethods += a.CallerMethods
+		if a.CallersTruncated {
+			cur.callersCut = true
+		}
+		if a.StringArgsTruncated {
+			cur.argsCut = true
+		}
+		for _, c := range a.Callers {
+			c.Dex = prefix + c.Dex
+			pos := sort.Search(len(cur.callers), func(i int) bool { return !callerLess(cur.callers[i], c) })
+			if pos < len(cur.callers) && cur.callers[pos] == c {
+				continue
+			}
+			if pos >= maxAnchorCallers {
+				cur.callersCut = true
+				continue
+			}
+			cur.callers = append(cur.callers, CodeCaller{})
+			copy(cur.callers[pos+1:], cur.callers[pos:])
+			cur.callers[pos] = c
+			if len(cur.callers) > maxAnchorCallers {
+				cur.callers = cur.callers[:maxAnchorCallers]
+				cur.callersCut = true
+			}
+		}
+		for _, sc := range a.StringArgs {
+			if cur.args == nil {
+				cur.args = map[string]int{}
+			}
+			if _, known := cur.args[sc.Value]; !known && len(cur.args) >= maxAnchorArgsTracked {
+				cur.argsCut = true
+				continue
+			}
+			cur.args[sc.Value] += sc.Count
 		}
 	}
 }
@@ -342,6 +445,50 @@ func (m *splitMerge) finish(dst *Surface) {
 	}
 	if dst.Components == nil {
 		dst.Components = []Component{}
+	}
+	if m.hasAnchors {
+		ca := &CodeAnchors{
+			DexFiles:       m.dexFiles,
+			DexSkipped:     m.dexSkipped,
+			ClassesScanned: m.classesScanned,
+			MethodsScanned: m.methodsScanned,
+			ClassesUnread:  m.classesUnread,
+			MethodsUnread:  m.methodsUnread,
+			Truncated:      m.anchorsCut,
+			Anchors:        []CodeAnchor{},
+		}
+		for _, cur := range m.anchors {
+			anchor := CodeAnchor{
+				RiskArea:            cur.riskArea,
+				API:                 cur.api,
+				CallSites:           cur.callSites,
+				CallerMethods:       cur.callerMethods,
+				Callers:             cur.callers,
+				CallersTruncated:    cur.callersCut,
+				StringArgsTruncated: cur.argsCut,
+			}
+			for v, n := range cur.args {
+				anchor.StringArgs = append(anchor.StringArgs, StringCount{Value: v, Count: n})
+			}
+			sort.Slice(anchor.StringArgs, func(x, y int) bool {
+				if anchor.StringArgs[x].Count != anchor.StringArgs[y].Count {
+					return anchor.StringArgs[x].Count > anchor.StringArgs[y].Count
+				}
+				return anchor.StringArgs[x].Value < anchor.StringArgs[y].Value
+			})
+			if len(anchor.StringArgs) > maxAnchorStringArgs {
+				anchor.StringArgs = anchor.StringArgs[:maxAnchorStringArgs]
+				anchor.StringArgsTruncated = true
+			}
+			ca.Anchors = append(ca.Anchors, anchor)
+		}
+		sort.Slice(ca.Anchors, func(x, y int) bool {
+			if ca.Anchors[x].RiskArea != ca.Anchors[y].RiskArea {
+				return ca.Anchors[x].RiskArea < ca.Anchors[y].RiskArea
+			}
+			return ca.Anchors[x].API < ca.Anchors[y].API
+		})
+		dst.CodeAnchors = ca
 	}
 	// Last, once every list of the merged document has been cut to its cap.
 	if len(m.truncated) > 0 {

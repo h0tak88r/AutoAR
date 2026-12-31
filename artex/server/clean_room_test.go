@@ -36,6 +36,7 @@ func TestCleanRoomIsOffByDefault(t *testing.T) {
 }
 
 func TestCleanRoomNextNeverRunsForever(t *testing.T) {
+	t.Parallel()
 	run := func(id, version int64, status, outcome string) db.CleanRoomRun {
 		return db.CleanRoomRun{RetestID: id, Status: status, Record: db.CleanRoomRecord{EvidenceVersion: version, Outcome: outcome}}
 	}
@@ -77,6 +78,7 @@ func cleanRoomTool(name, output string, calls *int) actool.CoreTool {
 }
 
 func TestCleanRoomSessionHasNoToolThatShowsTheClaim(t *testing.T) {
+	t.Parallel()
 	room := &cleanRoomRun{marker: "crtest"}
 	names := []string{"Bash", "WebFetch", "RawHTTP", "get_finding_retest_context", "record_finding_retest_result", "Read", "Skill",
 		"get_finding_traffic", "node_detail", "list_findings", "search_traces", "traffic_search", "traffic_get", "report_finding", "update_finding_report",
@@ -140,6 +142,7 @@ func TestCleanRoomFilterReachesTheRun(t *testing.T) {
 }
 
 func TestCleanRoomMarkerCountsOnlyFromScriptOnTheTarget(t *testing.T) {
+	t.Parallel()
 	const m = "cr0123"
 	console := "Total messages: 1 (Errors: 0, Warnings: 0)\n\n[LOG] " + m + " @ https://t.local/a:3"
 	dialog := "### Modal state\n- [\"alert\" dialog with message \"" + m + "\"]: can be handled by browser_handle_dialog"
@@ -204,6 +207,7 @@ type rawInputTool struct{ actool.CoreTool }
 func (rawInputTool) AcceptsRawInput() bool { return true }
 
 func TestCleanRoomBrowserToolForwardsRawInput(t *testing.T) {
+	t.Parallel()
 	plain := cleanRoomTool("mcp__browser__browser_click", "", nil)
 	if (&cleanRoomBrowserTool{CoreTool: rawInputTool{plain}}).AcceptsRawInput() != true || (&cleanRoomBrowserTool{CoreTool: plain}).AcceptsRawInput() {
 		t.Error("the raw input setting of the tool was not kept")
@@ -211,6 +215,7 @@ func TestCleanRoomBrowserToolForwardsRawInput(t *testing.T) {
 }
 
 func TestCleanRoomIdentityNamesTheHeaderAndNotItsValue(t *testing.T) {
+	t.Parallel()
 	got := cleanRoomIdentity("GET / HTTP/1.1\r\nHost: t.local\r\ncookie: sid=topsecret\r\nAUTHORIZATION: Bearer topsecret\r\ncookie: b=2\r\n")
 	if !strings.Contains(got, "its Cookie, Authorization header") || strings.Contains(got, "topsecret") {
 		t.Error(got)
@@ -248,6 +253,7 @@ func storeCleanRoomBody(t *testing.T, s *Server, body string) (string, int64) {
 }
 
 func TestCleanRoomContextGivesTheExchangeAndNothingOfTheClaim(t *testing.T) {
+	t.Parallel()
 	s := cleanRoomServer(t)
 	proof := db.FindingTrafficBinding{Role: "proof", Note: "TELLTALE binding note", Snapshot: db.TrafficEvidenceSnapshot{Method: "POST", URL: "https://t.local/login?next=1", Status: 200,
 		ReqHead: "POST /login?next=1 HTTP/1.1\r\nHost: t.local\r\nCookie: sid=1", RespHead: "HTTP/1.1 200 OK\r\nX-Reply: TELLTALE"}}
@@ -317,6 +323,7 @@ func TestCleanRoomContextGivesTheExchangeAndNothingOfTheClaim(t *testing.T) {
 }
 
 func TestCleanRoomExchangeIsBounded(t *testing.T) {
+	t.Parallel()
 	s := cleanRoomServer(t)
 	snap := db.TrafficEvidenceSnapshot{Method: "POST", URL: "https://t.local/", ReqHead: strings.Repeat("h", cleanRoomHeadBytes+1), RespHead: "HTTP/1.1 302 Found"}
 	if e := s.cleanRoomExchange(snap); len(e.RequestHead) != cleanRoomHeadBytes || e.RequestNote != "the request head is cut" || e.ExpectedStatus != 302 || e.RequestBody != "" {
@@ -352,6 +359,7 @@ func addCleanRoomExchange(t *testing.T, s *Server, id, url, owner string, at tim
 }
 
 func TestJudgeCleanRoom(t *testing.T) {
+	t.Parallel()
 	s := cleanRoomServer(t)
 	started := time.Unix(1_800_000_000, 0)
 	addCleanRoomExchange(t, s, "1", "https://t.local/sent", "retest-9", started.Add(time.Second))

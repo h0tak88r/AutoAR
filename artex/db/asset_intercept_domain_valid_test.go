@@ -5,6 +5,7 @@ import "testing"
 // Malformed exact_domain / domain_suffix patterns are refused before they are
 // stored instead of being kept in a form no target ever has.
 func TestValidInterceptDomainRefuses(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		pattern string
@@ -61,6 +62,7 @@ func TestValidInterceptDomainRefuses(t *testing.T) {
 // A valid domain keeps exactly the canonical form it had before the check:
 // ValidInterceptDomain returns what CanonicalInterceptDomain returns.
 func TestValidInterceptDomainKeepsValidDomains(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		pattern string
 		want    string
@@ -107,6 +109,7 @@ func TestValidInterceptDomainKeepsValidDomains(t *testing.T) {
 }
 
 func TestValidDomainSuffixPattern(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		pattern string
 		want    string
@@ -147,6 +150,7 @@ func TestValidDomainSuffixPattern(t *testing.T) {
 // A fuzzy pattern is a substring: leading/trailing dots and single labels stay
 // valid, the built-in ".gov" rules included.
 func TestValidFuzzyDomainPattern(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		pattern string
 		want    string

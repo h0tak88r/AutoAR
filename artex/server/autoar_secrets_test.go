@@ -102,7 +102,7 @@ func TestReadersNeverSeeTestAccountPasswords(t *testing.T) {
 	t.Cleanup(func() { _ = tr.Close() })
 	m.traffic = tr
 	s := &Server{m: m, engine: NewEngine(m), autoar: testAutoARMode(""), ctx: t.Context(),
-		side: &sideQuestionState{pending: map[string]sidequestion.Snapshot{}, latest: map[string]sidequestion.Snapshot{}, seen: map[string][2]int64{}, runs: map[string]sideRun{}, done: make(chan struct{})}}
+		side: newSideQuestionState()}
 	task, id := resumeTestTask(t, m)
 	secret := fmt.Sprintf("Hunter2-&%d", time.Now().UnixNano())
 	encoded := strings.ReplaceAll(secret, "&", "%26")
@@ -487,6 +487,18 @@ func TestReadersNeverSeePasswordsInsideBodies(t *testing.T) {
 				case len(c.body) > 256<<10 && (p == detail || p == body): // its first part
 				case !strings.Contains(seen, secretMask):
 					t.Errorf("reader %s: nothing is hidden in it: %.300q", p, got)
+				}
+			}
+			for _, format := range []string{"json", "python", "shell", "zip"} { // the script that proves it, with the body it sends
+				code, got := do("reader", "GET", fmt.Sprintf("/api/exploration/findings/%d/poc-bundle?format=%s", bound.FindingID, format), "")
+				seen := opened([]byte(got), 6)
+				for _, b := range regexp.MustCompile(`[A-Za-z0-9+/]{24,}={0,2}`).FindAllString(seen, -1) {
+					if raw, err := base64.StdEncoding.DecodeString(b); err == nil {
+						seen += opened(raw, 6)
+					}
+				}
+				if code != 200 || strings.Contains(seen, secret) {
+					t.Errorf("reader, proof as %s: %d, the password is in it: %v", format, code, strings.Contains(seen, secret))
 				}
 			}
 			if c.name == "gzip" { // while a reader reads it, a hunt saves its evidence

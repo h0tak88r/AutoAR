@@ -23,6 +23,7 @@ func TestPlannerCompactViewEnvToggle(t *testing.T) {
 }
 
 func TestCompactPlannerControlOverviewKeepsControlStateDropsHistory(t *testing.T) {
+	t.Parallel()
 	full := map[string]any{
 		"task":                   map[string]any{"goal": "test"},
 		"goals":                  []any{map[string]any{"id": 1}},
@@ -66,6 +67,7 @@ func TestCompactPlannerControlOverviewKeepsControlStateDropsHistory(t *testing.T
 }
 
 func TestAppendCompactPlannerLead(t *testing.T) {
+	t.Parallel()
 	lead := "lead"
 	if got := appendCompactPlannerLead(lead, false); got != lead {
 		t.Fatalf("compact=false changed lead: %q", got)
@@ -77,6 +79,7 @@ func TestAppendCompactPlannerLead(t *testing.T) {
 }
 
 func TestCompactPlannerControlOverviewPreservesContinuationError(t *testing.T) {
+	t.Parallel()
 	const (
 		goalsErr = "Goal counts unavailable; do not infer completion from the recent window."
 		contErr  = "Continuation candidates unavailable; a missing view is not completion."
@@ -201,6 +204,7 @@ func TestCompactPlannerPromptAndToolConsistency(t *testing.T) {
 }
 
 func TestCompactPlannerControlOverviewPreservesUnlockedChainsAndStagnation(t *testing.T) {
+	t.Parallel()
 	full := map[string]any{
 		"task": map[string]any{"goal": "test"},
 		"stagnation_warning": map[string]any{

@@ -359,7 +359,7 @@ func TestSandboxProxyNeverTaskScopePG(t *testing.T) {
 		map[string]any{"type": "service", "url": "http://artex-egress-" + id + ":3128/"},
 		map[string]any{"type": "service", "url": "https://" + app + "/", "service_ip": "172.29.0.2"},
 	}})
-	writeIntentAutoScope(d.Assets(), task.ID, []*db.Asset{
+	writeIntentAutoScope(d.Assets(), task.ID, 0, []*db.Asset{
 		{Type: "ip", IP: "172.29.0.2"},
 		{Type: "service", URL: "http://artex-egress-" + id + ":3128/", IP: "172.29.0.2"},
 		{Type: "service", URL: "https://" + intent + "/", IP: "172.29.0.2"},

@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 func TestDNSLogPolicyAllRolesAndCacheSplit(t *testing.T) {
@@ -38,6 +40,9 @@ func TestDNSLogPolicyAllRolesAndCacheSplit(t *testing.T) {
 			if strings.Count(joined, "**DNSLog / OAST policy**") != 1 {
 				t.Fatal("missing/duplicated DNSLog policy")
 			}
+			if !strings.Contains(joined, "disabled or unavailable") || strings.Contains(joined, "Use the dnslog tool") {
+				t.Fatal("prompt advertised the absent external tool")
+			}
 			if role == "worker" {
 				static, tail := workerSystemParts("", "", "/data", "/work")
 				split, b := assembleWorkerSystem(static, tail, def, true)
@@ -46,5 +51,25 @@ func TestDNSLogPolicyAllRolesAndCacheSplit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDNSLogGuidanceFollowsResolvedTools(t *testing.T) {
+	oldAugment, oldResolve := ToolAugment(), ToolResolve()
+	t.Cleanup(func() { SetToolAugment(oldAugment); SetToolResolve(oldResolve) })
+	SetToolAugment(nil)
+	SetToolResolve(nil)
+	base := []actool.CoreTool{actool.Build(actool.Spec{Name: "dnslog", Description: "inert"})}
+	_, def, cleanup := AugmentTools(context.Background(), "worker", base)
+	cleanup()
+	if def.DNSLogGuidance != dnslogGuidance {
+		t.Fatal("available tool lost the original policy")
+	}
+
+	SetToolResolve(func(context.Context, string, []actool.CoreTool) []actool.CoreTool { return nil })
+	_, def, cleanup = AugmentTools(context.Background(), "worker", base)
+	cleanup()
+	if def.DNSLogGuidance != dnslogUnavailableGuidance {
+		t.Fatal("prompt advertised a tool removed by catalog resolution")
 	}
 }

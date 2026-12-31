@@ -40,6 +40,7 @@ func plannerOnly(t *testing.T, rows ...leadRow) []PassiveSignal {
 }
 
 func TestObjectFlowLeads(t *testing.T) {
+	t.Parallel()
 	list := flowRow("alice", "GET", "/api/orders", 200, `{"data":[{"id":88421},{"id":88422}]}`)
 	read := flowRow("bob", "GET", "/api/orders/88421", 200, `{"total":12}`)
 	named := flowRow("alice", "GET", "/api/orders", 200, `[{"id":"ord_81726"},{"id":"ord_81727"}]`)
@@ -122,6 +123,7 @@ func TestObjectFlowLeads(t *testing.T) {
 // An answer can have its objects under their ids or their owners. The lead has the name
 // of the field and none of the keys above it.
 func TestObjectFlowLeadsHoldNoKeyOfTheData(t *testing.T) {
+	t.Parallel()
 	const uuid = "0b2c4d6e-1111-4222-8333-444455556666"
 	refund := flowRow("bob", "POST", "/api/refund", 200, `{}`)
 	refund.reqHead, refund.reqBody = refund.reqHead+"Content-Type: application/json\n", `{"orders":{"88421":{"order_id":88421}}}`
@@ -170,6 +172,7 @@ func TestObjectIDsOfAHugeAnswerAreCheap(t *testing.T) {
 }
 
 func TestObjectFlowLeadsAreBounded(t *testing.T) {
+	t.Parallel()
 	rows := []leadRow{flowLogin("alice"), flowLogin("bob"), flowRow("alice", "GET", "/api/orders", 200, `[{"id":88421}]`)}
 	long := strings.Repeat("a_very_long_field_name_", 5)
 	rows = append(rows, flowRow("alice", "GET", "/api/files", 200, `{"`+long+`id":"file_12345"}`), flowRow("bob", "GET", "/api/file-content/file_12345", 200, "{}"))
@@ -193,6 +196,7 @@ func TestObjectFlowLeadsAreBounded(t *testing.T) {
 }
 
 func TestAISurfaceLeads(t *testing.T) {
+	t.Parallel()
 	chat := leadRow{task: "7", host: flowHost, method: "POST", path: "/v1/chat/completions", reqBody: `{"messages":[{"role":"user","content":"hi"}]}`}
 	with := func(r leadRow, status int, ctype string) leadRow {
 		r.status, r.respHead = status, "Content-Type: "+ctype+"\n"
@@ -268,6 +272,7 @@ func timed(path string, status int, durations []int64) []leadRow {
 }
 
 func TestTwoSpeedLeads(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(3))
 	fast, slow := between(r, 5, 40), between(r, 1000, 1100)
 	repeat := func(n int, f func() int64) []int64 {
@@ -347,6 +352,7 @@ func TestTwoSpeedLeads(t *testing.T) {
 // The planner has one line for the timing of a route: that of the causal analyzer when
 // there is one.
 func TestTwoSpeedLeadIsNotToldTwice(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"/s", "/s/itm_81726"} {
 		tr, _ := openTraffic(t)
 		r := rand.New(rand.NewSource(3))
@@ -373,6 +379,7 @@ func TestTwoSpeedLeadIsNotToldTwice(t *testing.T) {
 }
 
 func TestLeadRoute(t *testing.T) {
+	t.Parallel()
 	for tmpl, want := range map[string]string{
 		"/api/orders/ord_81726": "/api/orders/{id}", "/api/orders/ord%5F81726/items": "/api/orders/{id}/items", "/api/orders/{uuid}/lines/{id}": "/api/orders/{uuid}/lines/{id}",
 		"/api/user_profile/v2": "/api/user_profile/v2", "/a%zz/ord_81726": "/a%zz/{id}", "/": "/", "": "",
@@ -385,6 +392,7 @@ func TestLeadRoute(t *testing.T) {
 }
 
 func TestFieldNoun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ field, tmpl, want string }{
 		{"order_id", "/x", "order"}, {"orderId", "/x", "order"}, {"orders.id", "/x", "order"}, {"data.id", "/api/orders", "order"},
 		{"id", "/api/categories", "category"}, {"id", "/api/orders/{id}", "order"}, {"userid", "/x", "user"}, {"order", "/x", "order"},
@@ -398,6 +406,7 @@ func TestFieldNoun(t *testing.T) {
 
 // deceptionPathTokens reads every recorded body. It finds what this expression does.
 func TestDeceptionPathTokens(t *testing.T) {
+	t.Parallel()
 	re := regexp.MustCompile(`(?:^|[\s"'` + "`" + `(<={,:])(/[A-Za-z0-9._-][A-Za-z0-9._~/-]{0,199})`)
 	r := rand.New(rand.NewSource(1))
 	pieces := []string{"/", "/", "/a", "b", "~", ".", " ", "\t", "\v", "\"", "'", "`", "(", "<", "=", "{", ",", ":", ">", ")", "\u00e9", "\xa0", "https://x.test/p", strings.Repeat("c/", 99), "dd"}

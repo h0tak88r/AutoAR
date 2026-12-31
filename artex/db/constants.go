@@ -75,3 +75,12 @@ const FactSubtypeDiscoveryCoverage = "discovery_coverage"
 // reviewed project as a whole (a role, an authorization rule, a state transition,
 // a shared defense). They stay ordinary facts otherwise.
 const FactSubtypeProjectInvariant = "project_invariant"
+
+// FactSubtypeFunctionalGadget tags kind=fact nodes that state a function of the
+// application seen working (an upload, a webhook, a login callback) which an attack
+// chain may need. They stay ordinary facts otherwise.
+const FactSubtypeFunctionalGadget = "functional_gadget"
+
+// FactSubtypeNetworkPivot tags kind=fact nodes of the tunnel registry of a task. Such a
+// tunnel is open for the whole task and outlives the intent that registered it.
+const FactSubtypeNetworkPivot = "network_pivot"

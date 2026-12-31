@@ -14,6 +14,7 @@ panel:
   env:
     ARTEX_LLM_PROVIDER: anthropic
     ARTEX_UPDATE_CHECK: "0"
+    ARTEX_HEAVY_TASK_CONCURRENCY: "1"
 sandbox:
   runtimeClassName: gvisor
   globalDefaultPriorityClass: default-priority
@@ -21,6 +22,8 @@ sandbox:
   worker:
     cpuLimit: "1500m"
     memoryLimit: 3Gi
+    heavyMemoryMiB: 6144
+    heavyMemoryRequestMiB: 768
   clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16", "192.168.10.0/24", "fd00:10:42::/56", "fd00:10:43::/112"]
   proxyDeniedCIDRs: ["198.51.100.0/24"]
   selinuxLevel: "s0:c1022,c1023"

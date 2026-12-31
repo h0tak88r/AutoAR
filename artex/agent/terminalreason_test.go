@@ -13,6 +13,7 @@ import (
 )
 
 func TestReasonHintCoversEveryTerminalReason(t *testing.T) {
+	t.Parallel()
 	all := []harness.TerminalReason{
 		harness.ReasonCompleted, harness.ReasonBlockingLimit, harness.ReasonImageError,
 		harness.ReasonModelError, harness.ReasonAbortedStreaming, harness.ReasonAbortedTools,
@@ -27,6 +28,7 @@ func TestReasonHintCoversEveryTerminalReason(t *testing.T) {
 }
 
 func TestAbortCausePropagatesThroughRunContextChain(t *testing.T) {
+	t.Parallel()
 	type key struct{}
 	execCtx, cancelExec := context.WithCancelCause(context.Background())
 	workCtx, cancelWork := context.WithCancelCause(execCtx)
@@ -46,6 +48,7 @@ func TestAbortCausePropagatesThroughRunContextChain(t *testing.T) {
 }
 
 func TestAbortReasonFallbacks(t *testing.T) {
+	t.Parallel()
 	if _, _, _, ok := AbortReason(context.Background()); ok {
 		t.Fatal("live context must not report an abort reason")
 	}
@@ -63,6 +66,7 @@ func TestAbortReasonFallbacks(t *testing.T) {
 }
 
 func TestTerminalTextAbortedNamesCauseAndHangingTool(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(AbortKilledByPlanner)
 	trace := &runTrace{startedAt: time.Now().Add(-90 * time.Second)}
@@ -85,6 +89,7 @@ func TestTerminalTextAbortedNamesCauseAndHangingTool(t *testing.T) {
 }
 
 func TestTerminalTextDirectContextCancellationKeepsCause(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(AbortChatStoppedByUser)
 	summary, detail := terminalText(ctx, &harness.Terminal{Err: context.Canceled}, &runTrace{startedAt: time.Now()})
@@ -97,6 +102,7 @@ func TestTerminalTextDirectContextCancellationKeepsCause(t *testing.T) {
 }
 
 func TestTerminalTextAbortedPreservesPartialOutput(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(AbortPausedByUser)
 	summary, detail := terminalText(ctx, &harness.Terminal{
@@ -112,6 +118,7 @@ func TestTerminalTextAbortedPreservesPartialOutput(t *testing.T) {
 }
 
 func TestTerminalTextCompletedToolNotBlamed(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(AbortShutdown)
 	trace := &runTrace{startedAt: time.Now()}
@@ -124,6 +131,7 @@ func TestTerminalTextCompletedToolNotBlamed(t *testing.T) {
 }
 
 func TestTerminalTextNonAbortReasons(t *testing.T) {
+	t.Parallel()
 	trace := &runTrace{startedAt: time.Now()}
 	summary, _ := terminalText(context.Background(), &harness.Terminal{Reason: harness.ReasonMaxTurns}, trace)
 	if !strings.Contains(summary, "run budget cap") || strings.Contains(summary, "interrupted") {
@@ -138,6 +146,7 @@ func TestTerminalTextNonAbortReasons(t *testing.T) {
 }
 
 func TestAbortCausesAreWellFormed(t *testing.T) {
+	t.Parallel()
 	all := []*AbortCause{
 		AbortPausedByUser, AbortPausedByOrchestrator, AbortSandboxUnavailable, AbortTargetUnhealthy, AbortTaskDeleted, AbortPausedOnReload,
 		AbortGoalMet, AbortSettleDrainTimeout, AbortKilledByPlanner, AbortWorkPausedByUser,
@@ -160,6 +169,7 @@ func TestAbortCausesAreWellFormed(t *testing.T) {
 }
 
 func TestFirstLineCapsByRuneNotByte(t *testing.T) {
+	t.Parallel()
 	if got := firstLine(strings.Repeat("αβ", 10), 5); got != "αβαβα…" {
 		t.Fatalf("firstLine split a Unicode character: %q", got)
 	}

@@ -30,6 +30,7 @@ func ref(id int64, verb, object string) capRef {
 // The tables and the texts that quote them stay in step: every hop joins two
 // known verbs, every verb is in the planner's rule and in the grants schema.
 func TestCapabilityVocabularyIsConsistent(t *testing.T) {
+	t.Parallel()
 	schema, err := json.Marshal(capabilityGrantsSchema())
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +67,7 @@ func TestCapabilityVocabularyIsConsistent(t *testing.T) {
 }
 
 func TestCapabilityPath(t *testing.T) {
+	t.Parallel()
 	admin := ref(50, "act_as_admin", "https://"+pathHost+"/admin")
 	closing := func(ids ...string) func(string, []int64) bool {
 		return func(id string, _ []int64) bool { return slices.Contains(ids, id) }
@@ -110,6 +112,7 @@ func TestCapabilityPath(t *testing.T) {
 // A path replaces the bridge and the rule of the finding class it starts from,
 // and leaves the chains of other findings alone.
 func TestCapabilityPathInUnlockedChains(t *testing.T) {
+	t.Parallel()
 	held := makeTestNode(t, 20, db.KindFact, "confirmed", map[string]any{
 		"subtype": db.FactSubtypeCapability, "status": "held", "verified": true, "holder": "attacker",
 		"verb": "read_file", "object": "https://" + pathHost + "/download", "proving_ids": []int64{10},
@@ -147,6 +150,7 @@ func TestCapabilityPathInUnlockedChains(t *testing.T) {
 
 // An intent that gained a capability did not end negative, whatever its facts say.
 func TestChainWithAGrantIsNotClosedNegative(t *testing.T) {
+	t.Parallel()
 	facts := []*db.Node{
 		makeTestNode(t, 30, db.KindFact, "confirmed", map[string]any{"summary": "no FILE privilege", "outcome": "negative"}),
 		bridgeCapability(t, 31, "held", "attacker", "know_credential", "admin login"),
@@ -163,6 +167,7 @@ func TestChainWithAGrantIsNotClosedNegative(t *testing.T) {
 // Capability text now comes from workers too, so all of it is shown to the
 // planner inside the data frame.
 func TestCapabilitiesAreFramedInThePlannerOverview(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	data := envelopeOverview()
 	for _, key := range []string{"capabilities_held", "capabilities_required", "capabilities_closed"} {
@@ -223,7 +228,7 @@ func TestReportFindingRecordsItsGrants(t *testing.T) {
 	t.Cleanup(func() { SetFindingTrafficBindingEnabled(previous) })
 	// What the planner would see at each wake.
 	var atWake []int
-	e.tsx.SetNotifyFinding(func(int64, string) { atWake = append(atWake, len(heldCapabilities(t, e.s))) })
+	e.tsx.SetNotifyFinding(func(int64, string, bool) { atWake = append(atWake, len(heldCapabilities(t, e.s))) })
 	report := func(extra string) string {
 		res := callGuardTool(t, e.tsx.addFinding(), `{"vulnclass":"lfi","severity":"high","name":"File read","summary":"File read on https://`+pathHost+`/download?file="`+extra+`}`)
 		if res.IsError {
@@ -462,6 +467,7 @@ func TestProveGoalValidatesCapabilityProvingNode(t *testing.T) {
 // An unverified capability grant yielded by an intent that ended negative must
 // not prevent closedNegative from closing the dead-end hop.
 func TestClosedNegativeIgnoresUnverifiedCapabilityGrant(t *testing.T) {
+	t.Parallel()
 	required := makeTestNode(t, 50, db.KindFact, "confirmed", map[string]any{
 		"subtype": db.FactSubtypeCapability, "status": "required",
 		"holder": "admin", "verb": "act_as_admin", "object": "https://" + pathHost + "/admin",
@@ -500,6 +506,7 @@ func TestClosedNegativeIgnoresUnverifiedCapabilityGrant(t *testing.T) {
 }
 
 func TestFindDuplicateHeldCapability(t *testing.T) {
+	t.Parallel()
 	workerGrant := makeTestNode(t, 8402, db.KindFact, "confirmed", map[string]any{
 		"subtype": db.FactSubtypeCapability, "status": "held", "verified": true,
 		"holder": "attacker", "verb": "read_database", "object": "payroll_db via blind SQLi",

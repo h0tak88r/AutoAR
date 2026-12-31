@@ -34,6 +34,7 @@ type updateCheck struct {
 	mu        sync.Mutex
 	checkedAt time.Time
 	tag       string
+	checking  bool // a fetch is in flight; callers answer from the cache
 }
 
 var updates = &updateCheck{enabled: updateCheckEnabled(), fetch: fetchLatestRelease}
@@ -45,14 +46,26 @@ func (u *updateCheck) newerVersion(ctx context.Context, now time.Time, current s
 		return ""
 	}
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.checkedAt.IsZero() || now.Sub(u.checkedAt) >= updateCheckInterval {
+	stale := u.checkedAt.IsZero() || now.Sub(u.checkedAt) >= updateCheckInterval
+	if stale && !u.checking {
+		u.checking = true
+		u.mu.Unlock()
+		// Fetch outside the lock so concurrent callers answer from the
+		// cached tag instead of queueing behind the network, and detach
+		// from the caller's context so one disconnecting client cannot
+		// fail the check for the next 24h.
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		tag, err := u.fetch(fetchCtx)
+		cancel()
+		u.mu.Lock()
+		u.checking = false
 		u.checkedAt = now
 		u.tag = ""
-		if tag, err := u.fetch(ctx); err == nil {
+		if err == nil {
 			u.tag = tag
 		}
 	}
+	defer u.mu.Unlock()
 	if u.tag != "" && versionLess(current, u.tag) {
 		return u.tag
 	}

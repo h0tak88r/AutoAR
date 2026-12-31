@@ -30,14 +30,25 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
    attached **only** to the per-task `internal: true` network `artex-task-<id>`.
    Task bridges require Docker Engine 28 or later. The runner requests isolated
-   IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address. A daemon
-   rejection or a legacy task bridge with missing isolation stops setup. Before
-   upgrading, stop existing tasks and detach their containers, then remove the
-   old per-task bridges so the runner can recreate them. Workspaces are separate
-   from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
+   IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address, and inspects
+   every newly created or reused task bridge to verify those options took effect
+   (cleaning up and failing closed if a daemon silently drops them). A daemon
+   rejection or a legacy task bridge with missing isolation stops setup. Podman
+   ignores Docker's `com.docker.network.bridge.*` isolation options, so on
+   Podman the runner fails closed by default rather than attaching workers to an
+   unisolated bridge; set `ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE=1` on
+   `artex-runner` only if you explicitly accept that trade-off (recommended only
+   with rootless Podman or host firewall rules dropping bridge-to-host traffic). Rootless Podman
+   support remains unverified for task networking, cgroup limits, port publishing and workspace
+   ownership; verification is tracked in [#799](https://github.com/BaaRai/ARTEX/issues/799).
+   Before upgrading, stop existing tasks and detach their containers, then
+   remove the old per-task bridges so the runner can recreate them. Workspaces
+   are separate from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
-   `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
-   allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
+   `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix, exact-host,
+   and CIDR allowlists — including optional per-entry `:port` restrictions
+   (`10.0.0.2/32:19321`, `[2001:db8::1]/128:8443`, `example.com:8443`,
+   `=api.example.com:8443`) — deny by default, blocking RFC1918, loopback, link-local, metadata
    endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`, `192.0.0.192`,
    and non-public/special-use IPv6 outside global unicast `2000::/3` unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
    (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window).
@@ -62,14 +73,26 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    15 minutes is closed. `TRACE` and `TRACK` get a 405, here and on the
    recording proxy; `RawHTTP` still sends them.
    Management overlay ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`
-   (including mapped/NAT64/6to4 forms) are also denied regardless of scope,
-   including by panel tools using `EgressPolicy`. LLM/notification endpoint
+   (including mapped/NAT64/6to4 forms), RFC 8215 local-use NAT64 (`64:ff9b:1::/48`),
+   unspecified/link-local ranges, and 6to4 (`2002::/16`) forms of denied/private
+   IPv4 destinations are also denied regardless of scope, including by panel
+   tools using `EgressPolicy` (and IPv4 `exact_ip`/`cidr` deny rules also match
+   their `64:ff9b::/96` and `2002::/16` forms). Broad scopes such as `0.0.0.0/0`
+   or `::/0` never implicitly open loopback or local host interface addresses on
+   panel-side policies. LLM/notification endpoint
    exceptions do not open task egress. On upgrade, replace and verify existing
    task proxies before resuming tasks; a runner restart alone is insufficient.
    See [management-network destinations](../SECURITY.md#management-network-destinations).
    `ARTEX_TASK_DNS` can pin the proxy's resolver; the worker never resolves
    names. `ARTEX_EGRESS_UPSTREAM_PROXY` sends the allowed connections through
-   [another proxy](#upstream-proxy-for-task-egress). A `deny_rules` list (`exact_domain`, `domain_suffix`, `fuzzy_domain`,
+   [another proxy](#upstream-proxy-for-task-egress). A dedicated authenticated
+   panel-dial listener (`:3130`, `ARTEX_PANEL_DIAL_PORT`, per-task random
+   `ARTEX_PANEL_DIAL_TOKEN`) relays raw-TCP `CONNECT` tunnels from
+   panel-executed target tools (`RawHTTP`, `RaceHTTP`, `DesyncProbe`,
+   `WAFDifferential`, `AuthMatrix`, `WebFetch`, `verify_graphql`,
+   `verify_jwt_oidc`, `cve_lookup`) under the same canonical policy without
+   routing through `CaptureChain`, logging `panel-*` entries to
+   `/app/data/egress-audit/<id>/egress.jsonl`. A `deny_rules` list (`exact_domain`, `domain_suffix`, `fuzzy_domain`,
    `exact_ip`, `cidr`) is applied **before** the allowlists and to resolved
    addresses, so a rule denies even when the host is in scope. Exec and stdio
    MCP requests both carry the list to the runner, which hands it to the proxy;
@@ -235,7 +258,11 @@ alike; a scan with no usable proxy says so and exits 1. It takes `-sT -Pn -n
 --unprivileged` and single IP address or host name targets, refuses raw SYN,
 UDP, ICMP and other raw-packet modes, and is bounded to 1024 connections per
 run, 16 in flight (1 at `-T0` to `-T2`), 10 seconds per connection and 5
-minutes per run. Version detection (`-sV`), default scripts (`-sC`) and other
+minutes per run. A run that reaches the 5 minutes names the ports it has no
+answer for as `NOT SCANNED`, in the form of a `-p` list for the next run. So does
+a run that the timeout of its call ends first: a Bash call without `timeout_ms`
+stops after 2 minutes.
+Version detection (`-sV`), default scripts (`-sC`) and other
 script options (`--script`) are not supported and are refused with the list of
 supported options; OS detection (`-O`) and `-A` are refused as raw-packet
 modes. Results of the stock `/usr/bin/nmap` in the worker, `filtered` or
@@ -400,8 +427,64 @@ their previous limits, even after a runner restart. A replacement worker for
 the same task uses the current setting.
 
 Kubernetes uses `ARTEX_KUBE_WORKER_MEMORY_LIMIT` (default `2Gi`). The Docker
-egress proxy keeps its 256 MiB limit, and [MCP containers](MCP-CONTAINERS.md)
-use the `memory_mib` value from their own profiles.
+egress proxy keeps its 256 MiB limit. [MCP containers](MCP-CONTAINERS.md#memory-limits-and-admission)
+use their own `memory_mib` or optional `heavy_memory_mib` limit. The runner can
+budget their combined limits with `ARTEX_MCP_MEMORY_BUDGET_MIB`.
+
+### Worker memory profiles
+
+Docker runners accept an optional `ARTEX_WORKER_HEAVY_MEMORY_MIB` limit.
+Leave it empty to disable heavy workers. Set it above the standard limit
+and at most 32768 MiB, for example `6144` for 6 GiB. An invalid heavy limit
+prevents runner startup. Authenticated `GET /v1/health` reports the configured
+limits for new workers in `worker_memory_profiles`.
+
+On Kubernetes, configure the [worker limit and scheduling request](../deploy/helm/artex/README.md#optional-heavy-workers)
+in Helm so the runner and admission policy agree.
+
+Standard commands keep using `POST /v1/tasks/{id}/exec` without a profile.
+Clients requesting a heavy worker must send `"worker_memory_profile":"heavy"`
+to `POST /v1/tasks/{id}/exec-heavy`. Older runners lack this route, so they
+cannot silently run the command with a standard limit. A client that omits
+the profile continues to use standard workers.
+
+Existing workers keep their limits across runner restarts. Workers without
+an `artex.worker_memory_profile` label count as standard. The runner rejects
+a profile mismatch on reuse. These limits apply per worker. Leave host
+memory for concurrent workers, proxies and other services.
+
+### Heavy task scheduling
+
+Choose `worker_memory_profile` when creating a task. The choice stays with the
+task across restarts and archive restores. Existing tasks and older archives
+default to `standard`.
+
+The panel reports availability at `GET /api/sandbox/worker-memory-profiles`.
+Use `POST /api/tasks-heavy` with `"worker_memory_profile":"heavy"` so that an
+older panel cannot silently create a standard task. Standard clients keep
+using `POST /api/tasks`. The panel refuses heavy task creation when the
+runner lacks support. Heavy tasks require `ARTEX_SANDBOX=required`, including
+for chat. Both profiles have the same tools.
+
+Set `ARTEX_HEAVY_TASK_CONCURRENCY` on the panel to limit concurrent heavy
+tasks (default 0 disables this extra limit). Standard tasks can still start
+when all heavy slots are occupied. A runner outage preserves queue positions.
+A paused or completed heavy task can borrow a free slot for one chat turn
+without restarting the planner. With the heavy limit enabled, if the task
+remains stopped after an LLM turn, the panel waits for the runner to confirm
+cleanup of background processes before releasing the slot.
+
+The panel queues tasks before execution. With a limit of one, pausing the
+running task lets the next heavy task start after the runner confirms
+cleanup. On restart the panel stops excess heavy workers and checks for
+commands still running on completed heavy tasks before admitting successors.
+If the runner cannot confirm a stop or the worker's absence, the task keeps
+its slot. The scheduler retries one remote stop per pass for paused tasks,
+completed tasks and automatic queue transitions. Retry Pause manually if the pause
+could not be saved. The worker container can stay alive and retain memory
+between commands. The cap does not reserve host RAM.
+Size it for the observed peaks of concurrent tasks, idle workers, proxies
+and other services, with headroom for the host.
 
 ### Traffic capture of worker commands
 
@@ -432,8 +515,11 @@ app.example.test" http://172.28.0.2:8080/`, a virtual host without a DNS name). 
 `Host`. The policy check, the pinned address and the audit entry use the URL only, so the header adds
 no destination; a `Host` that a domain deny rule matches is refused. Between the two legs the header
 travels in the proxy credentials, base64url-encoded: as a fifth field of the marker (after the task id
-and the call token, which may be empty), and as `artex-host:<host>` on the request to the direct leg,
-which is the only leg that reads it. The exchange is recorded under the authority of the URL, with the
+and the call token, which may be empty), and on the request to the direct leg as
+`artex-host:<base64url-host>.<base64url-token>`, the host joined by a dot to the recording proxy's
+capture token. The direct leg is the only leg that reads the host, and it serves the request only
+when the token matches (compared in constant time); it never forwards the token to the target or
+logs it. The exchange is recorded under the authority of the URL, with the
 `Host` header that was sent. Replay does not send a `Host` other than the URL's yet and says so. A
 request with a chunked body closes its client connection.
 
@@ -472,8 +558,10 @@ the worker).
 With capture off, or `ARTEX_CAPTURE_UPSTREAM` empty, the proxy dials targets itself as before.
 
 Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect scan still reports a
-port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
-or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
+port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`
+is not recorded. The direct leg refuses any client that does not present the recording proxy's
+capture token, so a worker that reaches its port directly is refused, not served unrecorded.
+Chained traffic does not use the
 global proxy of the settings (the egress proxy dials targets, as it always did in sandbox mode, or
 goes through its own [upstream proxy](#upstream-proxy-for-task-egress)). Exchanges are stored by host
 like every other capture.
@@ -486,39 +574,128 @@ leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>
 `/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
 proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
+### Panel-executed target tools (panel-dial channel)
+
+In `ARTEX_SANDBOX=required` mode, target-dialling tools executed in the panel process (`RawHTTP`,
+`RaceHTTP`, `DesyncProbe`, `WAFDifferential`, `AuthMatrix`, `WebFetch`, `verify_graphql`,
+`verify_jwt_oidc`, `cve_lookup`, and other `EgressPolicy` dialers) route their target TCP
+connections through the task's `artex-egress-<id>` proxy rather than dialling target hosts directly
+from the panel network namespace:
+
+1. Before opening a tunnel, the panel calls `POST /v1/tasks/{id}/egress-dial` on `artex-runner`
+   (authenticated with `ARTEX_RUNNER_TOKEN`), sending the task's current `scope_domains`,
+   `scope_cidrs`, `deny_rules`, and capture state. The runner reconciles (or creates)
+   `artex-egress-<id>` with that exact policy — without requiring a worker container — and returns
+   `{addr, token}`.
+2. `artex-egress-<id>` listens on `ARTEX_PANEL_DIAL_PORT` (default `3130`) with a per-task
+   cryptographic random secret (`ARTEX_PANEL_DIAL_TOKEN`, at least 32 lowercase hex characters,
+   verified with constant-time comparison). The listener accepts **only** HTTP `CONNECT host:port
+   HTTP/1.1` tunnels authenticated with `Proxy-Authorization: Basic base64("panel:<token>")` (plain
+   HTTP requests receive `405`; missing or invalid credentials receive `407`/`403`).
+3. Because the tunnel is raw TCP backed directly by `EgressPolicy.DialPinned` (never chained through
+   `CaptureChain`), wire tools preserve byte-for-byte wire fidelity (malformed HTTP, pipelining,
+   smuggling, `TRACE`/`TRACK`, TLS/SNI, last-byte sync) while enforcing the task's canonical
+   allowlists, block rules, never-list, ADB refusal, DNS pinning, and `ARTEX_EGRESS_UPSTREAM_PROXY`.
+4. Each tunnel carries a validated `X-Artex-Tool` header (`[a-z0-9_-]{1,32}`, defaulting to
+   `"panel"`), and every decision and relayed byte count is recorded in
+   `/app/data/egress-audit/<id>/egress.jsonl` with protocol `panel-<tool>` (for example
+   `panel-rawhttp`, `panel-racehttp`, `panel-desync_probe`, `panel-waf_differential`,
+   `panel-auth_matrix`, `panel-webfetch`, `panel-verify_graphql`, `panel-verify_jwt_oidc`).
+5. Network isolation is preserved on both backends:
+   - **Docker**: `artex-egress-<id>` joins the internal `capture-net` (`ARTEX_CAPTURE_NET`,
+     `internal: true`) and returns its `capture-net` address on `:3130`. The panel remains off
+     `egress-net`, workers remain off `capture-net`, and the `capture-net` subnet stays on every
+     proxy's `ARTEX_NEVER_CIDRS`.
+   - **Kubernetes**: the per-task proxy pod and Service expose TCP `3130`, and the per-task proxy
+     NetworkPolicy allows ingress on TCP `3130` strictly from pods matching
+     `ARTEX_KUBE_CAPTURE_LABELS` (the panel pods). The Helm chart sets `ARTEX_KUBE_CAPTURE_LABELS`
+     unconditionally and opens panel egress to `artex.component=egress-proxy` on TCP `3130`.
+6. **Fail-closed & local audit**: in `ARTEX_SANDBOX=required`, if `POST /v1/tasks/{id}/egress-dial`
+   fails or the panel-dial tunnel cannot be established, panel target tools fail closed and never
+   fall back to direct panel dials. Outside sandbox mode (or on pre-dial refusals), panel
+   `EgressPolicy` checks still append structured `panel-*` allow/deny entries to the task's
+   `egress.jsonl` without holding open file descriptors at rest.
+
+### Docker memory observation
+
+Set `ARTEX_DOCKER_MEMORY_OBSERVE=true` on the Docker runner to include a
+`memory` object in authenticated `GET /v1/health` responses when the engine
+is reachable. The default is off. The setting leaves worker limits and
+scheduling unchanged.
+
+```json
+{
+  "memory": {
+    "inventory_ready": true,
+    "configured_limit_mib": 5376,
+    "running_limit_mib": 4352,
+    "unknown_components": 0,
+    "inventory_age_seconds": 2
+  }
+}
+```
+
+The runner lists containers labeled `artex.managed_by=artex-runner` and
+reads their configured `HostConfig.Memory` limits. It rounds each limit
+up to MiB. The configured total includes stopped and leftover containers.
+The running total includes only those with `State.Running=true`. Neither
+value measures actual or peak memory consumption.
+
+One background loop uses a four-second ticker and a ten-second timeout per
+pass. Passes never overlap. If a pass runs past a tick, the next pass can
+start immediately. Health reads the cached result without waiting for the
+inventory. Age starts when collection begins.
+
+Use the totals only when `inventory_ready=true`. An initial, incomplete or
+expired sample (at least five seconds old) reports `inventory_ready=false`.
+A pass taking more than one second can leave a gap in readiness before
+the next result arrives. If every pass takes at least five seconds, even
+successful samples are stale on arrival. Missing or unlimited limits, a
+missing running state, ambiguous identities and failed inspections count
+as unknown components. A failed list leaves the count unknown even when
+`unknown_components` is zero. The error category excludes daemon output
+and remains visible until the next sample replaces it.
+
 ### Upstream proxy for task egress
 
-`ARTEX_EGRESS_UPSTREAM_PROXY` on the runner names one HTTP or SOCKS5 proxy. When it is set, the egress
-proxy of every task opens its connections to targets through it, recorded ones included, so that they
-come from the address of that proxy, for example the one that a client has allowed. Empty, the
-default, keeps the direct connection.
+`ARTEX_EGRESS_UPSTREAM_PROXY` on the runner names one HTTP, HTTPS, or SOCKS5
+proxy. When it is set, the egress proxy of every task opens its connections to
+targets through it, recorded ones included, so that they come from the address
+of that proxy, for example the one that a client has allowed. Empty, the
+default, keeps the direct connection. Runner health (`GET /v1/health`) reports
+`egress_upstream_proxy_configured` (boolean only; the URL and credentials are
+never exposed).
 
 ```
 ARTEX_EGRESS_UPSTREAM_PROXY=http://user:p%40ssword@proxy.example:3128
+ARTEX_EGRESS_UPSTREAM_PROXY=https://user:p%40ssword@proxy.example:8443
 ARTEX_EGRESS_UPSTREAM_PROXY=socks5://user:p%40ssword@10.0.0.5:1080
 ```
 
 - **The runner and the `artex-egress-proxy` image must both know the setting; 0.7.2 and older do not.**
   An older runner ignores it, and tasks connect directly: check that the start line in the log of the
-  runner has `upstream_proxy=true`. `docker-compose.ghcr.yml` pins 0.7.1, so set `ARTEX_IMAGE_TAG` to a
-  newer release there. An older egress proxy image cannot connect directly, because the runner adds the
+  runner has `upstream_proxy=true`. `docker-compose.ghcr.yml` defaults to 0.7.3 (which supports this
+  setting); if an existing `.env` pins an older `ARTEX_IMAGE_TAG`, update it to 0.7.3 or later or
+  remove the override. An older egress proxy image cannot connect directly, because the runner adds the
   entry `needs-upstream-proxy` to its `ARTEX_SCOPE_CIDRS`. If the log of `artex-egress-<id>` says
   `invalid scope IP "needs-upstream-proxy"`, rebuild or pull that image: the egress proxy ended, and the
   commands of the task have no network.
 - **The policy decides first.** Scope, block rules, the check of the `Host` header, the never-list and
   the pinned address are as without the setting. The audit log gets one more entry per connection,
   `upstream_proxy`, written before the upstream proxy is asked; the entry with the outcome follows. The
-  upstream proxy sees allowed connections only, each as a `CONNECT` (HTTP) or a connect request (SOCKS5)
-  for the pinned `address:port`, plain HTTP included. It never gets a name to resolve.
-- **It fails closed.** If the upstream proxy cannot be reached, refuses its credentials or the
-  connection, or gives no answer within 12 seconds, the worker gets a `502` (SOCKS5 reply 1) and the log
-  has the decision `upstream_proxy_error`. No connection is made directly, and target health does not
-  count it. The `502` names the setting only for traffic that is not recorded; for recorded traffic the
-  reason is the audit entry whose protocol begins with `capture-`. Four answers of a SOCKS5 proxy speak
-  of the target and are passed on as such: network or host unreachable, connection refused, and TTL
-  expired.
+  upstream proxy sees allowed connections only, each as a `CONNECT` (HTTP/HTTPS) or a connect request
+  (SOCKS5) for the pinned `address:port`, plain HTTP included. It never gets a name to resolve.
+  `https://` upstream proxies establish TLS 1.2+ to the pinned proxy IP with SNI and certificate
+  verification against the system trust store by default.
+- **It fails closed.** If the upstream proxy cannot be reached, fails the TLS handshake, refuses its
+  credentials or the connection, or gives no answer within 12 seconds, the worker gets a `502`
+  (SOCKS5 reply 1) and the log has the decision `upstream_proxy_error`. No connection is made directly,
+  and target health does not count it. The `502` names the setting only for traffic that is not
+  recorded; for recorded traffic the reason is the audit entry whose protocol begins with `capture-`.
+  Four answers of a SOCKS5 proxy speak of the target and are passed on as such: network or host
+  unreachable, connection refused, and TTL expired.
 - **The value is checked twice.** The runner does not start with a value it cannot use: another scheme
-  (`https`, `socks4`, `socks5h`), a missing port, a path, or a loopback, link-local, multicast, metadata
+  (`socks4`, `socks5h`, `ftp`), a missing port, a path, or a loopback, link-local, multicast, metadata
   or management address (`100.64.0.0/10` included). The egress proxy resolves the name once, when its
   container starts, applies the same address rules and keeps that address. If it cannot, it ends, the
   commands of the task have no network, and the next command starts it again; `docker logs
@@ -537,9 +714,11 @@ ARTEX_EGRESS_UPSTREAM_PROXY=socks5://user:p%40ssword@10.0.0.5:1080
 What it does not cover:
 
 - The egress proxy still resolves the names of targets with its own resolver (`ARTEX_TASK_DNS`).
-- Tools that the panel runs itself, such as `RawHTTP`, `RaceHTTP` and `WebFetch`, do not pass the egress
-  proxy of a task. They follow the global proxy in Settings: set both when all traffic has to come from
-  one address.
+- In `ARTEX_SANDBOX=required` mode, panel-executed target tools (`RawHTTP`, `RaceHTTP`,
+  `DesyncProbe`, `WAFDifferential`, `AuthMatrix`, `WebFetch`, `verify_graphql`, `verify_jwt_oidc`,
+  `cve_lookup`) route through the task's `artex-egress-<id>` proxy on `:3130` and therefore use
+  `ARTEX_EGRESS_UPSTREAM_PROXY` automatically. Outside sandbox mode (`ARTEX_SANDBOX=off`), those
+  panel tools follow the global proxy in Settings instead.
 - An [ADB endpoint](#android-adb-endpoint-worker-and-rea-mcp) is a server of the operator and is reached
   directly.
 - An HTTP proxy must allow `CONNECT` to IP addresses and to every port you test; many allow 443 only.
@@ -554,6 +733,142 @@ A proxy on the Docker host is `host.docker.internal` with
 `ARTEX_TASK_EXTRA_HOSTS=host.docker.internal:host-gateway`, and it has to listen on the address of the
 Docker bridge; `127.0.0.1` would be the egress proxy container itself.
 
+### Port-level task scope
+
+Network task-scope entries (`ip`, `cidr`, `subdomain`, `exact_host`) optionally
+restrict access to a single TCP port (`1..65535`). A port of `0` (omitted)
+preserves host-wide scope and permits all ports on that target.
+
+Accepted operator inputs (`POST /api/tasks/{id}/scope` and scope-line parsers):
+
+| Input | Stored scope | Permitted destinations |
+|---|---|---|
+| `10.0.0.2` or `10.0.0.2/32` | `kind="ip"`, `net="10.0.0.2/32"`, `port=0` | `10.0.0.2` on any port (`1..65535`) |
+| `10.0.0.2:19321` or `http://10.0.0.2:19321` | `kind="ip"`, `net="10.0.0.2/32"`, `port=19321` | `10.0.0.2` on port `19321` only |
+| `[2001:db8::1]:8443` | `kind="ip"`, `net="2001:db8::1/128"`, `port=8443` | `2001:db8::1` on port `8443` only |
+| `10.0.0.0/24:8080` | `kind="cidr"`, `net="10.0.0.0/24"`, `port=8080` | `10.0.0.0/24` on port `8080` only |
+| `api.example.com:8443` (`subdomain`) | `kind="subdomain"`, `domain="api.example.com"`, `port=8443` | `api.example.com` and subdomains on port `8443` only |
+| `api.example.com:8443` (`exact_host`) | `kind="exact_host"`, `domain="api.example.com"`, `port=8443` | `api.example.com` exact host on port `8443` only |
+
+`POST /api/tasks/{id}/scope` also accepts an optional integer `"port"` field
+(`1..65535`); if both `value` carries `:port` and `"port"` is supplied, they
+must match. Ports outside `1..65535` (such as `:0`, `:65536`, `:-1`, or
+non-numeric values) and ports on non-network kinds (`company`, `icp`, `keyword`,
+`app`) are rejected. Multiple port-specific rows on the same host or CIDR (for
+example `10.0.0.2:19321` and `10.0.0.2:19322`) coexist as separate entries and
+union their permitted ports.
+
+Enforcement and semantics:
+
+- **No silent widening**: A port-restricted scope row (`port > 0`) covers only
+  candidates with the exact same port; it never covers another port or a
+  portless (`port = 0`) request. Agent additions (`add_task_scope`) and Turbo
+  auto-promotions for a different port or for the whole host stay unapproved
+  (`expanded = true`, `approved_by_operator = false`).
+- **Egress policy & per-task proxy**: Port-restricted entries travel on the
+  existing `ARTEX_SCOPE_DOMAINS` (`example.com:8443`, `=api.example.com:8443`)
+  and `ARTEX_SCOPE_CIDRS` (`10.0.0.2/32:19321`, `[2001:db8::1]/128:8443`,
+  `10.0.0.0/24:8080`) wire lists, so changing a scope port changes the task's
+  scope fingerprint and reconciles `artex-egress-<id>`. `EgressPolicy` enforces
+  port matching uniformly across HTTP/HTTPS (`:3128`), SOCKS5 (`:1080`),
+  panel-dial (`:3130`), and panel-side tools (`RawHTTP`, `RaceHTTP`,
+  `DesyncProbe`, `WAFDifferential`, `AuthMatrix`, `WebFetch`, `verify_graphql`,
+  `verify_jwt_oidc`, `cve_lookup`). When a connection matches an in-scope
+  host/CIDR only on another port, it is refused and logged with
+  `decision: "deny_port"` in `/app/data/egress-audit/<id>/egress.jsonl`. Deny
+  rules and hard-denied ranges (`ARTEX_NEVER_CIDRS`, loopback, link-local,
+  metadata) continue to override port-allowed entries.
+- **Target gate**: Operator scope grants in `TaskEgressGrants` carry `Port`. A
+  port-restricted grant covers only tool calls targeting that exact port; calls
+  to another port or without a matching port still stop at the target gate.
+- **Coverage & asset accounting**: When the declared scope for a host or IP
+  contains only port-restricted rows, services and endpoints on other ports of
+  that host are excluded from in-scope coverage (`TaskCoverage`,
+  `BuildCoverageGraph`, `ListUntestedAssets`). Adding a portless row (`port=0`)
+  covers all ports as before.
+- **Optional `egress-guard` overlay**: Because `egress-guard` uses host/IP-only
+  sets without per-port filtering, port-restricted entries are skipped (fail
+  closed) when exporting to `egress-guard`, while remaining enforced by
+  `artex-egress-<id>`.
+
+### Tunnels of a task
+
+A worker can open a tunnel into a network that has no direct route, for example with `ssh -D` through a
+host of the engagement. When it registers the listener of that tunnel, the egress proxy of the task sends
+the connections to the address ranges behind it into the listener. There is nothing to configure.
+
+| Tool | What it does |
+|---|---|
+| `register_pivot` | Records a tunnel that is already open, checks that its listener answers, and hands the list of tunnels to the runner. It opens no tunnel. |
+| `list_pivots` | Lists the tunnels of the task. With `check=true` it tries each listener, hands the list to the runner again and records whether the tunnels are routed. |
+| `remove_pivot` | Removes a tunnel from the list. The listener itself stays open. |
+
+A tunnel is `socks5` (without a login), `http` (a proxy that takes `CONNECT`) or `forward` (a plain port
+that leads to one `address:port`). The first two name the ranges behind them, up to 16 for each tunnel,
+and a task has up to 16 tunnels. When several lead to an address, the most exact entry is used, and of
+equal ones the first in the list, which is the newest.
+
+- **The listener has to accept connections on the address of the worker container**, for example
+  `ssh -D 0.0.0.0:1080`. The egress proxy is another container and cannot reach `127.0.0.1` of the worker;
+  `register_pivot` refuses such a listener and says so. Commands connect to the addresses behind the
+  tunnel as to any other target, not to the listener.
+- **A tunnel changes the route and never what is allowed.** Scope, block rules, the check of the `Host`
+  header, the never-list and the pinned address come first and are as without a tunnel. `register_pivot`
+  takes only ranges that lie inside one approved range of the task. The ranges of a tunnel have no port:
+  one that is approved [for a single port](#port-level-task-scope) can be named, and connections to its
+  other ports stay refused (`deny_port`). The listener is asked for the pinned
+  `address:port`, never for a name. What it does with the request is outside the control of the egress
+  proxy: it is a program in the worker.
+- **The runner writes the list**, with the address of the worker from the Docker API, to
+  `/app/data/egress-audit/<id>/tunnels.json` next to the audit log. The worker does not mount that
+  directory. The egress proxy reads the file for each connection, so a change needs no restart. Each
+  command of the task updates the address of the worker in it. After a pause or a stop of the task the
+  runner writes no list for a command that began before.
+- **The record of the task and the list of the runner are kept equal.** A change is stored as a whole or not
+  at all. When it fails, the runner gets the recorded list again, and if it does not take it, once more
+  before each following command until it does. A restart of the panel forgets that this is still to be done:
+  `list_pivots` with `check=true` hands over the recorded list at any time.
+- **Panel tools take the same way.** `RawHTTP`, `WebFetch` and the other tools that the panel runs itself
+  go through the egress proxy of the task ([list](#upstream-proxy-for-task-egress)) and therefore into its
+  tunnels. They need no running worker, but a tunnel does: without one, connections to the addresses
+  behind it are refused, and all others work.
+- **The audit log** gets one more entry per connection, `tunnel`, written before the listener is asked; the
+  entry with the outcome follows. For recorded traffic these entries have a protocol that begins with
+  `capture-`, and for panel tools with `panel-`.
+- **It fails closed.** If the listener cannot be reached, refuses the connection, does not speak its
+  protocol or gives no answer within 12 seconds, the worker gets a `502` (SOCKS5 reply 1) and the log has
+  the decision `tunnel_error`. No other way is tried, and target health does not count it, except for a
+  recorded `WebFetch` and for a panel tool that stops waiting before those 12 seconds end (`RawHTTP`
+  waits 5 seconds unless `timeout_ms` says otherwise; the log then has `cancelled`). A list that cannot be
+  read refuses every connection of the task the same way, and commands still start.
+  Four answers of a SOCKS5 listener speak of the target and are passed on as such, as with the
+  [upstream proxy](#upstream-proxy-for-task-egress).
+- **It comes before the upstream proxy.** With `ARTEX_EGRESS_UPSTREAM_PROXY` set, connections to addresses
+  behind a tunnel go into the tunnel, and all others to the upstream proxy.
+
+What it does not cover:
+
+- Only listeners in the worker container of the task can be registered, not those on other hosts. A tunnel
+  that is a network interface with routes, as `ligolo` makes it, has no listener.
+- What comes out of a tunnel is only as trustworthy as the listener, a program that the agent started. This
+  holds for the answers that panel tools get as well; the audit entry `tunnel` tells them apart.
+- With the Kubernetes backend or an older runner a tunnel is recorded and not routed, and the answer of
+  `register_pivot` says so. The `artex-egress-proxy` image has to be as new as the runner: an older one
+  ignores the list and connects directly.
+- Names of the network behind the tunnel do not resolve, because the egress proxy asks its own resolver.
+  Use addresses.
+- Ranges behind a tunnel that overlap the networks of Docker stay refused: those of the egress, capture
+  and task networks, and the gateways of all bridge networks.
+- A listener ends with the worker container, which a command over its time limit replaces, and with a pause
+  of the task. The record stays, and connections get `tunnel_error` until the tunnel is open again;
+  `list_pivots` with `check=true` shows which listeners are gone. The connection of the tunnel itself runs
+  through the egress proxy, which is replaced when the scope, the block rules or the recording of the task
+  change and when the runner restarts: the tunnel then has to be opened again as well.
+- The egress proxy connects to the IPv4 address of the worker only.
+- A `forward` listener is open as soon as it accepts. When the tunnel behind it is broken, the connection
+  ends without data and the log says `allow` or `error`, not `tunnel_error`.
+- UDP and ICMP are not relayed, as without a tunnel.
+
 ### Operator Scope Writers & Archive Restore Semantics
 
 | Write path | Sets `approved_by_operator` | Notes |
@@ -562,9 +877,9 @@ Docker bridge; `127.0.0.1` would be the egress proxy container itself.
 | `POST /api/tasks/{id}/scope` (`AddOperatorScope`) | `true` | Operator API/UI; promotes existing unapproved coverage row if present |
 | `POST /api/tasks/{id}/retarget` (`db.RetargetTask`) | `true` | Operator retarget to a newly provisioned target host |
 | `add_task_scope` (`AddAgentScope`) | `false` | Agent coverage-only (even if `source="manual"` is passed) |
-| `insert_assets` (`AddAutoScope`) | `false` | Auto-discovered coverage-only |
+| `insert_assets`, worker intent target assets (`AddAutoScopeWithReason`) | `false`; `true` in a Turbo task only when `shouldTurboPromote` allows the row (it already falls inside the operator-approved scope, matches no block rule, and is not a hard-denied prefix such as loopback, link-local, or cloud metadata) | Auto-added (`source = 'auto'`), coverage-only unless Turbo promotes an entry already inside operator-approved scope: derived from an asset registered through `insert_assets` (by the agent directly or by an ingest tool such as `ingest_scan_output` or `ingest_bbot`) or from an asset a worker intent targets. `source = 'auto'` alone does not say how that asset was found; on a newly inserted row, `reason` names that asset and, for a worker, its intent. Existing rows keep their original `reason` |
 | `spawn_task` (`CompanyScopeByAgent: true`) | `false`; `true` only for a company whose whole inventory the operator approved **and** the calling task is itself operator-approved for | Standing consent inherits only through the caller's trust boundary (#841); a spawn with no task caller (chat session, direct API) stays coverage-only pending operator confirmation (#830) |
-| Archive restore (`restoreTaskScopes`) | preserved (`false` if absent) | Post-0023 archives preserve `approved_by_operator`; legacy pre-0023 archives default to `false` (fail-closed — operators must re-approve scope rows before sandbox egress is granted) |
+| Archive restore (`restoreTaskScopes`) | preserved (`false` if absent) | Post-0023 archives preserve `approved_by_operator`; legacy pre-0023 archives default to `false` (fail-closed — operators must re-approve scope rows before sandbox egress is granted). `reason` is restored as archived: when the restore gives an asset a new id, the id in an auto row's `reason` remains the archived one |
 
 ### Target-Gate Approval vs. Worker Egress (MVP Behavior)
 
@@ -583,4 +898,4 @@ This behavior is surfaced explicitly rather than failing silently:
 ### Upgrade Notes (Migration `0023`)
 
 - Migration `0023_task_scope_operator_approval.sql` adds `task_scope.approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE` and backfills `approved_by_operator = TRUE` for all existing `source = 'manual'` rows so upgraded operator-scoped tasks retain sandbox egress immediately.
-- Goal-derived/agent scopes (`source = 'agent'`, created via `add_task_scope`) and auto-discovered scopes (`source = 'auto'`, created via `insert_assets`) remain `approved_by_operator = FALSE` (coverage-only) and **must be re-approved once via the Task Scope UI (`POST /api/tasks/{id}/scope`)** if sandbox egress is required for those hosts.
+- Goal-derived/agent scopes (`source = 'agent'`, created via `add_task_scope`) and auto-added scopes (`source = 'auto'`, created via `insert_assets` or worker intent target assets) remain `approved_by_operator = FALSE` (coverage-only) and **must be re-approved once via the Task Scope UI (`POST /api/tasks/{id}/scope`)** if sandbox egress is required for those hosts.

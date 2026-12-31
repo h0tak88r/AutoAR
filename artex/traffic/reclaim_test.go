@@ -21,6 +21,7 @@ func bulkRecord(tr *Traffic, host string, n, size int) {
 }
 
 func TestNewIndexEnablesIncrementalVacuum(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if !tr.incrementalVacuum {
 		t.Fatal("newly created index database did not enable incremental vacuum")
@@ -38,6 +39,7 @@ func TestNewIndexEnablesIncrementalVacuum(t *testing.T) {
 // index.sqlite at its high-water mark forever, because SQLite only chains freed
 // pages onto its freelist and nothing ever returned them to the filesystem.
 func TestDeleteReclaimsIndexSpace(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	const host = "bulk.example.com"
 	// 30 × 200KB stays under maxInlineBody, so every body lands in the database
@@ -72,6 +74,7 @@ func TestDeleteReclaimsIndexSpace(t *testing.T) {
 // contentless_delete index, so a DELETE only writes tombstones. Without a merge
 // the index keeps growing on every deletion — deleting traffic made it bigger.
 func TestReclaimMergesFTSTombstones(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	if !tr.fts {
 		t.Skip("driver does not have FTS5 enabled")
@@ -112,6 +115,7 @@ func TestReclaimMergesFTSTombstones(t *testing.T) {
 // no-op there, so reclamation must report the situation and finish rather than
 // spin or fail. Only a full compaction can convert such a file.
 func TestReclaimOnLegacyIndexIsHarmless(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "_index"), 0o755); err != nil {
 		t.Fatal(err)
@@ -161,6 +165,7 @@ func TestReclaimOnLegacyIndexIsHarmless(t *testing.T) {
 // knows about — and it must hand the index space back, since an emptied index is
 // the one moment a full rewrite is cheap.
 func TestDeleteAllPurgesAndCompacts(t *testing.T) {
+	t.Parallel()
 	tr, dir := openTraffic(t)
 	bulkRecord(tr, "a.example.com", 10, 200*1024)
 	bulkRecord(tr, "b.example.com", 10, 200*1024)
@@ -223,6 +228,7 @@ func TestDeleteAllPurgesAndCompacts(t *testing.T) {
 // VACUUM, and an emptied index is the cheapest place to pay for one. After this,
 // ordinary deletions reclaim space on their own.
 func TestDeleteAllConvertsLegacyIndex(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	old := openLegacyIndex(t, dir)
 	if err := old.Close(); err != nil {

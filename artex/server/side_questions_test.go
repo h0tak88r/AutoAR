@@ -22,6 +22,7 @@ import (
 )
 
 func TestSideModelTimeoutIdentity(t *testing.T) {
+	t.Parallel()
 	cfg := agent.Config{Format: "openai", BaseURL: "https://model.example/v1", Model: "example", Stream: true, ExtraBody: "{}"}
 	// Identity of this profile before per-profile timeouts were introduced.
 	const legacy = "c6c2b8822015d7051a3dfeacf7b628716e11aac33dd5ceba78eeb38abac0fa01"

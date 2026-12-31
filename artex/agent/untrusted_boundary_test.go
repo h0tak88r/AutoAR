@@ -45,6 +45,7 @@ func TestUntrustedBoundaryEnabledWhenUnset(t *testing.T) {
 // run methods that need a database and an LLM provider, so this only checks
 // that each source file passes the helper to the option exactly once.
 func TestUntrustedBoundaryWiredInOptionsLiterals(t *testing.T) {
+	t.Parallel()
 	const want = "UntrustedOutputBoundary: untrustedBoundaryEnabled(),"
 	for _, f := range []string{"worker.go", "planner.go", "chat.go", "mainagent.go"} {
 		src, err := os.ReadFile(f)

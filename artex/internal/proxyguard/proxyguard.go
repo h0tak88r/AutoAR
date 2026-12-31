@@ -66,8 +66,10 @@ func (s *Slots) Open() int { return int(s.open.Load()) }
 
 // Idle runs a function when none of its readers returned a byte for a while.
 type Idle struct {
-	after time.Duration
-	timer *time.Timer
+	mu      sync.Mutex
+	after   time.Duration
+	timer   *time.Timer
+	stopped bool
 }
 
 // WatchIdle calls expire once after has passed without a byte. The caller stops
@@ -76,8 +78,23 @@ func WatchIdle(after time.Duration, expire func()) *Idle {
 	return &Idle{after: after, timer: time.AfterFunc(after, expire)}
 }
 
-// Stop ends the watch.
-func (i *Idle) Stop() { i.timer.Stop() }
+// Stop ends the watch so concurrent reads cannot reset the timer.
+func (i *Idle) Stop() {
+	i.mu.Lock()
+	i.stopped = true
+	i.timer.Stop()
+	i.mu.Unlock()
+}
+
+func (i *Idle) touch() {
+	i.mu.Lock()
+	// Only a watch that is still running is pushed back: one that expired has
+	// closed the tunnel already, and one that was stopped must not be reset.
+	if !i.stopped && i.timer.Stop() {
+		i.timer.Reset(i.after)
+	}
+	i.mu.Unlock()
+}
 
 // Reader returns r with every byte read from it counted as activity.
 func (i *Idle) Reader(r io.Reader) io.Reader { return &activeReader{r: r, idle: i} }
@@ -89,10 +106,8 @@ type activeReader struct {
 
 func (a *activeReader) Read(p []byte) (int, error) {
 	n, err := a.r.Read(p)
-	// Only a watch that is still running is pushed back: one that expired has
-	// closed the tunnel already.
-	if n > 0 && a.idle.timer.Stop() {
-		a.idle.timer.Reset(a.idle.after)
+	if n > 0 {
+		a.idle.touch()
 	}
 	return n, err
 }

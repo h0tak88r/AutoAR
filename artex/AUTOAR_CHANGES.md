@@ -1,7 +1,7 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `4b4d6495` of 27 December 2026, changed on
-2026-12-27 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `1e13d21a` of 31 December 2026, changed on
+2026-12-31 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 
 **The agents are the original's.** Their number, names, roles, goals, prompts, tools, skills, triggers and order of work are not
@@ -150,7 +150,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   mode cannot be read, everything is recorded. A person can change it while the task runs (`PATCH /api/tasks/{id}`), and its activity notes who did. AutoAR starts new runs as a Bug hunt.
 - **No accounts** (`tasks.no_accounts`, `agent/autoar_no_accounts.go`, `server/autoar_no_accounts.go`, `db/autoar_switches.go`): off for every AutoAi run until a person turns it on. The planner and
   the workers then read that the program allows no accounts and test only what works without signing in; `signup_mail`, saved sign-ins, `browser_session` and a question to a person about an account answer one sentence, and a blocker that wants an account is not listed, while a question to a person stays possible. A person can change it while the task runs (`PATCH /api/tasks/{id}`), and its activity notes who did.
-- **What cannot work here** (`server/autoar_offer.go`): an agent is not offered `path_access` without the sandbox, and seven skills
+- **What cannot work here** (`server/autoar_offer.go`): an agent is not offered `path_access` and the tools that record a tunnel
+  (`register_pivot`, `list_pivots`, `remove_pivot`) without the sandbox, whose proxy alone sends connections into one, and seven skills
   that lack a program, an MCP server or a private network. An MCP server that waits for its skill (`server/mcp_lazy.go`) counts as there.
   This is decided for each run; the tables and the skills stay the original's. `ghidra_*` without Ghidra the original leaves out itself. `GET /api/skills` says the reason in
   `not_offered`, and the page Skill shows it. The places in ARTEX's files: `server/assembly.go` and `server/server_mgmt.go`.
@@ -269,6 +270,16 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - The check for new ARTEX releases is off. The original's installers, benchmarks, repository settings and its instructions in other
   languages are not included, and its compose files are not used: the world model is in AutoAR's `docker-compose.yml`, Ghidra is not.
 
+- **Live browser sessions** (`traffic/session_vault.go`, `agent/auth_matrix_sessions.go`, `server/traffic_sessions.go`): the original's extension puts
+  the sign-ins of a browser in one store for all tasks, and `AuthMatrix` can test with them by name. Here a browser belongs to one hunt and to
+  AutoAR's own extension, so nothing fills that store: its routes are not registered and the tool `browser_sessions` is not offered
+  (`agent/wiretools.go`). `AuthMatrix` keeps the original's text and answers that there is no such session.
+- **Memory of a sandbox worker**: the original lets a person choose a larger one for a task. AutoAR runs no sandbox, so the form has no such
+  field, and the routes `POST /api/tasks-heavy` and `GET /api/sandbox/worker-memory-profiles` are not registered.
+- **Languages**: the original's German pages are not included. AutoAR's own texts are in eight languages.
+- **Start after a restart** (`restoreTaskRuntimes` in `server/server.go`): the original's order of starts holds without AutoAR; with it the hunts that
+  ran go to `resumeTasksLater`.
+
 ## Below the agents
 
 - **Scope guard** (`scopeguard/`, `server/scopeguard.go`, `agent/wireguard.go`): every process of a task runs behind firewall rules that lead
@@ -330,16 +341,33 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Recording proxy**: an answer without a body reaches the client before its connection ends (`traffic/last_answer.go`), and the proxy keeps
   `Connection: close` to itself (`traffic/pace.go`).
 
-- **AuthMatrix and the probe tools** (`agent/wireguard.go`): `AuthMatrix`, `verify_sqli`, `verify_timing`, `batch_probe` and
-  `probe_body_contract` dial past the recording proxy, like RawHTTP. Before each request the delete guard, the scope, the identity and the pace are asked for it,
+- **One port of a host** (`sandbox/policy.go`, `scopeguard/`): a scope row of the original can open one port only. The scope guard holds to it for
+  every connection, also for an address that a request names beside another host. A question that names no port, such as a DNS lookup or which
+  sites a linked browser may send, is answered with yes when some port is open.
+- **Replay of a proof** (`server/finding_poc.go`, `server/autoar_replay.go`): a person can send the recorded requests of a finding again, without a
+  model. Behind the scope guard the scope of the hunt counts, also when the hunt is over, and each request is asked for like one of RawHTTP:
+  scope, delete guard, identity and pace. A reader gets the script and the answer masked.
+- **Secrets of a test account** (`db/task_credentials.go`, `db/task_secrets.go`): an account can hold a hash, a key or the path of a ticket beside its
+  password. The rules about who may replace what, the mark on an agent's note and the history for AutoAR stay as described here; the history that
+  AutoAR copies has passwords only, and a reader sees none of them (`AccountSecrets`).
+- **Signed-in devices**: the original lists the devices of an account and signs them out. People sign in at AutoAR, so its routes and files are not included.
+- **Files of the new tools**: those that read source code, binaries, API descriptions and exports of a directory or a cloud open them as the user of
+  their hunt (`RunAsRunIdentity`), where the original has one user for all.
+- **No bulk delete of findings**: the original's button and route for it are not included. One finding can be deleted as before.
+- **AuthMatrix and the probe tools** (`agent/wireguard.go`): `AuthMatrix`, `verify_sqli`, `verify_timing`, `batch_probe`,
+  `probe_body_contract`, `param_mine`, `verify_graphql` and `verify_jwt_oidc` dial past the recording proxy, like RawHTTP. Before each request the delete guard, the scope, the identity and the pace are asked for it,
   and why they refused one stands below the result. The target gate reads only the address such a tool probes, not the payloads and
   headers it sends there (`intercept/autoar_probed.go`). The original's check whether a ban of this client is over
   (`server/target_ban.go`) carries what the program demands, too.
+- **A session that is renewed** (`agent/session_refresh.go`): when a session ends during a check, the original's RawHTTP signs in again with the recorded login
+  and repeats the request. Behind the scope guard each of these requests is asked for, the repeated one too (`guardRefuses` in `agent/wireguard.go`).
 
 - **Hosts inside a payload** (`intercept/autoar_wire_targets.go`): the target gate reads a call of RawHTTP or RaceHTTP as what it is, not as a
   shell command. It asks for the host of `url`, for the hosts in headers and in fields such as `tls_server_name`, for the head of `raw_wire`,
   and for a whole request inside a body (smuggling). It does not ask for a name that a body or a header like `Origin` or `Referer` only
   carries as a value. Input it cannot read is read as before. The check of the real connection at sending did not change.
+  Since December 2026 the original asks only for where such a request connects to (`intercept/target_sent.go`), and so does this copy without the scope guard.
+  Behind it the guard refuses a host in a `Host` header that nobody approved, so a person is still asked for that one (`behindGuard`).
 - **Allow on a name without an address** (`intercept/autoar_dead_name.go`): the request closes and says so when the name does not exist, or
   has no dot and its lookup fails. When a real name could not be looked up right now, it stays open: Allow tries again, Deny closes it.
 
@@ -386,7 +414,20 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   that each route has for itself, such as IDOR, XSS and injections. `force_register=true` still records a second one.
 - **How much source was read** (`agent/source_exposure.go`): the source is measured as the user of the run, like every other file of it.
 
+- **Sign-in at the recording proxy** (`egress/pace.go`, `traffic/capture.go`, `traffic/scope_guard.go`): the original lets nobody in without a
+  signature. The mark that names the hunt or chat of a WebFetch carries the signature of the engine behind it.
+- **Text that nobody can read** (`intercept/target_gate.go`): the original refuses a command whose hosts it cannot make out. Behind the scope guard such a
+  command runs, because the guard decides on every connection it opens.
+- **Other ways to delete a tree** (`db/autoar_rules.go`): the original refuses every `rmtree`, `find -delete` and the like. Here an agent may use them in the
+  folders of its hunt and in `/tmp`, as `rm -rf`.
+- **Shutdown and reboot** (`db/autoar_rules.go`): the original's rule reads only commands since December 2026, as ours did before. Ours stays, since it also stops
+  a request to an address such as `/actuator/shutdown`.
+- **Passwords of declared accounts** (`db/task_credentials.go`): as in the original, an agent cannot replace a password that a person gave. An account that
+  it registered for a person stays declared, and its password can be saved again. The original makes it the agent's.
+- **Replaced files** (`server/autoar_upload_owner_unix.go`): an upload over a file of a hunt keeps the owner of that file.
+- **Search in goals** (`server/task_list.go`): a reader finds by the texts as they are shown, and gets goals in full, since half a secret is not recognised.
+
 ## Database
 
-Our migrations are 0037 to 0043, 0050, 0058 to 0062 and 0065 to 0068; those of the original from 0037 on follow as 0044 to 0049, 0051 to 0057, 0063 and
-0064 (`db/migrations/README.md`). The history of the coverage results keeps whether each was proven (`db/coverage_ledger.go`), for AutoAR.
+Our migrations are 0037 to 0043, 0050, 0058 to 0062 and 0065 to 0068; those of the original from 0037 on follow as 0044 to 0049, 0051 to 0057, 0063, 0064
+and 0069 (`db/migrations/README.md`). The history of the coverage results keeps whether each was proven (`db/coverage_ledger.go`), for AutoAR.

@@ -196,6 +196,7 @@ func sendThrough(t *testing.T, tr *Traffic, proxyURL, method, target, body strin
 // Lengths stay coherent after a body rewrite on both sides, and full-text
 // search finds the originals only.
 func TestRewriteAppliedRecordsOriginals(t *testing.T) {
+	t.Parallel()
 	var got received
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -206,7 +207,7 @@ func TestRewriteAppliedRecordsOriginals(t *testing.T) {
 		io.WriteString(w, "target body")
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetMethod, Value: "PUT"},
@@ -219,7 +220,7 @@ func TestRewriteAppliedRecordsOriginals(t *testing.T) {
 			{Type: rewrite.ActionReplaceBody, Regex: "target", Value: "REWRITTEN-RESPONSE"}}},
 	))
 
-	resp, body := sendThrough(t, tr, proxyURL, "POST", target.URL+"/path?q=1", "client body", http.Header{"X-Client": {"c"}})
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "POST", target.URL+"/path?q=1", "client body", http.Header{"X-Client": {"c"}})
 
 	if want := []string{"PUT /rewritten?r=1 X-Client=rewritten len=22 rewritten request body"}; !slices.Equal(got.all(), want) {
 		t.Fatalf("target received %q, want %q", got.all(), want)
@@ -345,6 +346,7 @@ b.req_head,b.req_body,b.req_blob,b.resp_head,b.resp_body,b.resp_blob FROM exchan
 // Without a rule that matches, the hooks record exactly what record() records,
 // byte for byte, and write no trace row.
 func TestRewriteNoRuleRecordsUnchanged(t *testing.T) {
+	t.Parallel()
 	flow := func(n int) *mproxy.Flow {
 		return withID(newFlow("api.example.com", "POST", "/v1/items/42?x=1", []byte(`{"a":1}`), []byte(`{"ok":true}`)), n)
 	}
@@ -379,6 +381,7 @@ func TestRewriteNoRuleRecordsUnchanged(t *testing.T) {
 // Through the real proxy, a snapshot whose rules match nothing gives the same
 // client response, target request and recorded exchange as no snapshot.
 func TestRewriteNoMatchThroughProxy(t *testing.T) {
+	t.Parallel()
 	var got received
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -395,9 +398,9 @@ func TestRewriteNoMatchThroughProxy(t *testing.T) {
 		return strings.Join(lines, "\n") + "\n\n" + body
 	}
 	exchange := func(set *rewrite.Set) string {
-		tr, _, proxyURL := startProxy(t)
+		tr, _, _ := startProxy(t)
 		tr.SetRewriteRules(set)
-		resp, body := sendThrough(t, tr, proxyURL, "POST", target.URL+"/p?q=1", "client body", nil)
+		resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "POST", target.URL+"/p?q=1", "client body", nil)
 		reqText, respText, err := tr.Get(onlyExchangeID(t, tr))
 		if err != nil {
 			t.Fatal(err)
@@ -426,14 +429,14 @@ func TestRewriteNoMatchThroughProxy(t *testing.T) {
 func TestRewriteTraceFailureRollsBack(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "target body") }))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	if _, err := tr.DB().Exec(`CREATE TRIGGER fail_trace BEFORE INSERT ON exchange_rewrites BEGIN SELECT RAISE(ABORT, 'forced'); END`); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureLog(t)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 7, Phase: rewrite.PhaseRequest,
 		Actions: []rewrite.Action{{Type: rewrite.ActionSetPathQuery, Value: "/secret-path?token=XYZ123"}}}))
-	resp, body := sendThrough(t, tr, proxyURL, "GET", target.URL+"/client-path?c=1", "", nil)
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", target.URL+"/client-path?c=1", "", nil)
 	if resp.StatusCode != 200 || string(body) != "target body" {
 		t.Fatalf("client got %d %q", resp.StatusCode, body)
 	}
@@ -468,11 +471,11 @@ func TestRewriteRequestErrorRedactedAndCleared(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 	dead := strings.TrimPrefix(target.URL, "http://")
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	logs := captureLog(t)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 3, Phase: rewrite.PhaseRequest,
 		Actions: []rewrite.Action{{Type: rewrite.ActionReplaceURL, Regex: "c=1", Value: "token=XYZ123"}}}))
-	resp, _ := sendThrough(t, tr, proxyURL, "GET", "http://"+dead+"/client-path?c=1", "", nil)
+	resp, _ := sendThrough(t, tr, tr.PanelProxyURL(), "GET", "http://"+dead+"/client-path?c=1", "", nil)
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
@@ -491,9 +494,11 @@ func TestRewriteRequestErrorRedactedAndCleared(t *testing.T) {
 	}
 }
 
-// RequestError never switches the host of a rewritten request to passthrough,
-// records the rules' last error, and still does so for a request no rule changed.
+// RequestError never switches either a rewritten or an unrewritten host into
+// silent fail-open passthrough, and still records the rewritten rules' last
+// transport error.
 func TestRewriteRequestErrorKeepsInterception(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	errs := &rewrite.ErrorLog{}
@@ -516,8 +521,8 @@ func TestRewriteRequestErrorKeepsInterception(t *testing.T) {
 	g := withID(newFlow("plain.example", "GET", "/", nil, nil), 2)
 	s.Request(g)
 	s.RequestError(g, protoErr)
-	if _, flagged := tr.pass.Load("plain.example"); !flagged {
-		t.Fatal("an unrewritten request no longer flags its host")
+	if _, flagged := tr.pass.Load("plain.example"); flagged {
+		t.Fatal("an unrewritten target error must not disable MITM interception")
 	}
 	if e, tb := tr.snaps.counts(); e != 0 || tb != 0 {
 		t.Fatalf("table holds %d entries, %d tombstones", e, tb)
@@ -545,6 +550,7 @@ func newFakeClock() *fakeClock {
 // The sweep a ClientDisconnected asks for removes the slots of finished flows
 // only (Response and RequestError are covered by the proxy tests above).
 func TestSnapshotClearedOnDisconnectSweep(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	finished, done := liveEntry(10)
@@ -563,6 +569,7 @@ func TestSnapshotClearedOnDisconnectSweep(t *testing.T) {
 // One sweep per second at most, whatever the number of disconnects; a periodic
 // pass without any; a live slot survives, even past the TTL.
 func TestSnapshotSweepDebounce(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	tb := newSnapTable()
 	tb.limits(maxSnapEntries, maxSnapBytes, maxSnapTombs, clk.now)
@@ -603,6 +610,7 @@ func TestSnapshotSweepDebounce(t *testing.T) {
 
 // Close stops the sweeper goroutine.
 func TestSnapshotSweeperStopsOnClose(t *testing.T) {
+	t.Parallel()
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -619,6 +627,7 @@ func TestSnapshotSweeperStopsOnClose(t *testing.T) {
 // Past 1024 entries a reservation fails: the request is not rewritten and a
 // capacity tombstone stands for the flow.
 func TestSnapshotCapacityTombstone(t *testing.T) {
+	t.Parallel()
 	tb := newSnapTable()
 	for i := range maxSnapEntries {
 		e, _ := liveEntry(1)
@@ -656,6 +665,7 @@ func TestSnapshotCapacityTombstone(t *testing.T) {
 // Through the sink: a refused reservation leaves the request as the client
 // sent it, and the exchange carries one global "snapshot capacity" line.
 func TestSnapshotCapacityRecordsGlobalLine(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	tr.snaps.limits(0, maxSnapBytes, maxSnapTombs, nil)
@@ -678,6 +688,7 @@ func TestSnapshotCapacityRecordsGlobalLine(t *testing.T) {
 // An entry of a live flow older than the TTL is turned into a tombstone in
 // place when a reservation fails; the flow keeps its slot throughout.
 func TestSnapshotConversionInPlace(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	tb := newSnapTable()
 	tb.limits(2, maxSnapBytes, maxSnapTombs, clk.now)
@@ -707,6 +718,7 @@ func TestSnapshotConversionInPlace(t *testing.T) {
 // the old entry stays, the new reservation fails and, with no room for its
 // tombstone either, is only counted.
 func TestSnapshotConversionRefusedWithoutTombstoneRoom(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	tb := newSnapTable()
 	tb.limits(1, maxSnapBytes, 1, clk.now)
@@ -747,6 +759,7 @@ func TestSnapshotConversionRefusedWithoutTombstoneRoom(t *testing.T) {
 // new reservation succeed. When the freed budget is too small, nothing is
 // converted and the new request goes the capacity path.
 func TestSnapshotConversionFreedBudgetInsufficient(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	tb := newSnapTable()
 	tb.limits(10, 1000, maxSnapTombs, clk.now)
@@ -778,6 +791,7 @@ func TestSnapshotConversionFreedBudgetInsufficient(t *testing.T) {
 // A failed reservation right after a sweep is refused by the debounce: no
 // sweep, no conversion.
 func TestSnapshotReservationDebounced(t *testing.T) {
+	t.Parallel()
 	clk := newFakeClock()
 	tb := newSnapTable()
 	tb.limits(1, maxSnapBytes, maxSnapTombs, clk.now)
@@ -797,7 +811,10 @@ func TestSnapshotReservationDebounced(t *testing.T) {
 // pressure is recorded "original request unavailable", with the client's
 // method, URL and Host from Raw(), never the rewritten request.
 func TestRewriteOriginalUnavailable(t *testing.T) {
+	t.Parallel()
 	arrived, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseTarget := func() { releaseOnce.Do(func() { close(release) }) }
 	var got received
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.add(r.URL.Path + " X-Rule=" + r.Header.Get("X-Rule"))
@@ -808,14 +825,16 @@ func TestRewriteOriginalUnavailable(t *testing.T) {
 		io.WriteString(w, "ok")
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	t.Cleanup(releaseTarget)
+	tr, _, _ := startProxy(t)
 	clk := newFakeClock()
 	tr.snaps.limits(1, maxSnapBytes, maxSnapTombs, clk.now)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "v"}}}))
 
-	slowDone := make(chan string)
+	slowClient := proxyClient(t, tr, tr.PanelProxyURL())
+	slowDone := make(chan string, 1)
 	go func() {
-		resp, err := proxyClient(t, tr, proxyURL).Get(target.URL + "/slow?a=1")
+		resp, err := slowClient.Get(target.URL + "/slow?a=1")
 		if err != nil {
 			slowDone <- err.Error()
 			return
@@ -824,12 +843,18 @@ func TestRewriteOriginalUnavailable(t *testing.T) {
 		resp.Body.Close()
 		slowDone <- string(b)
 	}()
-	<-arrived
+	select {
+	case <-arrived:
+	case msg := <-slowDone:
+		t.Fatalf("slow request finished before reaching target: %s", msg)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for slow request to arrive")
+	}
 	clk.add(snapTTL + time.Minute)
-	if _, body := sendThrough(t, tr, proxyURL, "GET", target.URL+"/fast", "", nil); string(body) != "ok" {
+	if _, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", target.URL+"/fast", "", nil); string(body) != "ok" {
 		t.Fatalf("fast body %q", body)
 	}
-	close(release)
+	releaseTarget()
 	if b := <-slowDone; b != "ok" {
 		t.Fatalf("slow: %s", b)
 	}
@@ -866,6 +891,7 @@ func TestRewriteOriginalUnavailable(t *testing.T) {
 
 // Without Raw(), the unavailable request records an empty method, URL and host.
 func TestRewriteOriginalUnavailableWithoutRaw(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	f := withID(newFlow("api.example.com", "PUT", "/rewritten", []byte("rewritten"), []byte("ok")), 1)
@@ -895,7 +921,7 @@ func TestRewriteRulePanicKeepsFlow(t *testing.T) {
 		io.WriteString(w, "target body")
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetBody, Value: "x"}}},
 		rewrite.Rule{ID: 2, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{{Type: rewrite.ActionSetBody, Value: "y"}}}))
@@ -904,7 +930,7 @@ func TestRewriteRulePanicKeepsFlow(t *testing.T) {
 			panic("rule")
 		}
 	})
-	resp, body := sendThrough(t, tr, proxyURL, "POST", target.URL+"/", "client body", nil)
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "POST", target.URL+"/", "client body", nil)
 	if resp.StatusCode != 200 || string(body) != "target body" || !slices.Equal(got.all(), []string{"client body"}) {
 		t.Fatalf("client %d %q, target %q", resp.StatusCode, body, got.all())
 	}
@@ -922,7 +948,7 @@ func TestRewriteSinkRecoverKeepsFlow(t *testing.T) {
 		io.WriteString(w, "target body")
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-A", Value: "1"}}},
 		rewrite.Rule{ID: 2, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{{Type: rewrite.ActionSetStatus, Value: "500"}}}))
@@ -932,7 +958,7 @@ func TestRewriteSinkRecoverKeepsFlow(t *testing.T) {
 			panic(stage)
 		}
 	})
-	resp, body := sendThrough(t, tr, proxyURL, "GET", target.URL+"/p", "", nil)
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", target.URL+"/p", "", nil)
 	if resp.StatusCode != http.StatusAccepted || string(body) != "target body" {
 		t.Fatalf("client %d %q", resp.StatusCode, body)
 	}
@@ -949,6 +975,7 @@ func TestRewriteSinkRecoverKeepsFlow(t *testing.T) {
 // StreamResponseModifier hands back the reader it got, nil included, and is
 // nil-safe.
 func TestStreamResponseModifierPassThrough(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	f := withID(newFlow("a.example", "GET", "/", nil, nil), 1)
@@ -976,6 +1003,7 @@ func TestStreamResponseModifierPassThrough(t *testing.T) {
 // A rewritten request whose response reaches 5 MiB: the response reaches the
 // client intact, nothing is recorded, the slot is released and counted.
 func TestRewriteLargeResponsePassedThrough(t *testing.T) {
+	t.Parallel()
 	big := bytes.Repeat([]byte("0123456789abcdef"), (libraryStreamBody/16)+1024)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-A") != "1" {
@@ -985,9 +1013,9 @@ func TestRewriteLargeResponsePassedThrough(t *testing.T) {
 		w.Write(big)
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-A", Value: "1"}}}))
-	resp, body := sendThrough(t, tr, proxyURL, "GET", target.URL+"/big", "", nil)
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", target.URL+"/big", "", nil)
 	if resp.StatusCode != 200 || !bytes.Equal(body, big) {
 		t.Fatalf("status %d, %d bytes, intact=%v", resp.StatusCode, len(body), bytes.Equal(body, big))
 	}
@@ -1001,6 +1029,7 @@ func TestRewriteLargeResponsePassedThrough(t *testing.T) {
 
 // Deleting a host takes the trace with it, and gcBlobs frees the trace's blobs.
 func TestRewriteDeleteHostTakesTrace(t *testing.T) {
+	t.Parallel()
 	tr, dir := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	large := strings.Repeat("L", maxInlineBody+1)
@@ -1036,6 +1065,7 @@ func TestRewriteDeleteHostTakesTrace(t *testing.T) {
 // An exchange id can repeat. Each of the three INSERT OR REPLACE paths clears
 // the trace left under the id first, so the new exchange is never flagged.
 func TestRewriteIDCollisionClearsTrace(t *testing.T) {
+	t.Parallel()
 	paths := map[string]func(tr *Traffic){
 		"record": func(tr *Traffic) { tr.record(newFlow("c.example", "GET", "/", nil, nil)) },
 		"RecordExternal": func(tr *Traffic) {
@@ -1131,6 +1161,7 @@ func TestRewriteSensitiveValueNotInTrace(t *testing.T) {
 // Body rules are skipped, with their reason, for a compressed, binary or too
 // large body; rules without a body component still apply.
 func TestRewriteBodySkipReasons(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
 	tr.SetRewriteRules(rules(t, nil, nil,
@@ -1175,6 +1206,7 @@ func TestRewriteBodySkipReasons(t *testing.T) {
 // exchange records the client's request and the target's status and headers,
 // with the trace of both phases, and the events.
 func TestRewriteSSEHeadersAndStatus(t *testing.T) {
+	t.Parallel()
 	var got received
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.add(r.URL.RequestURI() + " X-Client=" + r.Header.Get("X-Client"))
@@ -1188,7 +1220,7 @@ func TestRewriteSSEHeadersAndStatus(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetPathQuery, Value: "/rewritten-events?x=1"},
@@ -1198,7 +1230,7 @@ func TestRewriteSSEHeadersAndStatus(t *testing.T) {
 			{Type: rewrite.ActionSetHeader, Name: "X-Rewritten", Value: "1"}}},
 		rewrite.Rule{ID: 3, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{{Type: rewrite.ActionReplaceBody, Regex: "hello", Value: "HIJACKED"}}}))
 
-	resp, body := sendThrough(t, tr, proxyURL, "GET", localhostURL(srv.URL)+"/events", "", http.Header{"X-Client": {"c"}})
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", localhostURL(srv.URL)+"/events", "", http.Header{"X-Client": {"c"}})
 	if resp.StatusCode != 203 || resp.Header.Get("X-Rewritten") != "1" || resp.Header.Get("X-Target") != "t" ||
 		!strings.Contains(string(body), "data: hello") || strings.Contains(string(body), "HIJACKED") {
 		t.Fatalf("client got %d %v %q", resp.StatusCode, resp.Header, body)
@@ -1248,6 +1280,7 @@ func TestRewriteSSEHeadersAndStatus(t *testing.T) {
 // every candidate rule is traced "not rewritten: stream", the handshake is
 // recorded as the client sent it, and the frames pass unchanged.
 func TestRewriteWebSocketTracedNotRewritten(t *testing.T) {
+	t.Parallel()
 	var gotRule atomic.Value
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1268,13 +1301,13 @@ func TestRewriteWebSocketTracedNotRewritten(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "1"}}},
 		rewrite.Rule{ID: 2, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-Resp", Value: "1"}}},
 		rewrite.Rule{ID: 3, Phase: rewrite.PhaseResponse, Matchers: rewrite.Matchers{Host: "elsewhere.example"}, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-Resp", Value: "2"}}}))
 	target := "wss://" + strings.TrimPrefix(localhostURL(srv.URL), "https://") + "/ws"
-	c, hs, err := wsDialer(t, tr, proxyURL).Dial(target, http.Header{"X-Client": {"c"}})
+	c, hs, err := wsDialer(t, tr, tr.PanelProxyURL()).Dial(target, http.Header{"X-Client": {"c"}})
 	if err != nil {
 		t.Fatal(err)
 	}

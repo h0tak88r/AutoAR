@@ -7,6 +7,7 @@ import (
 )
 
 func TestProbeFieldEdits(t *testing.T) {
+	t.Parallel()
 	x := AccessExchange{Body: []byte(`{"user":{"id":12345678901234567890,"tags":["a"],"on":true,"who":{},"no":null,"n":"<b>"},"list":[{"k":1}]}`)}
 	fields, err := ProbeFields(x, "user")
 	var got []string
@@ -32,6 +33,7 @@ func TestProbeFieldEdits(t *testing.T) {
 }
 
 func TestProbeSays(t *testing.T) {
+	t.Parallel()
 	read := func(status int, body string, masks ...ProbeMask) ProbeSays {
 		return NewProbeSays(AccessAnswer{Status: status, Body: []byte(body)}, []string{"Hunter22"}, masks...)
 	}
@@ -136,6 +138,7 @@ func TestProbeSays(t *testing.T) {
 }
 
 func TestProbeNames(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		text, field string
 		want        bool
@@ -151,6 +154,7 @@ func TestProbeNames(t *testing.T) {
 }
 
 func TestProbeBodySecrets(t *testing.T) {
+	t.Parallel()
 	got := ProbeBodySecrets([]byte(`{"name":"bob","password":"pw","auth_token":{"v":["t0ken",77]},"on":true,"api_key":"","token":false,"again":{"password":"pw"},"text":"password"}`))
 	if want := []string{"t0ken", "77", "pw"}; !slices.Equal(got, want) {
 		t.Errorf("%q", got)
@@ -168,6 +172,7 @@ func TestProbeBodySecrets(t *testing.T) {
 }
 
 func TestProbeRefusalWords(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{`json: unknown field "{name}"`, "Unrecognized key(s) in object: '{name}'", "property {name} should not exist", "Additional properties are not allowed", "/detail/#/type=extra_forbidden"} {
 		if !ProbeUnknownField(s) {
 			t.Errorf("%q refuses an unknown field", s)

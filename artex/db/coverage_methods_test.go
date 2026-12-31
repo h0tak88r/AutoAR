@@ -7,6 +7,7 @@ import (
 )
 
 func TestMethodVectorAndSurface(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"POST": "http:post", "post": "http:post", " http:POST ": "http:post", "http post": "http:post", "HTTP/get": "http:get",
 		"": "", "http": "", "deeplink": "", "source:sqli": "", "http:postal": "", "http:": "",

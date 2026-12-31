@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTrafficArchiveRoundTripAndCurrentRowWins(t *testing.T) {
@@ -81,6 +82,86 @@ VALUES(?,?,?,?,?)`, id, requestHead, []byte("payload"), responseHead, []byte(`{"
 	_, resp, err = tr.Get(id)
 	if err != nil || !strings.Contains(resp, `{"current":true}`) || strings.Contains(resp, `{"ok":true}`) {
 		t.Fatalf("archive overwrote current exchange resp=%q err=%v", resp, err)
+	}
+}
+
+func TestTrafficArchiveExportVerifiesBinaryBlob(t *testing.T) {
+	src, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	const host = "binary.example"
+	body := make([]byte, maxInlineBody+513)
+	for i := range body {
+		body[i] = byte(i)
+	}
+	if err := src.RecordExternal(ExternalExchange{
+		Method: "POST", URL: "https://" + host + "/file", Status: 200,
+		RequestBody: string(body), ResponseBody: string(body),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hash := archiveTestHash(body)
+	source, err := src.blobPath(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flipped := bytes.Clone(body)
+	flipped[len(flipped)-1] ^= 1
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"truncated", body[:len(body)-1]},
+		{"same size", flipped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(source, tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			count, err := src.ExportHosts([]string{host}, dir)
+			if err == nil || count != 0 || !strings.Contains(err.Error(), "checksum mismatch: "+hash) {
+				t.Fatalf("ExportHosts = (%d, %v), want a checksum error for %s", count, err, hash)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "traffic.json")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected manifest after failed export: %v", err)
+			}
+			if files, err := os.ReadDir(filepath.Join(dir, "blobs")); err != nil || len(files) != 0 {
+				t.Fatalf("failed export left files %v, err=%v", files, err)
+			}
+		})
+	}
+	// Repair the source and retry. Both sides share a single binary blob.
+	if err := os.WriteFile(source, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if count, err := src.ExportHosts([]string{host}, dir); err != nil || count != 1 {
+		t.Fatalf("ExportHosts = (%d, %v), want (1, nil)", count, err)
+	}
+	dst, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	if count, err := dst.ImportArchive(dir); err != nil || count != 1 {
+		t.Fatalf("ImportArchive = (%d, %v), want (1, nil)", count, err)
+	}
+	var reqHash, respHash string
+	if err := dst.DB().QueryRow("SELECT req_blob, resp_blob FROM exchange_bodies").Scan(&reqHash, &respHash); err != nil {
+		t.Fatal(err)
+	}
+	if reqHash != hash || respHash != hash {
+		t.Fatalf("restored blob references = %q and %q, want %q", reqHash, respHash, hash)
+	}
+	path, err := dst.blobPath(hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("restored %d bytes, want original binary content, err=%v", len(got), err)
 	}
 }
 
@@ -830,8 +911,8 @@ func TestTrafficArchiveV2RewriteProvenanceRoundTripAndByteIdentical(t *testing.T
 	const host = "v2-provenance.example"
 	insertEx := func(id string, ts int64, urlPath string) {
 		t.Helper()
-		if _, err := src.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
-VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, ts, host, "GET", urlPath, "https://"+host+urlPath, 200, "text/plain", 0, 2, ""); err != nil {
+		if _, err := src.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,ordinal)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, ts, host, "GET", urlPath, "https://"+host+urlPath, 200, "text/plain", 0, 2, "", src.nextOrdinal(time.Unix(ts, 0))); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := src.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,resp_head,resp_body)
@@ -1065,7 +1146,7 @@ func TestTrafficArchiveUnknownVersionRefused(t *testing.T) {
 	}
 	defer tr.Close()
 
-	for _, ver := range []int{-1, 0, 3, 99} {
+	for _, ver := range []int{-1, 0, 4, 99} {
 		dir := filepath.Join(t.TempDir(), "traffic")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)

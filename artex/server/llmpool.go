@@ -442,27 +442,31 @@ func (s *Server) llmPoolStatus() map[string]any {
 	// PoolProfiles applies, recomputed here so excluded ones can be shown in place.
 	chain := make([]LLMPoolMemberStatus, 0, len(all))
 	for _, p := range all {
-		st := health[p.ID]
-		m := LLMPoolMemberStatus{
-			ProfileID: i64s(p.ID), Name: p.Name, Model: p.Model, Format: p.Format,
-			Priority: p.Priority, Active: p.IsDefault, Excluded: p.PoolExclude,
-			State: "ok", Fails: st.Fails, Trips: st.Trips,
-			LastError: st.LastError,
-		}
-		if st.Open() {
-			m.State = "tripped"
-			m.CooldownSecs = int(st.OpenUntil.Sub(now).Seconds()) + 1
-		} else if st.Fails > 0 {
-			m.State = "degraded"
-		}
-		if !st.LastAt.IsZero() {
-			m.LastAt = st.LastAt.Format(time.RFC3339)
-		}
-		chain = append(chain, m)
+		chain = append(chain, poolMemberStatus(p, health[p.ID], now))
 	}
 	sortPoolStatus(chain)
 	out["chain"] = chain
 	return out
+}
+
+func poolMemberStatus(p *db.LLMProfile, st llmpool.State, now time.Time) LLMPoolMemberStatus {
+	fails := st.Fails + st.RateLimitFails
+	m := LLMPoolMemberStatus{
+		ProfileID: i64s(p.ID), Name: p.Name, Model: p.Model, Format: p.Format,
+		Priority: p.Priority, Active: p.IsDefault, Excluded: p.PoolExclude,
+		State: "ok", Fails: fails, Trips: st.Trips,
+		LastError: st.LastError,
+	}
+	if st.Open() {
+		m.State = "tripped"
+		m.CooldownSecs = int(st.OpenUntil.Sub(now).Seconds()) + 1
+	} else if fails > 0 {
+		m.State = "degraded"
+	}
+	if !st.LastAt.IsZero() {
+		m.LastAt = st.LastAt.Format(time.RFC3339)
+	}
+	return m
 }
 
 // sortPoolStatus orders the status rows exactly like the live chain: active first,

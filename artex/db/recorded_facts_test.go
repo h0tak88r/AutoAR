@@ -34,6 +34,7 @@ func TestRecordedFactsBefore(t *testing.T) {
 	seen := add(s, KindFact, map[string]any{"summary": "seen", "provenance": recorded, "source": "tool_output", "confidence": "observed"})
 	told := add(s, KindFact, map[string]any{"summary": "told", "provenance": "operator_input"})
 	rule := add(s, KindFact, map[string]any{"summary": "rule", "provenance": recorded, "subtype": FactSubtypeProjectInvariant})
+	gadget := add(s, KindFact, map[string]any{"summary": "gadget", "provenance": recorded, "subtype": FactSubtypeFunctionalGadget})
 	for _, p := range []map[string]any{
 		{"summary": "unverified", "provenance": "unverified"},
 		{"summary": "no provenance"},
@@ -52,8 +53,8 @@ func TestRecordedFactsBefore(t *testing.T) {
 		limit  int
 		want   []int64
 	}{
-		{last, 10, []int64{rule, told, seen}},
-		{last, 2, []int64{rule, told}},
+		{last, 10, []int64{gadget, rule, told, seen}},
+		{last, 2, []int64{gadget, rule}},
 		{last + 1, 1, []int64{last}},
 		{seen, 10, nil},
 	} {

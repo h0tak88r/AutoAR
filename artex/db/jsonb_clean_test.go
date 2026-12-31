@@ -7,6 +7,7 @@ import (
 )
 
 func TestJsonbClean(t *testing.T) {
+	t.Parallel()
 	// A marshaled payload carrying a NUL byte (e.g. captured HTTP/tool output).
 	b, err := json.Marshal(map[string]string{"body": "ab\x00cd"})
 	if err != nil {

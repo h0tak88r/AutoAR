@@ -407,11 +407,16 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		s.Ports++
 		pp := fmt.Sprintf("%d/%s", port, p.Proto)
 		list = append(list, pp)
-		open = append(open, db.PortService{Port: port, Service: name})
 		ports = append(ports, map[string]any{"port": pp, "service": p.Svc.Name, "product": p.Svc.Product,
 			"version": p.Svc.Version, "tunnel": p.Svc.Tunnel, "cpe": p.Svc.CPE})
 		s.note("ports", host+" "+pp+" "+name)
-		if scheme := nmapWebScheme(name, p.Svc.Tunnel); scheme != "" && p.Proto == "tcp" {
+		scheme := nmapWebScheme(name, p.Svc.Tunnel)
+		service := name
+		if scheme == "https" {
+			service = scheme // nmap names HTTP over TLS "http" with an ssl tunnel
+		}
+		open = append(open, db.PortService{Port: port, Service: service})
+		if scheme != "" && p.Proto == "tcp" {
 			u := scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 			s.urls[u] = true
 			s.note("urls", u)

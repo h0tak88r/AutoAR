@@ -31,6 +31,7 @@ func callWorkspaceHandler(t *testing.T, h func() *httptest.ResponseRecorder) *ht
 // it for reading blocks until a writer appears, so read and download must
 // reject the non-regular entry before opening it.
 func TestWorkspaceReadDownloadRejectFIFO(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	if err := syscall.Mkfifo(filepath.Join(workDir, "pipe"), 0o600); err != nil {
 		t.Fatalf("mkfifo: %v", err)

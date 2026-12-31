@@ -281,7 +281,13 @@ func FromEnv() (Config, bool) {
 		c.Format = llm.FormatOpenAI
 		c.APIKey = oaiKey
 		if c.Model == "" {
-			c.Model = "gpt-4o"
+			if openAIUsesOfficialEndpoint(c.BaseURL) {
+				c.Model = DefaultOpenAIModel
+			} else {
+				// Custom gateways keep the old fallback: they may not serve
+				// the OpenAI replacement model.
+				c.Model = "gpt-4o"
+			}
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -313,6 +319,7 @@ func FromEnv() (Config, bool) {
 			c.Model = "claude-opus-4-8"
 		}
 	}
+	ApplyOpenAIDefaults(&c)
 	// Ollama runs without a key: only the cloud formats gate on one.
 	if c.APIKey == "" && c.NeedsAPIKey() {
 		return Config{}, false
@@ -338,7 +345,11 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
 		if c.Model == "" {
-			c.Model = "gpt-4o"
+			if openAIUsesOfficialEndpoint(c.BaseURL) {
+				c.Model = DefaultOpenAIModel
+			} else {
+				c.Model = "gpt-4o"
+			}
 		}
 	case "openai-responses":
 		c.Format = llm.FormatOpenAIResponses
@@ -369,6 +380,7 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 			c.Model = "claude-opus-4-8"
 		}
 	}
+	ApplyOpenAIDefaults(&c)
 	return c
 }
 
@@ -465,10 +477,14 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		client.Transport = qt
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
+	openAIReasoningNone := c.Format == llm.FormatOpenAI && strings.EqualFold(strings.TrimSpace(c.ReasoningEffort), DefaultOpenAIReasoningEffort)
 	if wireFormat == llm.FormatOpenAI {
 		// Keep the compatibility layer outside quotaAwareTransport so the LLM
 		// recorder still captures the provider's raw response body.
 		client.Transport = openAIContentCompatTransport{base: client.Transport}
+		if openAIReasoningNone {
+			client.Transport = openAIReasoningEffortNoneTransport{base: client.Transport}
+		}
 	}
 	extraBody, err := ParseExtraBody(c.ExtraBody)
 	if err != nil {
@@ -492,6 +508,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	// effort, both, or neither.
 	lc.ThinkingType = c.ThinkingType
 	lc.ReasoningEffort = c.ReasoningEffort
+	if openAIReasoningNone {
+		// Sent by openAIReasoningEffortNoneTransport instead; passing "none" to
+		// Norma would enable its thinking-mode message rewriting.
+		lc.ReasoningEffort = ""
+	}
 	// Field-name selection for the output cap (empty = use max_tokens). The cap's
 	// VALUE is not here: it travels per round with agentcore.Options.MaxTokens; the
 	// provider only decides which key to put it under.
@@ -523,6 +544,12 @@ func (c Config) NewProvider() (llm.Provider, error) {
 // quota-exhaustion signals; see llmpolicy.IsQuotaExhaustedMessage.
 func IsQuotaExhaustedMessage(message string) bool {
 	return llmpolicy.IsQuotaExhaustedMessage(message)
+}
+
+// IsQuotaExhaustedResponse classifies an HTTP response using its real HTTP
+// status code alongside the body; see llmpolicy.IsQuotaExhaustedResponse.
+func IsQuotaExhaustedResponse(statusCode int, message string) bool {
+	return llmpolicy.IsQuotaExhaustedResponse(statusCode, message)
 }
 
 // ParseExtraBody accepts only additional request fields, not fields that ARTEX
@@ -658,7 +685,7 @@ func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error
 	if readErr != nil {
 		return resp, nil
 	}
-	if IsQuotaExhaustedMessage(string(body)) {
+	if IsQuotaExhaustedResponse(resp.StatusCode, string(body)) {
 		resp.StatusCode = http.StatusPaymentRequired
 		resp.Status = "402 Payment Required"
 	}

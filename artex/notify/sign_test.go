@@ -23,6 +23,7 @@ const (
 )
 
 func TestDingTalkSignMatchesReference(t *testing.T) {
+	t.Parallel()
 	got, err := dingTalkSignedURL("https://oapi.dingtalk.com/robot/send?access_token=tok", signTestSecret, time.UnixMilli(signTestTSMillis))
 	if err != nil {
 		t.Fatalf("signing failed: %v", err)
@@ -46,6 +47,7 @@ func TestDingTalkSignMatchesReference(t *testing.T) {
 }
 
 func TestFeishuSignMatchesReference(t *testing.T) {
+	t.Parallel()
 	got := feishuSign("1700000000000", signTestSecret)
 	if got != feishuExpected {
 		t.Errorf("signature mismatch\nwant %s\ngot  %s", feishuExpected, got)
@@ -58,6 +60,7 @@ func TestFeishuSignMatchesReference(t *testing.T) {
 // platform always fails verification; this case ensures a future refactor does
 // not merge the two into one function.
 func TestSignAlgorithmsDiffer(t *testing.T) {
+	t.Parallel()
 	ts := "1700000000000"
 	dingURL, err := dingTalkSignedURL("https://example.com/hook", signTestSecret, time.UnixMilli(signTestTSMillis))
 	if err != nil {
@@ -70,6 +73,7 @@ func TestSignAlgorithmsDiffer(t *testing.T) {
 }
 
 func TestDingTalkNoSecretLeavesURLUntouched(t *testing.T) {
+	t.Parallel()
 	// A bot without signing enabled: the timestamp/sign parameters must not be
 	// added out of thin air.
 	const hook = "https://oapi.dingtalk.com/robot/send?access_token=tok"
@@ -83,6 +87,7 @@ func TestDingTalkNoSecretLeavesURLUntouched(t *testing.T) {
 }
 
 func TestValidateHTTPURL(t *testing.T) {
+	t.Parallel()
 	ok := []string{"https://example.com/hook", "http://10.0.0.1:8080/x?y=1"}
 	for _, s := range ok {
 		if err := validateHTTPURL(s); err != nil {

@@ -387,7 +387,7 @@ func TestTurboScopeOpensNothingBehindTheGuard(t *testing.T) {
 	}
 	// Without the guard, in a sandbox of its own, they open their hosts as in the original.
 	info, err := taskSandboxRunInfoChecked(g.m.pg, g.m.dir, id)
-	if err != nil || !slices.Contains(info.ScopeDomains, "www.shop.acme.test") || !slices.Contains(info.ScopeDomains, "pay.acme.test") {
+	if err != nil || !slices.Contains(info.ScopeDomains, "www.shop.acme.test") || !slices.Contains(info.ScopeDomains, "=pay.acme.test") {
 		t.Errorf("the sandbox gets %v (%v)", info.ScopeDomains, err)
 	}
 }
@@ -760,5 +760,39 @@ VALUES('browser','stdio','npx','["@playwright/mcp"]',true); COMMIT`); err != nil
 	}
 	if n := asks("type", typed); n != 1 {
 		t.Errorf("a browser elsewhere asks %d times, want 1", n)
+	}
+}
+
+// A scope row that opens one port of a host opens no other one, and what names no port, such
+// as a DNS lookup, passes.
+func TestScopePolicyOfOnePort(t *testing.T) {
+	p, err := buildScopePolicy("7", agent.SandboxRunInfo{ScopeDomains: []string{"example.com:8443", "alone.example.org:8443", "=one.example.net:81"},
+		ScopeCIDRs: []string{"198.51.100.7/32:8080", "10.1.0.0/16:443"}},
+		taskRules{allow: []db.AssetInterceptRule{{Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: "alone.example.org"}}},
+		[]*db.TargetPin{{Host: "example.com", Port: 9000, Status: db.TargetPinActive, DecidedBy: "alice"}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		host string
+		port int
+		want bool
+	}{
+		{"example.com", 8443, true}, {"example.com", 443, false}, {"example.com", 9000, true}, {"example.com", sandbox.AnyPort, true},
+		{"www.example.com", 8443, true}, {"www.example.com", 9000, false},
+		{"alone.example.org", 8443, true}, {"www.alone.example.org", 8443, false},
+		{"one.example.net", 81, true}, {"one.example.net", 80, false}, {"www.one.example.net", sandbox.AnyPort, false},
+		{"198.51.100.7", 8080, true}, {"198.51.100.7", 22, false}, {"198.51.100.7", sandbox.AnyPort, true},
+		{"other.example.edu", sandbox.AnyPort, false},
+	} {
+		if err := p.CheckName(t.Context(), tc.host, tc.port); (err == nil) != tc.want {
+			t.Errorf("%s:%d: %v, want allowed=%v", tc.host, tc.port, err, tc.want)
+		}
+	}
+	if a := netip.MustParseAddr("10.1.2.3"); !p.AddrAllowed(a, 443) || p.AddrAllowed(a, 22) || !p.AddrAllowed(a, sandbox.AnyPort) {
+		t.Error("a private address is not held to its port")
+	}
+	if below, alone := p.PortHosts(); !slices.Equal(below, []string{"example.com"}) || !slices.Equal(alone, []string{"alone.example.org", "one.example.net"}) {
+		t.Errorf("hosts with a port: %q and %q", below, alone)
 	}
 }

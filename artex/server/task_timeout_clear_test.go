@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -26,6 +27,38 @@ const timeoutRemovedActivitySummary = "Task time limit removed (task is now unli
 
 var timeoutTestDBSeq atomic.Uint64
 
+func validateServerTestDSNDatabase(dsn string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil || strings.Trim(u.Path, "/") == "" {
+		return "", fmt.Errorf("invalid PostgreSQL test DSN URL")
+	}
+	for key := range u.Query() {
+		if k := strings.ToLower(strings.TrimSpace(key)); k == "dbname" || k == "database" {
+			return "", fmt.Errorf("PostgreSQL test DSN must not use dbname/database query overrides")
+		}
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return "", fmt.Errorf("invalid PostgreSQL test DSN")
+	}
+	want := strings.TrimPrefix(u.Path, "/")
+	if cfg.Database != want {
+		return "", fmt.Errorf("PostgreSQL test DSN database selection does not match its URL path")
+	}
+	return want, nil
+}
+
+func assertServerDSNDatabase(t *testing.T, dsn, want string) {
+	t.Helper()
+	got, err := validateServerTestDSNDatabase(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("test DSN selects database %q, want %q", got, want)
+	}
+}
+
 // isolateTimeoutTestDB gives each test or subtest a fresh empty PostgreSQL
 // database so New does not restore unrelated tasks from the shared package DB
 // and start background loops before test fixtures finish configuring the engine.
@@ -35,18 +68,24 @@ func isolateTimeoutTestDB(t *testing.T) {
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
 	}
+	if _, err := validateServerTestDSNDatabase(baseDSN); err != nil {
+		t.Fatal(err)
+	}
 	u, err := url.Parse(baseDSN)
 	if err != nil {
-		t.Fatalf("parse PostgreSQL DSN: %v", err)
+		t.Fatal("invalid PostgreSQL test DSN URL")
 	}
 	dbName := fmt.Sprintf("artex_tc_%d_%d_%d", os.Getpid(), time.Now().Unix()%100000, timeoutTestDBSeq.Add(1))
 	isoURL := *u
 	isoURL.Path = "/" + dbName
+	isoDSN := isoURL.String()
+	assertServerDSNDatabase(t, isoDSN, dbName)
 	adminURL := *u
 	adminURL.Path = "/postgres"
 	adminDSN := adminURL.String()
+	assertServerDSNDatabase(t, adminDSN, "postgres")
 
-	t.Setenv("ARTEX_PG_DSN", isoURL.String())
+	t.Setenv("ARTEX_PG_DSN", isoDSN)
 	t.Cleanup(func() {
 		admin, err := sql.Open("pgx", adminDSN)
 		if err != nil {

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/landlock"
 )
@@ -54,8 +55,10 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 		mux:     http.NewServeMux(),
 	}
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/mcp", rs.withAuth(rs.handleMCP))
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/egress-dial", rs.withAuth(rs.handleEgressDial))
 	rs.mux.HandleFunc("GET /v1/health", rs.withAuth(rs.handleHealth))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec", rs.withAuth(rs.handleExec))
+	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec-heavy", rs.withAuth(rs.handleExecHeavy))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/exec/{exec_id}/cancel", rs.withAuth(rs.handleCancelExec))
 	rs.mux.HandleFunc("POST /v1/tasks/{id}/kill", rs.withAuth(rs.handleKill))
 	rs.mux.HandleFunc("DELETE /v1/tasks/{id}", rs.withAuth(rs.handleDelete))
@@ -100,6 +103,10 @@ type taskIDLister interface {
 	TaskIDs() []string
 }
 
+type workerMemoryProfilesReporter interface {
+	WorkerMemoryProfiles() (standardMiB, heavyMiB int64)
+}
+
 // landlockManifest describes the base policy in this build. It contains no
 // task data and remains available when the backend reports no policy mode.
 func landlockManifest() []PolicyPath {
@@ -109,6 +116,25 @@ func landlockManifest() []PolicyPath {
 		out = append(out, PolicyPath{Path: e.Path, Explicit: e.Explicit.String(), Effective: e.Effective.String()})
 	}
 	return out
+}
+
+// healthNeverCIDRsTimeout bounds the best-effort infrastructure CIDR lookup
+// during GET /v1/health so a stalled Docker /networks call cannot exhaust the
+// caller's health deadline.
+const healthNeverCIDRsTimeout = 500 * time.Millisecond
+
+func healthMetadataContext(parent context.Context, maxWait time.Duration) (context.Context, context.CancelFunc) {
+	timeout := maxWait
+	if deadline, ok := parent.Deadline(); ok {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return context.WithTimeout(parent, 0)
+		}
+		if half := rem / 2; half < timeout {
+			timeout = half
+		}
+	}
+	return context.WithTimeout(parent, timeout)
 }
 
 func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -141,12 +167,39 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Version:         rs.version,
 		LandlockABI:     landlock.ABI(),
 	}
+	if reporter, ok := rs.backend.(interface{ MemorySnapshot() *DockerMemorySnapshot }); dockerOK && ok {
+		resp.Memory = reporter.MemorySnapshot()
+	}
 	// Older panels render the full 409 body as a task error.
 	if dockerOK || r.URL.Query().Get("details") == "1" {
 		resp.LandlockPaths = landlockManifest()
 	}
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
+	}
+	if reporter, ok := rs.backend.(workerMemoryProfilesReporter); ok {
+		standard, heavy := reporter.WorkerMemoryProfiles()
+		if standard > 0 {
+			resp.WorkerMemoryProfiles = &WorkerMemoryProfilesHealth{StandardMiB: standard, HeavyMiB: heavy, HeavyEnabled: heavy > 0}
+		}
+	}
+	if reporter, ok := rs.backend.(interface{ EgressUpstreamProxyConfigured() bool }); ok {
+		resp.EgressUpstreamProxyConfigured = reporter.EgressUpstreamProxyConfigured()
+	}
+	if dockerOK {
+		if reporter, ok := rs.backend.(interface {
+			InfrastructureNeverCIDRs(context.Context) ([]string, error)
+		}); ok {
+			neverCtx, cancel := healthMetadataContext(r.Context(), healthNeverCIDRsTimeout)
+			cidrs, err := reporter.InfrastructureNeverCIDRs(neverCtx)
+			cancel()
+			if err != nil {
+				resp.NeverCIDRs = nil
+				resp.NeverCIDRsUnavailable = true
+			} else {
+				resp.NeverCIDRs = cidrs
+			}
+		}
 	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)
@@ -156,6 +209,14 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
+	rs.handleExecFor(w, r, false)
+}
+
+func (rs *RunnerServer) handleExecHeavy(w http.ResponseWriter, r *http.Request) {
+	rs.handleExecFor(w, r, true)
+}
+
+func (rs *RunnerServer) handleExecFor(w http.ResponseWriter, r *http.Request, heavyRoute bool) {
 	taskID := r.PathValue("id")
 	if err := ValidateTaskID(taskID); err != nil {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
@@ -171,6 +232,14 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		writeRunnerErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if heavyRoute && req.WorkerMemoryProfile != WorkerMemoryProfileHeavy {
+		writeRunnerErr(w, http.StatusBadRequest, "exec-heavy requires worker_memory_profile=heavy")
+		return
+	}
+	if !heavyRoute && req.WorkerMemoryProfile == WorkerMemoryProfileHeavy {
+		writeRunnerErr(w, http.StatusBadRequest, "heavy worker memory profile requires /exec-heavy")
+		return
+	}
 	if d := req.droppedScope; len(d) > 0 {
 		if len(d) > 20 {
 			d = append(d[:20:20], fmt.Sprintf("... %d more", len(req.droppedScope)-20))
@@ -178,6 +247,57 @@ func (rs *RunnerServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[runner] task %s: dropped %d invalid scope entries: %q", taskID, len(req.droppedScope), d)
 	}
 	res, err := rs.backend.Exec(r.Context(), taskID, req)
+	if err != nil {
+		rs.writeBackendErr(w, err)
+		return
+	}
+	writeRunnerJSON(w, http.StatusOK, res)
+}
+
+func (rs *RunnerServer) handleEgressDial(w http.ResponseWriter, r *http.Request) {
+	taskID := r.PathValue("id")
+	if err := ValidateTaskID(taskID); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req EgressDialRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		writeRunnerErr(w, http.StatusBadRequest, "invalid json: trailing data")
+		return
+	}
+	scope := ExecRequest{
+		Argv:         []string{"true"},
+		ScopeDomains: req.ScopeDomains,
+		ScopeCIDRs:   req.ScopeCIDRs,
+		DenyRules:    req.DenyRules,
+		Capture:      req.Capture,
+	}
+	if err := ValidateExecRequest(&scope); err != nil {
+		writeRunnerErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if d := scope.droppedScope; len(d) > 0 {
+		if len(d) > 20 {
+			d = append(d[:20:20], fmt.Sprintf("... %d more", len(scope.droppedScope)-20))
+		}
+		log.Printf("[runner] task %s egress-dial: dropped %d invalid scope entries: %q", taskID, len(scope.droppedScope), d)
+	}
+	req.ScopeDomains = scope.ScopeDomains
+	req.ScopeCIDRs = scope.ScopeCIDRs
+	req.DenyRules = scope.DenyRules
+	req.Capture = scope.Capture
+	b, ok := rs.backend.(EgressDialRunner)
+	if !ok {
+		writeRunnerErr(w, http.StatusBadRequest, "panel egress dial is not supported by this backend")
+		return
+	}
+	res, err := b.EnsureEgressDial(r.Context(), taskID, req)
 	if err != nil {
 		rs.writeBackendErr(w, err)
 		return

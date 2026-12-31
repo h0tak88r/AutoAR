@@ -19,6 +19,7 @@ const helpers = {
   "@/lib/auth": transpile("src/lib/auth.ts"),
   "@/lib/base-path": transpile("src/lib/base-path.ts"),
   "@/lib/chunked-upload": transpile("src/lib/chunked-upload.ts"),
+  "@/lib/finding-poc": transpile("src/lib/finding-poc.ts"),
 };
 const MiB = 1024 * 1024;
 
@@ -45,6 +46,7 @@ function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ a
       }
       throw new Error("Unexpected import: " + name);
     },
+    Headers,
     FormData: class {
       fields = [];
       constructor() {
@@ -171,7 +173,7 @@ test("workspaceTail asks for the last bytes with a suffix range", async () => {
   const s = setup(false, () => ({ ...response, status: 206 }));
   const bytes = await s.api.workspaceTail("tasks/3/big.log", 4);
   assert.equal(s.requests[0].url, "/hunt/api/workspace/download?path=tasks%2F3%2Fbig.log");
-  assert.equal(s.requests[0].init.headers.Range, "bytes=-4");
+  assert.equal(new Headers(s.requests[0].init.headers).get("Range"), "bytes=-4");
   assert.deepEqual([...bytes], [7, 7, 7, 7]);
 });
 
@@ -192,6 +194,30 @@ function makeMockFile(name, bytes) {
       return blob.slice(start, end);
     },
   };
+}
+
+for (const status of [401, 403]) {
+  test(`chunked upload: HTTP ${status} stops retries and cleans up the session`, async () => {
+    const s = setup(false, (url, init) => {
+      if (url === "/hunt/api/uploads/init") {
+        return { ok: true, json: async () => ({ uploadId: "u1", chunkSize: 4, totalChunks: 1 }) };
+      }
+      if (init.method === "DELETE") return { ok: true };
+      return { ok: false, status, json: async () => ({ error: "denied" }) };
+    });
+    await assert.rejects(
+      s.api.chatUpload("task", "7", [makeMockFile("sample.txt", 4)], { threshold: 1, baseDelayMs: 0 }),
+      { status, message: status === 401 ? "Unauthorized" : "denied" },
+    );
+    assert.deepEqual(
+      s.requests.map(({ init, url }) => [init.method, url]),
+      [
+        ["POST", "/hunt/api/uploads/init"],
+        ["PUT", "/hunt/api/uploads/u1/chunks/0"],
+        ["DELETE", "/hunt/api/uploads/u1"],
+      ],
+    );
+  });
 }
 
 test("chunked upload: bounded concurrency across multiple files, out-of-order/retry, and progress", async () => {

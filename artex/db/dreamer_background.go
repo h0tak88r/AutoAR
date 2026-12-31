@@ -20,6 +20,20 @@ const dreamerReplayToolNames = `'graph_overview','list_facts','node_detail','lis
 // may be used as Dreamer input or trigger a pass. Keep it shared by the
 // snapshot and due/claim queries so every path excludes the same feedback.
 func DreamerEligibleActivitySQL(alias string) string {
+	return dreamerEligibleActivitySQL(alias, "exploration_nodes")
+}
+
+// DreamerEligibleActivityByIDSQL is the same predicate for a query that looks
+// up single activities. PostgreSQL expects one row of a task that its
+// statistics do not know yet, and could look for the node of an activity by
+// reading the whole task. It moves no condition into a sub-select with OFFSET 0,
+// so only the id is left to find the node. A query over many activities keeps
+// the predicate above, which PostgreSQL can turn into a hash join.
+func DreamerEligibleActivityByIDSQL(alias string) string {
+	return dreamerEligibleActivitySQL(alias, "(SELECT * FROM exploration_nodes WHERE id="+alias+".node_id OFFSET 0)")
+}
+
+func dreamerEligibleActivitySQL(alias, nodes string) string {
 	// Older wrappers lack a reliable inner name. Leave them in the trace but
 	// exclude them from consolidation rather than guessing from result text.
 	tool := "CASE WHEN " + alias + ".tool='ExecuteExtraTool' THEN NULLIF(" + alias + ".metadata->>'inner_tool','') ELSE COALESCE(" + alias + ".tool,'') END"
@@ -27,7 +41,7 @@ func DreamerEligibleActivitySQL(alias string) string {
 		" AND COALESCE(" + alias + ".worker,'') NOT IN ('dreamer','token-ledger')" +
 		" AND " + tool + " NOT IN (" + dreamerReplayToolNames + ")" +
 		" AND COALESCE(" + alias + ".metadata->>'coordination_error','')<>'true'" +
-		" AND NOT EXISTS(SELECT 1 FROM exploration_nodes n WHERE n.id=" + alias + ".node_id AND n.exploration_id=" + alias + ".exploration_id AND n.origin='dreamer')"
+		" AND NOT EXISTS(SELECT 1 FROM " + nodes + " n WHERE n.id=" + alias + ".node_id AND n.exploration_id=" + alias + ".exploration_id AND n.origin='dreamer')"
 }
 
 func normalizeDreamerIntentSummary(summary string) string {
@@ -353,23 +367,37 @@ VALUES($1,$2,$3,$4) ON CONFLICT (exploration_id,src_id,rel,dst_id) DO NOTHING`, 
 	return nil
 }
 
+// DreamerPublishResult separates a commit attempt from a confirmed insert.
+type DreamerPublishResult struct {
+	Committed bool // COMMIT was attempted. An error leaves the outcome unknown.
+	Inserted  bool // A new batch was inserted and the commit succeeded.
+}
+
 // PublishDreamerPass atomically stores display artifacts, promotes each
 // candidate of a newly stored batch into the task graph and advances the
 // input cursor. The task and opt-in rows are locked against pause/delete/disable.
 // The boolean indicates that COMMIT was attempted. A commit error may leave
 // the outcome unknown, so accounting must check the lease before charging.
 func (d *DB) PublishDreamerPass(ctx context.Context, c DreamerClaim, next int64, hash string, payload json.RawMessage, writebacks []DreamerWriteback) (bool, error) {
+	res, err := d.PublishDreamerPassResult(ctx, c, next, hash, payload, writebacks)
+	return res.Committed, err
+}
+
+// PublishDreamerPassResult is PublishDreamerPass plus whether this call
+// inserted a new candidate batch (false for a deduplicated input window).
+func (d *DB) PublishDreamerPassResult(ctx context.Context, c DreamerClaim, next int64, hash string, payload json.RawMessage, writebacks []DreamerWriteback) (DreamerPublishResult, error) {
+	var result DreamerPublishResult
 	if len(payload) > 0 || len(writebacks) > 0 {
 		if err := validateDreamerBatch(c.TaskID, hash, payload); err != nil {
-			return false, err
+			return result, err
 		}
 		if err := validateDreamerWritebacks(payload, writebacks); err != nil {
-			return false, err
+			return result, err
 		}
 	}
 	tx, expID, err := d.lockDreamerTask(ctx, c.TaskID)
 	if tx == nil {
-		return false, err
+		return result, err
 	}
 	defer tx.Rollback()
 	var id int64
@@ -378,56 +406,58 @@ WHERE s.task_id=$1 AND s.enabled AND s.revision=$2 AND s.lease_token=$3 AND s.le
 AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=s.task_id AND ta.state IN ('archive_queued','archiving'))
 FOR UPDATE`, c.TaskID, c.Revision, c.Token).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return result, nil
 	}
 	if err != nil {
-		return false, err
+		return result, err
 	}
 	if c.Model != nil {
 		var profileID sql.NullInt64
 		var revision int64
 		if err := tx.QueryRowContext(ctx, `SELECT `+dreamerProfileID+`,t.llm_chain_revision FROM tasks t WHERE t.id=$1`, c.TaskID).Scan(&profileID, &revision); err != nil {
-			return false, err
+			return result, err
 		}
 		if !profileID.Valid || profileID.Int64 != c.Model.ID || revision != c.ModelRevision {
-			return false, nil
+			return result, nil
 		}
 		var current LLMProfile
 		if err := scanProfile(tx.QueryRowContext(ctx, `SELECT `+profileColsKey+` FROM llm_profiles WHERE id=$1 FOR SHARE`, profileID.Int64), &current.APIKey, &current); err != nil {
-			return false, err
+			return result, err
 		}
 		if current != *c.Model {
-			return false, nil
+			return result, nil
 		}
 	}
+	var inserted bool
 	if len(payload) > 0 {
 		res, err := tx.ExecContext(ctx, `INSERT INTO task_dreamer_batches(task_id,input_hash,payload) VALUES($1,$2,$3)
 ON CONFLICT(task_id,input_hash) DO NOTHING`, c.TaskID, hash, string(payload))
 		if err != nil {
-			return false, err
+			return result, err
 		}
 		// A repeated input window keeps the nodes written with its first
 		// publication: write back only when this batch row was newly inserted.
 		n, err := res.RowsAffected()
 		if err != nil {
-			return false, err
+			return result, err
 		}
-		if n == 1 && len(writebacks) > 0 {
+		inserted = n == 1
+		if inserted && len(writebacks) > 0 {
 			// Keep the audit trail on the immutable batch in proposal order.
 			// Never infer the source of a record by matching free text.
 			ids := make([]int64, len(writebacks))
 			if err := insertDreamerWritebacks(ctx, tx, expID, writebacks, ids); err != nil {
-				return false, err
+				return result, err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE task_dreamer_batches SET record_ids=$3
 WHERE task_id=$1 AND input_hash=$2`, c.TaskID, hash, ids); err != nil {
-				return false, err
+				return result, err
 			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO task_dreamer_activity(task_id,activity_id)
 SELECT $1,unnest($2::bigint[]) ON CONFLICT DO NOTHING`, c.TaskID, c.ActivityIDs); err != nil {
-		return false, err
+		return result, err
 	}
 	// Profile and artifact locks can also take us past the deadline.
 	err = tx.QueryRowContext(ctx, `UPDATE task_dreamer_state SET cursor_id=GREATEST(cursor_id,$2),
@@ -435,22 +465,27 @@ input_tokens=input_tokens+$3,output_tokens=output_tokens+$4,
 lease_token='',lease_until=NULL,last_error='',last_run_at=clock_timestamp()
 WHERE task_id=$1 AND lease_until>clock_timestamp() RETURNING task_id`, c.TaskID, next, max(c.InputTokens, 0), max(c.OutputTokens, 0)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return result, nil
 	}
 	if err != nil {
-		return false, err
+		return result, err
 	}
 	if err = ctx.Err(); err != nil {
-		return false, err
+		return result, err
 	}
 	if c.LockPublication != nil {
 		unlock := c.LockPublication()
 		if unlock == nil {
-			return false, nil
+			return result, nil
 		}
 		defer unlock()
 	}
-	return true, tx.Commit()
+	result.Committed = true
+	if err := tx.Commit(); err != nil {
+		return result, err
+	}
+	result.Inserted = inserted
+	return result, nil
 }
 
 // FinishDreamerAttempt accounts for rejected or canceled completions only.

@@ -350,7 +350,7 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 			if err != nil || port <= 0 || port > 65535 {
 				return nil, fmt.Errorf("sandbox enrich blocked invalid port %q", portStr)
 			}
-			ip, err := policy.ResolveAndCheck(ctx, host)
+			ip, err := policy.ResolveAndCheckPort(ctx, host, port)
 			if err != nil {
 				return nil, fmt.Errorf("sandbox enrich blocked: %w", err)
 			}
@@ -576,6 +576,9 @@ func (e *Engine) doHTTP(ctx context.Context, rawURL string) {
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
 	statusCode := resp.StatusCode
 	title := extractTitle(declaredToUTF8(body, resp.Header.Get("Content-Type")))
+	if e.as == nil {
+		return
+	}
 	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 		URL:             rawURL,
 		StatusCode:      &statusCode,

@@ -10,6 +10,7 @@ import (
 )
 
 func TestOverviewTextBudgetIsFairAndUTF8Safe(t *testing.T) {
+	t.Parallel()
 	if got := relatedOverviewBudgetForSources(1); got != relatedOverviewMaxTextPerSource {
 		t.Fatalf("single source budget=%d want=%d", got, relatedOverviewMaxTextPerSource)
 	}
@@ -32,6 +33,7 @@ func TestOverviewTextBudgetIsFairAndUTF8Safe(t *testing.T) {
 }
 
 func TestCompactFindingIncludesStatus(t *testing.T) {
+	t.Parallel()
 	payload, _ := json.Marshal(map[string]any{
 		"summary": "SQLi on /search", "vulnclass": "sqli", "severity": "high", "status": "false_positive",
 	})
@@ -54,6 +56,7 @@ func TestCompactFindingIncludesStatus(t *testing.T) {
 }
 
 func TestCompactFindingAddsKnownCWEAndNormalizedSeverity(t *testing.T) {
+	t.Parallel()
 	payload, _ := json.Marshal(map[string]any{
 		"summary": "Cross-site scripting", "vulnclass": "cwe-79", "severity": "Moderate",
 	})
@@ -73,6 +76,7 @@ func TestCompactFindingAddsKnownCWEAndNormalizedSeverity(t *testing.T) {
 }
 
 func TestCompactFindingAddsCVSSWhenScored(t *testing.T) {
+	t.Parallel()
 	payload, _ := json.Marshal(map[string]any{
 		"summary": "RCE", "vulnclass": "rce", "severity": "high",
 		"cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",

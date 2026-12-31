@@ -24,21 +24,21 @@ const (
 // A planner may still record any other verb; it is then matched by its words
 // only (bridgeCandidates).
 var capabilityKinds = []struct{ verb, meaning string }{
-	{"read_file", "read files of the server"},
-	{"write_file", "write or upload files on the server"},
-	{"read_source", "read the application source or its repository"},
-	{"read_database", "read data through the database"},
-	{"write_database", "change data through the database"},
-	{"request_internal", "make the server send requests to addresses it can reach"},
-	{"run_script_in_browser", "run script in the browser of another user"},
-	{"read_other_user_data", "read data of another user"},
-	{"know_credential", "know a login that works"},
+	{"read_file", "read server files"},
+	{"write_file", "write server files"},
+	{"read_source", "read application source or its repository"},
+	{"read_database", "read database data"},
+	{"write_database", "change database data"},
+	{"request_internal", "make the server send requests (SSRF)"},
+	{"run_script_in_browser", "run script in another user's browser"},
+	{"read_other_user_data", "read another user's data"},
+	{"know_credential", "a login that works"},
 	{"know_signing_key", "know a key or secret that signs sessions, tokens or serialized data"},
-	{"act_as_user", "act with the session of another user"},
-	{"act_as_admin", "act with an administrator session or role"},
+	{"act_as_user", "another user's session"},
+	{"act_as_admin", "an administrator session or role"},
 	{"execute_command", "run commands or code on the server"},
-	{"reach_scoped_service", "reach another service or host that is declared in the task scope, such as an infrastructure or data layer"},
-	{"access_scoped_service", "use a session on another service that is declared in the task scope"},
+	{"reach_scoped_service", "reach another service or host declared in the task scope"},
+	{"access_scoped_service", "a session on another service declared in the task scope"},
 }
 
 // capabilityHop says that one capability can lead to another, and how.
@@ -107,6 +107,12 @@ func capabilityKind(verb string) string {
 	return ""
 }
 
+// countsOnEveryHost reports whether a power reaches out by itself: any other one over a
+// host says nothing of another host.
+func countsOnEveryHost(kind string) bool {
+	return kind == "know_credential" || kind == "request_internal" || kind == "execute_command"
+}
+
 func capabilityHost(c capabilityPayload) string {
 	return extractFirstHost(c.Object + " " + c.Evidence)
 }
@@ -154,11 +160,8 @@ func searchCapabilityPath(r capRef, held []capRef, closed func(id string, eviden
 		if at.kind == "" || seen[at] {
 			continue
 		}
-		// A power over one host says nothing of another, except for those that
-		// reach out by themselves.
 		from := h.hostName()
-		if away := from != "" && host != "" && from != host &&
-			at.kind != "know_credential" && at.kind != "request_internal" && at.kind != "execute_command"; away != elsewhere {
+		if away := from != "" && host != "" && from != host && !countsOnEveryHost(at.kind); away != elsewhere {
 			continue
 		}
 		if at.kind == want && !elsewhere {
@@ -231,11 +234,11 @@ func capabilityGrantsSchema() map[string]any {
 	}
 	return map[string]any{
 		"type": "array", "maxItems": maxGrantsPerReport,
-		"description": "optional: the powers over the target this proves and a later step can use. The next step of an exploit chain is computed from them. Only what you saw work.",
+		"description": "optional: powers over the target this proves, for the next step of an exploit chain. Only what you saw work.",
 		"items": obj(map[string]any{
 			"verb":   map[string]any{"type": "string", "enum": verbs, "description": strings.Join(meanings, "; ")},
 			"object": str("what exactly, with its host or URL. Never a password, token or key itself: say where it is stored"),
-			"holder": str("optional: with which identity it works, e.g. anonymous, member session (default attacker)"),
+			"holder": str("optional: identity it works with, e.g. anonymous, member session (default attacker)"),
 		}, "verb", "object"),
 	}
 }

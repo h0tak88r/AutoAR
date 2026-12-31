@@ -291,6 +291,7 @@ func TestHardExhaustedBudgetSkipsFinalPlannerRound(t *testing.T) {
 }
 
 func TestDeadlineSettleHonorsHardBudget(t *testing.T) {
+	t.Parallel()
 	const hardCap = 270_000 // 250k configured + 20k wrap-up reserve
 	for _, tc := range []struct {
 		name        string
@@ -730,6 +731,7 @@ func TestEngineCostBudgetPricingFailureReconcilesWithoutFalseUnpricedWarning(t *
 }
 
 func TestEngineProfilePricingRejectsStaleSnapshotAfterInvalidation(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	inFirstFetch := make(chan struct{})
 	releaseFirstFetch := make(chan struct{})

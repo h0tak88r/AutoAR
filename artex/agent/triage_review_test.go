@@ -12,6 +12,7 @@ import (
 // rune leaves a broken character: the JSON encoder sends U+FFFD and the decider
 // reads garbage where the evidence tail was. Every cut must land on a boundary.
 func TestCapTextCutsOnRuneBoundary(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		text string
@@ -43,6 +44,7 @@ func TestCapTextCutsOnRuneBoundary(t *testing.T) {
 // The assembled state has its own byte ceiling; the same rule applies there, and
 // the whole state must still parse as text.
 func TestBuildDuplicateStateCutsOnRuneBoundary(t *testing.T) {
+	t.Parallel()
 	existing := make([]TriageCandidate, 0, 40)
 	for i := range 40 {
 		existing = append(existing, TriageCandidate{
@@ -64,6 +66,7 @@ func TestBuildDuplicateStateCutsOnRuneBoundary(t *testing.T) {
 // update_finding_report addresses the exploration node — the candidate list has
 // to keep both so the answer can name the one the agent needs to act on.
 func TestTriageCandidatesCarryNodeID(t *testing.T) {
+	t.Parallel()
 	nodes := []*db.Node{
 		{ID: 41, FindingID: 7, Payload: []byte(`{"name":"SQLi","vulnclass":"sqli","severity":"high","summary":"s"}`)},
 		{ID: 42, FindingID: 0, Payload: []byte(`{"name":"no finding row"}`)},
@@ -78,6 +81,7 @@ func TestTriageCandidatesCarryNodeID(t *testing.T) {
 }
 
 func TestWithNodeIDMapsFindingToNode(t *testing.T) {
+	t.Parallel()
 	existing := []TriageCandidate{{FindingID: 7, NodeID: 41}, {FindingID: 9, NodeID: 55}}
 	if got := withNodeID(DuplicateAnswer{DuplicateOf: 9, Confidence: 0.8}, existing); got.DuplicateOfNode != 55 {
 		t.Fatalf("DuplicateOfNode = %d, want 55", got.DuplicateOfNode)

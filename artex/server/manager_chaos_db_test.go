@@ -8,6 +8,7 @@ import (
 )
 
 func TestChaosTaskFileRecoveryAfterTransientDBOutage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	files := []string{
 		filepath.Join("tasks", "77", "notes.txt"),

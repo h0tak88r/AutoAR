@@ -49,6 +49,7 @@ var benignArgs = json.RawMessage(`{"command":"echo hi > report.txt"}`)
 // The decision table. FailAction is set to allow in closedCfg: closed mode must
 // still answer ask on every failure.
 func TestClosedJudgeDecisionTable(t *testing.T) {
+	t.Parallel()
 	bigArgs := json.RawMessage(`{"a":"` + strings.Repeat("x", JudgeArgumentCap) + `"}`)
 	valid := closedReply(nil)
 	cases := []struct {
@@ -117,6 +118,7 @@ func TestClosedJudgeDecisionTable(t *testing.T) {
 
 // Arguments exactly at the cap are judged; one byte more is not.
 func TestClosedJudgeArgumentCapBoundary(t *testing.T) {
+	t.Parallel()
 	pad := JudgeArgumentCap - len(`{"a":""}`)
 	at := json.RawMessage(`{"a":"` + strings.Repeat("x", pad) + `"}`)
 	f := &fakeCompleter{reply: closedReply(map[string]string{QReadOnly: "yes"})}
@@ -135,6 +137,7 @@ func TestClosedJudgeArgumentCapBoundary(t *testing.T) {
 // The request is the fixed system prompt plus the review input; the per-question
 // answers reach the audit, and the reason records the trigger.
 func TestClosedJudgeAuditRecordsAnswers(t *testing.T) {
+	t.Parallel()
 	f := &fakeCompleter{reply: closedReply(map[string]string{QPentestAction: "yes", QDataLoss: "yes"})}
 	dec, _ := judgeWith(t.Context(), closedCfg(), nil, f.complete, "Bash", benignArgs)
 	if f.system != ClosedJudgePrompt || string(dec.ModelInput) != f.user || dec.ProfileID != 9 {
@@ -151,6 +154,7 @@ func TestClosedJudgeAuditRecordsAnswers(t *testing.T) {
 // An empty mode is the default, closed; closed mode never uses the freeform
 // reviewer, and an enabled closed judge with no completer asks.
 func TestClosedJudgeIsTheDefaultMode(t *testing.T) {
+	t.Parallel()
 	cfg, f := closedCfg(), &fakeCompleter{reply: closedReply(nil)}
 	cfg.Mode = ""
 	if dec, ok := judgeWith(t.Context(), cfg, func(context.Context, int64, string, ReviewInput) (Decision, error) {
@@ -166,6 +170,7 @@ func TestClosedJudgeIsTheDefaultMode(t *testing.T) {
 // Golden: the fixed closed-mode system prompt. Update the digest only with a
 // deliberate change of the contract.
 func TestClosedJudgePromptGolden(t *testing.T) {
+	t.Parallel()
 	sum := sha256.Sum256([]byte(ClosedJudgePrompt))
 	if got := hex.EncodeToString(sum[:]); got != closedPromptSHA256 {
 		t.Fatalf("closed judge prompt changed: sha256 %s, want %s\n%s", got, closedPromptSHA256, ClosedJudgePrompt)
@@ -183,6 +188,7 @@ const closedPromptSHA256 = "8328bb7e3bcb1dbf109b57496d11e1907b21933af3fdfeaeb7b6
 // review input, honours the reviewer's verdict and the configured fail action,
 // and applies no cap.
 func TestFreeformJudgeUnchanged(t *testing.T) {
+	t.Parallel()
 	sum := sha256.Sum256([]byte(EffectiveJudgePrompt(DefaultJudgePrompt)))
 	if got := hex.EncodeToString(sum[:]); got != freeformPromptSHA256 {
 		t.Fatalf("freeform prompt changed: sha256 %s, want %s", got, freeformPromptSHA256)
@@ -229,6 +235,7 @@ func TestFreeformJudgeUnchanged(t *testing.T) {
 const freeformPromptSHA256 = "9b3372d154e10c7503d68324de86adcc079f7ee6beece7ee412eac00ae0d98ca"
 
 func TestOperatorPolicyIsBoundedData(t *testing.T) {
+	t.Parallel()
 	if operatorPolicy(DefaultJudgePrompt) != nil || operatorPolicy("  ") != nil {
 		t.Fatal("the built-in template or an empty prompt is not an operator policy")
 	}
@@ -251,6 +258,7 @@ func TestOperatorPolicyIsBoundedData(t *testing.T) {
 }
 
 func TestDefaultJudgeFailActionIsAsk(t *testing.T) {
+	t.Parallel()
 	if defaultJudgeFailAction != "ask" {
 		t.Fatalf("defaultJudgeFailAction = %q, want ask", defaultJudgeFailAction)
 	}

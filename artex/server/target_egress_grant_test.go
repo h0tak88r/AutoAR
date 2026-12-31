@@ -237,6 +237,7 @@ func stringList(t *testing.T, v any) []string {
 }
 
 func TestEgressScopeFromTargetSkipsUnpinned(t *testing.T) {
+	t.Parallel()
 	got := egressScopeFromTarget(db.InterceptTarget{Host: "app.example.com", Outcome: "requested", ResolvedIPs: []string{"203.0.113.7"}})
 	if len(got) != 0 {
 		t.Fatalf("unpinned target granted %v", got)

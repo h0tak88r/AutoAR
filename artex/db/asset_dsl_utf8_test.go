@@ -9,6 +9,7 @@ import (
 // and "à" is C3 A0. Testing single bytes with unicode.IsSpace read them as NEL
 // and NBSP and split the character.
 func TestParseDSLKeepsMultibyteValuesIntact(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		query string
 		field string
@@ -48,6 +49,7 @@ func TestParseDSLKeepsMultibyteValuesIntact(t *testing.T) {
 // ASCII values and quoted values (including spaces and multibyte text) are
 // tokenised as before.
 func TestParseDSLKeepsASCIIAndQuotedValues(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		query string
 		field string
@@ -79,6 +81,7 @@ func TestParseDSLKeepsASCIIAndQuotedValues(t *testing.T) {
 // keyboards type all separate tokens, consistent with the strings.TrimSpace
 // check at the start of ParseDSL.
 func TestParseDSLTreatsWhitespaceAsSeparator(t *testing.T) {
+	t.Parallel()
 	for _, sep := range []string{" ", "\t", "\n", "\r", "\u00a0", "\u3000"} {
 		query := sep + "domain=a" + sep + "AND" + sep + "domain=b" + sep
 		node, err := ParseDSL(query)
@@ -101,6 +104,7 @@ func TestParseDSLTreatsWhitespaceAsSeparator(t *testing.T) {
 // Invalid UTF-8 is a client syntax error. If it reached Postgres, the query
 // would fail there and the HTTP handler would answer 500 instead of 400.
 func TestValidateDSLRejectsInvalidUTF8(t *testing.T) {
+	t.Parallel()
 	for _, query := range []string{"domain=a\xa0b", "domain=a\x85b", "\xff", "title=\"a\xc3\""} {
 		if err := ValidateDSL(query); err == nil {
 			t.Errorf("ValidateDSL(%q) = nil, want a syntax error", query)

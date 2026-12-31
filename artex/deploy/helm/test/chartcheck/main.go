@@ -177,8 +177,9 @@ type checker struct {
 	// The values of the set that the checks below need.
 	values struct {
 		Sandbox struct {
-			RuntimeClassName           string `json:"runtimeClassName"`
-			GlobalDefaultPriorityClass string `json:"globalDefaultPriorityClass"`
+			Worker                     struct{ HeavyMemoryMiB int } `json:"worker"`
+			RuntimeClassName           string                       `json:"runtimeClassName"`
+			GlobalDefaultPriorityClass string                       `json:"globalDefaultPriorityClass"`
 		} `json:"sandbox"`
 		Panel struct {
 			RecordingProxy struct{ Enabled bool } `json:"recordingProxy"`
@@ -703,6 +704,21 @@ func (c *checker) variations(reqs []recorded) {
 	})
 	w("cpu over the limit", func(p *corev1.Pod) { c0(p).Resources.Limits["cpu"] = q("64") })
 	w("memory over the limit", func(p *corev1.Pod) { c0(p).Resources.Limits["memory"] = q("64Gi") })
+	const profile = "artex.worker_memory_profile"
+	w("unknown profile", func(p *corev1.Pod) { p.Labels[profile] = "other" })
+	w("heavy label on standard resources", func(p *corev1.Pod) { p.Labels[profile] = "heavy" })
+	px("heavy label", false, func(p *corev1.Pod) { p.Labels[profile] = "heavy" })
+	if c.values.Sandbox.Worker.HeavyMemoryMiB > 0 {
+		heavy := func(name string, mod func(*corev1.Pod)) {
+			p := c.object("pods", created(reqs, "task-heavy", "pods", "worker")).(*corev1.Pod)
+			mod(p)
+			create("heavy worker: "+name, false, podGVR, p)
+		}
+		heavy("missing profile", func(p *corev1.Pod) { delete(p.Labels, profile) })
+		heavy("small request", func(p *corev1.Pod) { c0(p).Resources.Requests["memory"] = q("64Mi") })
+		heavy("missing request", func(p *corev1.Pod) { delete(c0(p).Resources.Requests, "memory") })
+		heavy("over limit", func(p *corev1.Pod) { c0(p).Resources.Limits["memory"] = q("64Gi") })
+	}
 	w("no ephemeral-storage limit", func(p *corev1.Pod) { delete(c0(p).Resources.Limits, "ephemeral-storage") })
 	w("resource claim", func(p *corev1.Pod) { p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu"}} })
 	w("cluster DNS", func(p *corev1.Pod) { p.Spec.DNSPolicy = corev1.DNSClusterFirst })
@@ -857,6 +873,10 @@ func (c *checker) variations(reqs []recorded) {
 	})
 	px("exact host scope marker", true, func(p *corev1.Pod) {
 		setEnv(p, "ARTEX_SCOPE_DOMAINS", "=app.example.com")
+	})
+	px("port-scoped domain and CIDR entries", true, func(p *corev1.Pod) {
+		setEnv(p, "ARTEX_SCOPE_DOMAINS", "example.com:8443,=app.example.com:8443")
+		setEnv(p, "ARTEX_SCOPE_CIDRS", "198.51.100.2/32:19321,[2001:db8::1]/128:8443")
 	})
 	px("largest scope values (120 KB each)", true, func(p *corev1.Pod) {
 		var d, cs []string
@@ -1541,7 +1561,11 @@ func (c *checker) rendered(docs []doc, reqs []recorded) {
 	// 3129 when recordingProxy is enabled).
 	dns := dnsRule(c.object("networkpolicies", created(reqs, "task-none", "networkpolicies", "egress-proxy")).(*netv1.NetworkPolicy))
 	want = []string{rule(ports(dns.Ports), dns.To), rule("", vn.PanelEgressTo),
-		rule("TCP/8789", []netv1.NetworkPolicyPeer{{PodSelector: find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Selector}})}
+		rule("TCP/8789", []netv1.NetworkPolicyPeer{{PodSelector: find[appsv1.Deployment](docs, "Deployment", "-runner").Spec.Selector}}),
+		rule("TCP/3130", []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
+			"artex.managed_by": "artex-runner",
+			"artex.component":  "egress-proxy",
+		}}}})}
 	if c.values.Panel.RecordingProxy.Enabled {
 		want = append(want, rule("TCP/3129", []netv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
 			"artex.managed_by": "artex-runner",

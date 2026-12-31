@@ -13,6 +13,7 @@ import (
 )
 
 func TestWorkspaceDeniesDeleteStaging(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := newTestWorkspaceServer(dir)
 	const stage = "traffic/_delete_staging/hosts-123"
@@ -43,6 +44,7 @@ func TestWorkspaceDeniesDeleteStaging(t *testing.T) {
 }
 
 func TestWorkspaceListHidesPrivateTrees(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := newTestWorkspaceServer(dir)
 	for _, path := range append(slices.Clone(workspaceDeniedPrefixes), "traffic/host", "traffic/_delete_staging-note") {
@@ -73,6 +75,7 @@ func TestWorkspaceListHidesPrivateTrees(t *testing.T) {
 }
 
 func TestWorkspaceDeniesPlatformPaths(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, p := range []string{"traffic/_ca", "traffic/_index", "traffic/host", "other"} {
 		if err := os.MkdirAll(filepath.Join(dir, p), 0o755); err != nil {
@@ -114,6 +117,7 @@ func TestWorkspaceDeniesPlatformPaths(t *testing.T) {
 }
 
 func TestWorkspacePathDenied(t *testing.T) {
+	t.Parallel()
 	root := filepath.Clean("/data")
 	for _, tc := range []struct {
 		path string
@@ -137,6 +141,7 @@ func TestWorkspacePathDenied(t *testing.T) {
 // capture CA key and the exchange index with it, and the blob store is as
 // internal as the index. Neither is reachable through the file manager.
 func TestWorkspaceDeleteKeepsPlatformPathsAndBlobsAreDenied(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, p := range []string{"traffic/_ca", "traffic/_index", "traffic/_blobs/sha256/ab", "traffic/host", "other/sub"} {
 		if err := os.MkdirAll(filepath.Join(dir, p), 0o755); err != nil {
@@ -211,6 +216,7 @@ func TestWorkspaceDeleteKeepsPlatformPathsAndBlobsAreDenied(t *testing.T) {
 // (_resolver/resolv.conf), and capture CA certs. The workspace file manager
 // must reject listing, reading, writing, creating dirs, and deleting inside it.
 func TestWorkspaceDeniesEgressAuditAndResolverFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	resolverDir := filepath.Join(dir, "egress-audit", "_resolver")
 	if err := os.MkdirAll(resolverDir, 0o755); err != nil {
@@ -271,6 +277,7 @@ func TestWorkspaceDeniesEgressAuditAndResolverFile(t *testing.T) {
 }
 
 func TestWorkspaceDeniesInternalServerDirs(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := newTestWorkspaceServer(dir)
 	targets := []string{

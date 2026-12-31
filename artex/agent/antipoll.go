@@ -416,7 +416,7 @@ func canonicalFailIdentity(toolName, inputJSON string) (tool, input string) {
 		name, input = strings.TrimSpace(inner), params
 		unwrapped = true
 	}
-	if extraToolParticipates(name) || (unwrapped && !builtinPollTool(name) && !platformToolResetsPoll(name)) {
+	if extraToolParticipates(name) || (unwrapped && !builtinPollTool(name) && !platformToolResetsPoll(name) && !intercept.DeferrableBuiltin(name)) {
 		name = strings.ToLower(name)
 	}
 	return name, canonicalToolInput(input)

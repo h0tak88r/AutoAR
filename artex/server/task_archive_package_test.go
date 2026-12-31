@@ -15,6 +15,7 @@ import (
 )
 
 func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	taskID := "42"
 	explorationID := int64(73)
@@ -116,6 +117,7 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 }
 
 func TestTaskArchivePackageRestoreLimits(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	note := filepath.Join(dataDir, "tasks", "42", "note.txt")
 	if err := os.MkdirAll(filepath.Dir(note), archiveDirMode); err != nil {
@@ -175,6 +177,7 @@ func TestTaskArchivePackageRestoreLimits(t *testing.T) {
 }
 
 func TestTaskArchiveBudget(t *testing.T) {
+	t.Parallel()
 	budget := newTaskArchiveBudget()
 	if err := budget.consume(1); err != nil {
 		t.Fatal(err)
@@ -193,6 +196,7 @@ func TestTaskArchiveBudget(t *testing.T) {
 }
 
 func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	payload := filepath.Join(dataDir, "payload")
 	if err := os.MkdirAll(payload, archiveDirMode); err != nil {
@@ -226,6 +230,7 @@ func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
 }
 
 func TestTaskArchiveStageJournalRollsBackInterruptedMoves(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	taskFile := filepath.Join(dataDir, "tasks", "42", "main", "evidence.txt")
 	transcriptFile := filepath.Join(dataDir, "transcripts", "exp73-worker.jsonl")
@@ -264,6 +269,7 @@ func TestTaskArchiveStageJournalRollsBackInterruptedMoves(t *testing.T) {
 }
 
 func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	extracted := filepath.Join(dataDir, "archives", "tasks", ".restore", "11-test")
 	source := filepath.Join(extracted, "files", "tasks", "42", "main", "evidence.txt")
@@ -305,6 +311,7 @@ func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
 }
 
 func TestTaskArchiveDeletePackageCanResumeFromStagedPath(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	archivePath := taskArchivePath(dataDir, 21, "42")
 	if err := os.MkdirAll(filepath.Dir(archivePath), archiveDirMode); err != nil {
@@ -321,6 +328,7 @@ func TestTaskArchiveDeletePackageCanResumeFromStagedPath(t *testing.T) {
 }
 
 func TestTaskArchivePackageRejectsTraversal(t *testing.T) {
+	t.Parallel()
 	var compressed bytes.Buffer
 	encoder, err := zstd.NewWriter(&compressed)
 	if err != nil {

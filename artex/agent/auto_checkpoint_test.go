@@ -288,6 +288,27 @@ func TestCheckpointCallsLookPastPlatformRecords(t *testing.T) {
 	}
 }
 
+// Questions about the tunnels or the directory leave nothing behind: the command before them stays.
+// A change of the list of tunnels is work.
+func TestCheckpointCallsLookPastQuestions(t *testing.T) {
+	f := newCheckpointFixture(t)
+	for _, question := range []string{"list_pivots", "ad_attack_paths"} {
+		intent := f.intent("exhausted")
+		f.call(intent, "register_pivot", map[string]any{"type": "socks5", "port": 1080}, "ok")
+		f.call(intent, "Bash", map[string]any{"command": "nmap -sT 10.20.0.5"}, "ok")
+		f.call(intent, "remove_pivot", map[string]any{"id": 4}, "ok")
+		for range autoCheckpointMaxCalls {
+			f.call(intent, question, map[string]any{}, "ok")
+		}
+		if calls, err := lastWorkCalls(f.s, intent); err != nil || !slices.Equal(calls, []string{"register_pivot", "Bash: nmap -sT 10.20.0.5", "remove_pivot"}) {
+			t.Errorf("%s: calls=%q err=%v", question, calls, err)
+		}
+		if text, _ := f.payload(f.checkpoint(intent))["checkpoint"].(string); !strings.Contains(text, "Bash: nmap -sT 10.20.0.5") {
+			t.Errorf("%s: the checkpoint is %s", question, text)
+		}
+	}
+}
+
 // py_exec stands in the worker's tool list next to the record tools, but its
 // calls are work, named by their code.
 func TestCheckpointCallsShowPyExecCode(t *testing.T) {
@@ -306,6 +327,7 @@ func TestCheckpointCallsShowPyExecCode(t *testing.T) {
 }
 
 func TestCheckpointPieceIsOnePrintableLine(t *testing.T) {
+	t.Parallel()
 	if got := checkpointPiece("a\x00b\x1b[31mc\r\nd\xff", 100); got != "a b [31mc d?" {
 		t.Errorf("got %q", got)
 	}
@@ -317,6 +339,7 @@ func TestCheckpointPieceIsOnePrintableLine(t *testing.T) {
 // The agent's shell writes in the run directory: a link there, or a run directory
 // replaced by one, must not make the platform list what lies elsewhere.
 func TestExhaustedIntentCheckpointFollowsNoLink(t *testing.T) {
+	t.Parallel()
 	base, outside := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "ca.key"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -491,5 +514,20 @@ func TestFactOnlyBlockIgnoresAutomaticCheckpoints(t *testing.T) {
 		if strings.Contains(block, fmt.Sprintf("#%d (", id)) {
 			t.Errorf("intent %d with nothing but an automatic checkpoint is listed:\n%s", id, block)
 		}
+	}
+}
+
+// Questions about the stored graph of the cloud do not push the work out of the checkpoint.
+func TestCloudQuestionsLeaveTheCheckpointPG(t *testing.T) {
+	f := newCheckpointFixture(t)
+	in := f.intent("exhausted")
+	f.call(in, "Bash", map[string]any{"command": "aws iam get-role --role-name r"}, "ok")
+	f.call(in, ingestCloudTool, map[string]any{"exports": []map[string]any{{"path": "role.json"}}}, "ok")
+	for range 2 * autoCheckpointMaxCalls {
+		f.call(in, cloudPathsTool, map[string]any{"from": "user dana"}, "ok")
+	}
+	cp, _ := f.payload(f.checkpoint(in))["checkpoint"].(string)
+	if !strings.Contains(cp, "- Bash: aws iam get-role --role-name r\n- "+ingestCloudTool) || strings.Contains(cp, cloudPathsTool) {
+		t.Errorf("the checkpoint is:\n%s", cp)
 	}
 }

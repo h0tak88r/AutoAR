@@ -9,6 +9,7 @@ import (
 )
 
 func TestConfinedGrepRecursiveGlob(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, name := range []string{"ignored.js", "old.txt", "sub/new.txt", "sub/other.js"} {
 		f.write(t, filepath.Join("docs", name), "needle\n")
@@ -31,6 +32,7 @@ func TestConfinedGrepRecursiveGlob(t *testing.T) {
 }
 
 func TestConfinedGrepGlobRootAndSubtree(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, name := range []string{"a/src", "b/src/main.go", "top.go"} {
 		f.write(t, filepath.Join("docs", name), "hit\n")
@@ -48,6 +50,7 @@ func TestConfinedGrepGlobRootAndSubtree(t *testing.T) {
 }
 
 func TestConfinedGrepGlobBraces(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, name := range []string{"a.ts", "b.tsx", "c.js"} {
 		f.write(t, name, "needle\n")
@@ -62,6 +65,7 @@ func TestConfinedGrepGlobBraces(t *testing.T) {
 }
 
 func TestConfinedGrepCompiledGlobBounds(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	excess := strings.Repeat("{a,b}", 6)
 	res := f.call(t, "Grep", map[string]any{"pattern": "x", "glob": excess})
@@ -89,6 +93,7 @@ func TestConfinedGrepCompiledGlobBounds(t *testing.T) {
 }
 
 func TestConfinedGrepGlobLiterals(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	for _, name := range []string{"a.txt", "b.txt", "{a,b}.txt", "{.txt", "}.txt", ",.txt"} {
 		f.write(t, name, "needle")
@@ -114,6 +119,7 @@ func TestConfinedGrepGlobLiterals(t *testing.T) {
 }
 
 func TestConfinedGrepExplicitFileFilters(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	f.write(t, "docs/a.go", "target\n")
 	for _, glob := range []string{"[^/]*.go", "docs/[^/]*.go", "**/[^/]*.go", "docs[/]a.go", "docs[+-9]a.go"} {
@@ -157,6 +163,7 @@ func TestConfinedGrepExplicitFileFilters(t *testing.T) {
 }
 
 func TestConfinedGrepGlobWork(t *testing.T) {
+	t.Parallel()
 	f := newGrepFixture(t)
 	// Each five-byte filename costs at least 40 units for *.go and *.js.
 	// Neither file passes the filter, so no file-read budget is consumed.

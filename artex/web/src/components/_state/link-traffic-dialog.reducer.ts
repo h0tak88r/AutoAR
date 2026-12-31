@@ -1,4 +1,3 @@
-import { createList, isListAction, type ListAction, type ListState, listReducer } from "@/lib/reducers/list";
 import {
   createPagination,
   isPaginationAction,
@@ -16,38 +15,22 @@ export type LinkTrafficState = {
   query: string;
   /** 1-based, as the findings API expects. */
   pagination: Pagination;
-  list: ListState<Finding>;
   selected: Finding | null;
-  saving: boolean;
-  error: string;
 };
 
 export type LinkTrafficAction =
   | PaginationAction
-  | ListAction<Finding>
   | { type: "queryChanged"; query: string }
-  | { type: "findingSelected"; finding: Finding }
-  | { type: "loadFailed"; error: string }
-  | { type: "saveStarted" }
-  | { type: "saveFailed"; error: string }
-  | { type: "saveFinished" };
+  | { type: "findingSelected"; finding: Finding };
 
 export const initialLinkTrafficState: LinkTrafficState = {
   query: "",
   pagination: createPagination(PAGE_SIZE, 1),
-  list: { ...createList<Finding>(), loading: true },
   selected: null,
-  saving: false,
-  error: "",
 };
 
 export function linkTrafficReducer(state: LinkTrafficState, action: LinkTrafficAction): LinkTrafficState {
   if (isPaginationAction(action)) return setSlice(state, "pagination", paginationReducer(state.pagination, action));
-  if (isListAction<Finding>(action)) {
-    // Every load clears the previous error.
-    const next = setSlice(state, "list", listReducer(state.list, action));
-    return action.type === "list/loadStarted" ? setSlice(next, "error", "") : next;
-  }
   switch (action.type) {
     case "queryChanged": {
       // A query edit returns to the first page.
@@ -57,13 +40,5 @@ export function linkTrafficReducer(state: LinkTrafficState, action: LinkTrafficA
     }
     case "findingSelected":
       return setSlice(state, "selected", action.finding);
-    case "loadFailed":
-      return setSlice(state, "error", action.error);
-    case "saveStarted":
-      return { ...state, saving: true, error: "" };
-    case "saveFailed":
-      return setSlice(state, "error", action.error);
-    case "saveFinished":
-      return setSlice(state, "saving", false);
   }
 }

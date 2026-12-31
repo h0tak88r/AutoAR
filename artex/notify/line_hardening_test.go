@@ -32,6 +32,7 @@ func lineCfg(base string) map[string]any {
 // ---------------------------------------------------------------------------
 
 func TestLineValidateRejectsUnsafeBaseURL(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		// embedded credentials: base_url is not a secret field, so MaskConfig
 		// would hand a password in it back to the UI verbatim.
@@ -81,6 +82,7 @@ func TestLineValidateRejectsUnsafeBaseURL(t *testing.T) {
 }
 
 func TestLineValidateRejectionReasons(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"https://" + hardeningUser + ":" + hardeningSecret + "@proxy.example.com": "user name or password",
 		"https://:443":                     "missing host name",
@@ -99,6 +101,7 @@ func TestLineValidateRejectionReasons(t *testing.T) {
 }
 
 func TestLineValidateAcceptsWellFormedBaseURL(t *testing.T) {
+	t.Parallel()
 	for _, base := range []string{
 		"https://api.line.me",
 		"https://proxy.example.com/prefix",
@@ -122,6 +125,7 @@ func TestLineValidateAcceptsWellFormedBaseURL(t *testing.T) {
 // Send re-validates, so a config stored before this check cannot deliver
 // through a base_url with credentials, and nothing is sent.
 func TestLineSendRefusesBaseURLWithCredentials(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
@@ -163,6 +167,7 @@ func redirectReq(t *testing.T, target string) *http.Request {
 }
 
 func TestSameOriginRedirectPolicy(t *testing.T) {
+	t.Parallel()
 	allowed := [][2]string{
 		{"https://api.example.com/v2/push", "https://api.example.com/v2/push/"},
 		{"https://api.example.com/a", "https://api.example.com:443/b"},
@@ -207,6 +212,7 @@ func TestSameOriginRedirectPolicy(t *testing.T) {
 // Each hop is compared with the first request, so a chain that stays on the
 // origin for one hop cannot then step away.
 func TestSameOriginRedirectComparesWithFirstRequest(t *testing.T) {
+	t.Parallel()
 	via := []*http.Request{
 		redirectReq(t, "https://api.example.com/a"),
 		redirectReq(t, "https://api.example.com/b"),
@@ -220,6 +226,7 @@ func TestSameOriginRedirectComparesWithFirstRequest(t *testing.T) {
 }
 
 func TestSameOriginRedirectLimitsHops(t *testing.T) {
+	t.Parallel()
 	via := make([]*http.Request, 5)
 	for i := range via {
 		via[i] = redirectReq(t, "https://api.example.com/x")
@@ -230,6 +237,7 @@ func TestSameOriginRedirectLimitsHops(t *testing.T) {
 }
 
 func TestSameOriginRedirectErrorOmitsSecrets(t *testing.T) {
+	t.Parallel()
 	via := []*http.Request{redirectReq(t, "https://api.example.com/v2/push")}
 	target := "https://" + hardeningUser + ":" + hardeningSecret + "@evil.example/steal?token=" + leakProbeToken
 	err := sameOriginRedirect(redirectReq(t, target), via)
@@ -243,14 +251,23 @@ func TestSameOriginRedirectErrorOmitsSecrets(t *testing.T) {
 	}
 }
 
-// The shared client keeps its host-only rule, so other channels are unchanged.
-func TestSharedClientRedirectPolicyUnchanged(t *testing.T) {
+// The shared client enforces sameOriginRedirect (same scheme, host, and effective port).
+func TestSharedClientRedirectPolicySameOrigin(t *testing.T) {
 	via := []*http.Request{redirectReq(t, "https://hook.example.com/send")}
 	if err := httpClient.CheckRedirect(redirectReq(t, "https://hook.example.com/send/"), via); err != nil {
-		t.Errorf("shared client should still follow a same-host redirect, got %v", err)
+		t.Errorf("shared client should allow a same-origin redirect, got %v", err)
+	}
+	if err := httpClient.CheckRedirect(redirectReq(t, "https://hook.example.com:443/send/"), via); err != nil {
+		t.Errorf("shared client should allow a same-origin default-port redirect, got %v", err)
+	}
+	if err := httpClient.CheckRedirect(redirectReq(t, "http://hook.example.com/send"), via); err == nil {
+		t.Error("shared client should refuse a scheme-downgrading redirect")
+	}
+	if err := httpClient.CheckRedirect(redirectReq(t, "https://hook.example.com:8443/send"), via); err == nil {
+		t.Error("shared client should refuse a cross-port redirect")
 	}
 	if err := httpClient.CheckRedirect(redirectReq(t, "https://other.example.com/send"), via); err == nil {
-		t.Error("shared client should still refuse a cross-host redirect")
+		t.Error("shared client should refuse a cross-host redirect")
 	}
 	if sameOriginClient.Transport != notifyTransport {
 		t.Error("sameOriginClient should use the guarded notify transport")
@@ -471,6 +488,7 @@ func assertFits(t *testing.T, text string) {
 }
 
 func TestLineLongDetailLinkKeepsTitle(t *testing.T) {
+	t.Parallel()
 	// The review's case: a link around 4,883 units, which used to leave the
 	// body 17 units and cut the title.
 	m := longDetailMsg(4883)
@@ -495,6 +513,7 @@ func TestLineLongDetailLinkKeepsTitle(t *testing.T) {
 // At the exact boundary the link is kept whole; one unit more and it is
 // dropped. The title survives both ways.
 func TestLineDetailLinkBoundary(t *testing.T) {
+	t.Parallel()
 	title := markdownTitle(singleMsg())
 	fits := lineTextLimit - utf16Size(title)
 
@@ -520,6 +539,7 @@ func TestLineDetailLinkBoundary(t *testing.T) {
 // Every link length from empty to past the limit: the message always fits,
 // always starts with the title, and the link is either whole or absent.
 func TestLineDetailLinkAllLengths(t *testing.T) {
+	t.Parallel()
 	m := singleMsg()
 	title := markdownTitle(m)
 	minTail := utf16Size(detailPrefix) + utf16Size("https://artex.local/x?")
@@ -546,6 +566,7 @@ func TestLineDetailLinkAllLengths(t *testing.T) {
 // LINE counts an emoji outside the BMP as two units; the reservation must use
 // the same measure.
 func TestLineLongEmojiLinkKeepsTitle(t *testing.T) {
+	t.Parallel()
 	m := singleMsg()
 	// 36 units of prefix + 2,417 emoji = a 4,870-unit tail (2,453 runes). A
 	// rune count would think 2,447 units remain for the body; there are 30.
@@ -565,6 +586,7 @@ func TestLineLongEmojiLinkKeepsTitle(t *testing.T) {
 }
 
 func TestLineLongLinkKeepsStatusChangeLine(t *testing.T) {
+	t.Parallel()
 	m := longDetailMsg(4883)
 	m.Items[0].FromStatus, m.Items[0].ToStatus = "confirmed", "fixed"
 	text, _ := lineText(m)
@@ -576,6 +598,7 @@ func TestLineLongLinkKeepsStatusChangeLine(t *testing.T) {
 }
 
 func TestLineShortLinkUnchanged(t *testing.T) {
+	t.Parallel()
 	m := singleMsg()
 	text, _ := lineText(m)
 	if !strings.HasPrefix(text, markdownTitle(m)) {
@@ -588,6 +611,7 @@ func TestLineShortLinkUnchanged(t *testing.T) {
 
 // Digest: a long "view all" link must not push out the title or the first entry.
 func TestLineLongHomeURLKeepsDigestTitleAndFirstEntry(t *testing.T) {
+	t.Parallel()
 	for _, n := range []int{1, 3, 50} {
 		m := batchMsg(n)
 		// The review's 4,883 units, for the whole footer.
@@ -613,6 +637,7 @@ func TestLineLongHomeURLKeepsDigestTitleAndFirstEntry(t *testing.T) {
 }
 
 func TestLineShortHomeURLUnchanged(t *testing.T) {
+	t.Parallel()
 	m := batchMsg(3)
 	text, kept := lineText(m)
 	if kept != 3 {
@@ -624,6 +649,7 @@ func TestLineShortHomeURLUnchanged(t *testing.T) {
 }
 
 func TestLineFitReservation(t *testing.T) {
+	t.Parallel()
 	head := "TITLE"
 	body := head + "\n" + strings.Repeat("b", 100)
 	keep := utf16Size(head)
@@ -661,6 +687,7 @@ func TestLineFitReservation(t *testing.T) {
 // A title longer than the whole limit (an untrusted finding name) is cut to the
 // limit and no link is added; nothing panics.
 func TestLineFitOversizedTitle(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat("N", lineTextLimit+500)
 	got := lineFit(body, utf16Size(body), "\n\nView details: https://x/")
 	if utf16Size(got) != lineTextLimit {
@@ -674,6 +701,7 @@ func TestLineFitOversizedTitle(t *testing.T) {
 // End to end through Send: the delivered text carries the title even with the
 // review's 4,883-unit link, so a message recorded as sent names its finding.
 func TestLineSendLongLinkDeliversTitle(t *testing.T) {
+	t.Parallel()
 	var text string
 	srv := capturePost(t, "{}", func(t *testing.T, b map[string]any, _ *http.Request) {
 		msgs, _ := b["messages"].([]any)

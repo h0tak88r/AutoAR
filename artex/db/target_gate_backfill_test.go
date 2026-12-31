@@ -10,6 +10,7 @@ import (
 // or task_scope) while leaving finished/unscoped tasks and explicitly opted-out
 // tasks with target_gate=false.
 func TestTargetGateBackfillMigration0022(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "tg_backfill_0022")
 
 	d, err := Open(dsn)

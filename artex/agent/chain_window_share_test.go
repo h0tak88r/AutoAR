@@ -51,6 +51,7 @@ func chainRules(chains []UnlockedChain) []string {
 // so a graph with many open required capabilities filled the whole window with
 // them and dropped the finding-derived chains entirely.
 func TestUnlockedChainsKeepAFindingChainUnderManyCapabilityPaths(t *testing.T) {
+	t.Parallel()
 	findings := []*db.Node{
 		makeTestNode(t, 900, db.KindFinding, "confirmed", map[string]any{
 			"summary": "Arbitrary file read (LFI) on https://app.example.test/download?file=", "vulnclass": "lfi",
@@ -77,6 +78,7 @@ func TestUnlockedChainsKeepAFindingChainUnderManyCapabilityPaths(t *testing.T) {
 // TestUnlockedChainsStillFillWithCapabilityPathsAlone pins that the share does
 // not shrink the window when there is nothing else to show.
 func TestUnlockedChainsStillFillWithCapabilityPathsAlone(t *testing.T) {
+	t.Parallel()
 	chains := perceiveUnlockedChains(chainWindowFacts(t, 12), nil, nil, nil, chainHistory{})
 	if got := countChainRule(chains, "capability_path"); got != maxUnlockedChains {
 		t.Errorf("capability_path entries = %d, want the whole window of %d", got, maxUnlockedChains)

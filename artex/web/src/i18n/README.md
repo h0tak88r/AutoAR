@@ -17,12 +17,15 @@ the preference and reloads the page, following the existing module-level design.
 
 Each dictionary is a separate file, and the browser downloads only the active one.
 `index.ts` waits for it before any module that calls `t()` runs, so module
-constants are translated too. English needs no dictionary. If the download fails,
-the UI stays in English until the next page load.
+constants are translated too. English needs no dictionary. The HTML attributes
+`lang` and `dir` reflect the active locale and its writing direction. If the
+dictionary fails to load, the UI falls back to English (`lang="en"`, `dir="ltr"`)
+until the next page load.
 
 To add a locale, add `locales/<code>.json` and register it in `Locale`, `LOCALES`,
-`DICTIONARIES` and `INTL_LOCALES` in `index.ts`. Date/number formatting uses
-`intlLocale`, and the HTML `lang` attribute follows the selected locale.
+`DICTIONARIES` and `INTL_LOCALES` in `index.ts`. Set its writing direction in
+`DIRECTIONS` to `ltr` (left to right) or `rtl` (right to left). Date and number
+formatting uses `intlLocale`.
 
 Run `npm run test:i18n` and `npm run build:static` from `web/`. The dictionary
 checker covers every locale, checks literal call sites, requires matching keys

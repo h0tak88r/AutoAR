@@ -148,26 +148,49 @@ func (e *DreamerCompletionError) Unwrap() error { return e.Err }
 // rejected ones.
 // Source validation checks identity and literal quotations, not semantic truth.
 func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*DreamerReview, llm.Usage, error) {
+	result, usage, _, err := d.ReflectWithDiagnostics(ctx, snapshot)
+	return result, usage, err
+}
+
+// ReflectWithDiagnostics is Reflect plus bounded, content-free attempt
+// diagnostics. It keeps the same validation, repair, and safety semantics.
+func (d Dreamer) ReflectWithDiagnostics(ctx context.Context, snapshot DreamerSnapshot) (*DreamerReview, llm.Usage, DreamerDiagnostics, error) {
 	var usage llm.Usage
+	diag := DreamerDiagnostics{MaxTokens: d.maxTokens()}
 	if !d.Enabled || (snapshot.Status != "running" && snapshot.Status != "done") || snapshot.Paused || snapshot.Queued {
-		return nil, usage, nil
+		return nil, usage, diag, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, usage, err
+		diag.FailureCategory = dreamerContextCategory(err)
+		return nil, usage, diag, err
 	}
 	sources, index, err := dreamerSources(snapshot)
 	if err != nil || len(sources) == 0 {
-		return nil, usage, err
+		if err != nil {
+			diag.FailureCategory = dreamerSourceFailureCategory(err)
+		}
+		return nil, usage, diag, err
+	}
+	for _, source := range sources {
+		if source.Kind == "activity" {
+			diag.ActivitySources++
+		} else if source.Kind == "fact" {
+			diag.FactSources++
+		}
 	}
 	if d.Provider == nil {
-		return nil, usage, errors.New("dreamer: no provider configured")
+		diag.FailureCategory = dreamerCategoryProviderMissing
+		return nil, usage, diag, errors.New("dreamer: no provider configured")
 	}
 	raw, err := json.Marshal(sources)
 	if err != nil {
-		return nil, usage, err
+		diag.FailureCategory = dreamerCategoryInternal
+		return nil, usage, diag, err
 	}
+	diag.SnapshotBytes = len(raw)
 	if len(raw) > 24*1024 {
-		return nil, usage, errors.New("dreamer: source window exceeds 24 KiB; supply a smaller window")
+		diag.FailureCategory = dreamerCategorySizeLimit
+		return nil, usage, diag, errors.New("dreamer: source window exceeds 24 KiB; supply a smaller window")
 	}
 	env := newDataEnvelope()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -178,51 +201,127 @@ func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*Dreame
 		maxAttempts = d.MaxAttempts
 	}
 	for attempt := 1; ; attempt++ {
-		answer, used, err := d.complete(ctx, messages)
-		usage.Add(used)
+		completion, err := d.complete(ctx, messages)
+		usage.Add(completion.usage)
+		attemptDiag := DreamerAttemptDiagnostic{
+			Attempt:      attempt,
+			StopReason:   completion.stop,
+			InputTokens:  completion.usage.InputTokens,
+			OutputTokens: completion.usage.OutputTokens,
+			AnswerBytes:  completion.answerBytes,
+			HasThinking:  completion.hasThinking,
+		}
 		if err != nil {
-			return nil, usage, &DreamerCompletionError{Attempt: attempt, Err: err}
+			attemptDiag.Category = dreamerErrorCategory(err)
+			diag.Attempts = append(diag.Attempts, attemptDiag)
+			diag.FailureCategory = attemptDiag.Category
+			return nil, usage, diag, &DreamerCompletionError{Attempt: attempt, Err: err}
 		}
-		proposals, err := parseDreamerReview(answer, index)
-		if ctx.Err() != nil {
-			return nil, usage, ctx.Err()
+		proposals, parseErr := parseDreamerReview(completion.answer, index)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			attemptDiag.Category = dreamerContextCategory(ctxErr)
+			diag.Attempts = append(diag.Attempts, attemptDiag)
+			diag.FailureCategory = attemptDiag.Category
+			return nil, usage, diag, ctxErr
 		}
-		if err == nil {
-			return &DreamerReview{TaskID: snapshot.TaskID, Status: "candidate", Origin: "dreamer", Sources: sources, Proposals: proposals}, usage, nil
+		if parseErr == nil {
+			diag.Attempts = append(diag.Attempts, attemptDiag)
+			diag.FailureCategory = ""
+			return &DreamerReview{TaskID: snapshot.TaskID, Status: "candidate", Origin: "dreamer", Sources: sources, Proposals: proposals}, usage, diag, nil
 		}
+		attemptDiag.Category = dreamerErrorCategory(parseErr)
+		diag.Attempts = append(diag.Attempts, attemptDiag)
+		diag.FailureCategory = attemptDiag.Category
 		// An answer beyond the parser limit is not echoed back into the next
 		// request: doing so would multiply a large completion up to three times
 		// and may exceed the model context.
-		if len(answer) > 32*1024 || attempt == maxAttempts {
-			return nil, usage, err
+		if len(completion.answer) > 32*1024 || attempt == maxAttempts {
+			return nil, usage, diag, parseErr
 		}
-		messages = append(messages, dreamerRepair(answer, err)...)
+		messages = append(messages, dreamerRepair(completion.answer, parseErr)...)
 	}
 }
 
-// complete runs one completion and returns its text.
-func (d Dreamer) complete(ctx context.Context, messages []llm.Message) (string, llm.Usage, error) {
+type dreamerCompletion struct {
+	answer      string
+	answerBytes int
+	stop        string
+	usage       llm.Usage
+	hasThinking bool
+}
+
+// complete runs one completion and returns its text plus content-free
+// diagnostics. Provider/stop/tool errors are classified, never logged raw.
+func (d Dreamer) complete(ctx context.Context, messages []llm.Message) (dreamerCompletion, error) {
 	msg, stop, usage, err := d.Provider.Complete(ctx, llm.CompletionRequest{
 		System:    []string{dreamerSystem},
 		Messages:  messages,
 		MaxTokens: d.maxTokens(),
 	})
+	completion := dreamerCompletion{
+		stop:        dreamerNormalizeStop(stop),
+		usage:       usage,
+		hasThinking: dreamerCompletionHasThinking(msg),
+		answerBytes: dreamerCompletionTextBytes(msg),
+	}
 	// Some providers can return a successful response after cancellation.
 	if ctx.Err() != nil {
-		return "", usage, ctx.Err()
+		return completion, &dreamerFailureError{category: dreamerContextCategory(ctx.Err()), err: ctx.Err()}
 	}
 	if err != nil {
-		return "", usage, fmt.Errorf("dreamer: completion failed: %w", err)
+		return completion, &dreamerFailureError{
+			category: dreamerProviderErrorCategory(err),
+			err:      fmt.Errorf("dreamer: completion failed: %w", err),
+		}
 	}
 	if stop != "end_turn" && stop != "stop" {
-		return "", usage, errors.New("dreamer: incomplete or non-text completion")
+		category := dreamerCategoryUnexpectedStop
+		switch completion.stop {
+		case "max_tokens":
+			category = dreamerCategoryOutputTruncated
+		case "tool_use":
+			category = dreamerCategoryToolCall
+		}
+		return completion, &dreamerFailureError{
+			category: category,
+			err:      errors.New("dreamer: incomplete or non-text completion"),
+		}
 	}
 	for _, block := range msg.Content {
 		if block.Type == llm.BlockToolUse {
-			return "", usage, errors.New("dreamer: tool calls are not allowed")
+			return completion, &dreamerFailureError{
+				category: dreamerCategoryToolCall,
+				err:      errors.New("dreamer: tool calls are not allowed"),
+			}
 		}
 	}
-	return msg.Text(), usage, nil
+	completion.answer = dreamerCompletionText(msg)
+	return completion, nil
+}
+
+func dreamerCompletionTextBytes(msg llm.Message) int {
+	total := 0
+	for _, block := range msg.Content {
+		if block.Type == llm.BlockText {
+			total += len(block.Text)
+		}
+	}
+	return total
+}
+
+func dreamerCompletionText(msg llm.Message) string {
+	total := dreamerCompletionTextBytes(msg)
+	if total == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(total)
+	for _, block := range msg.Content {
+		if block.Type == llm.BlockText {
+			b.WriteString(block.Text)
+		}
+	}
+	return b.String()
 }
 
 // dreamerRepair continues the conversation after a refused answer: the answer
@@ -280,8 +379,11 @@ func dreamerText(s string, limit int) bool {
 }
 
 func parseDreamerReview(text string, sources map[dreamerSourceKey]string) ([]DreamerProposal, error) {
-	if len(text) > 32*1024 || !utf8.ValidString(text) {
-		return nil, errors.New("dreamer: oversized or invalid response")
+	if len(text) > 32*1024 {
+		return nil, dreamerValidation(dreamerCategorySizeLimit, "dreamer: oversized or invalid response")
+	}
+	if !utf8.ValidString(text) {
+		return nil, dreamerValidation(dreamerCategoryInvalidEncoding, "dreamer: oversized or invalid response")
 	}
 	var body struct {
 		Proposals *[]DreamerProposal `json:"proposals"`
@@ -289,16 +391,30 @@ func parseDreamerReview(text string, sources map[dreamerSourceKey]string) ([]Dre
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		return nil, errors.New("dreamer: invalid response schema: " + clipRunes(err.Error(), 200))
+		category := dreamerCategoryInvalidJSON
+		var typeErr *json.UnmarshalTypeError
+		if strings.Contains(err.Error(), "unknown field") || errors.As(err, &typeErr) {
+			category = dreamerCategoryInvalidSchema
+		}
+		return nil, dreamerValidation(category, "dreamer: invalid response schema: %s", clipRunes(err.Error(), 200))
 	}
 	if err := dec.Decode(new(any)); err != io.EOF || body.Proposals == nil || len(*body.Proposals) > 6 {
-		return nil, errors.New("dreamer: expected one proposals array with at most 6 items")
+		return nil, dreamerValidation(dreamerCategoryInvalidSchema, "dreamer: expected one proposals array with at most 6 items")
 	}
 	adviceCount := 0
 	for i, proposal := range *body.Proposals {
 		n := i + 1
 		if !dreamerText(proposal.Text, 1024) || len(proposal.Evidence) < 1 || len(proposal.Evidence) > 4 {
-			return nil, fmt.Errorf("dreamer: proposal %d: expected text of 1 to 1024 bytes and 1 to 4 citations", n)
+			category := dreamerCategoryInvalidSchema
+			switch {
+			case len(proposal.Text) > 1024:
+				category = dreamerCategorySizeLimit
+			case !utf8.ValidString(proposal.Text):
+				category = dreamerCategoryInvalidEncoding
+			case len(proposal.Evidence) < 1 || len(proposal.Evidence) > 4:
+				category = dreamerCategoryCitationInvalid
+			}
+			return nil, dreamerValidation(category, "dreamer: proposal %d: expected text of 1 to 1024 bytes and 1 to 4 citations", n)
 		}
 		cited := make(map[dreamerSourceKey]bool)
 		hasActivity := false
@@ -306,45 +422,52 @@ func parseDreamerReview(text string, sources map[dreamerSourceKey]string) ([]Dre
 			key := dreamerSourceKey{citation.Kind, citation.ID}
 			source, exists := sources[key]
 			if !exists {
-				return nil, fmt.Errorf("dreamer: proposal %d, citation %d: no supplied source has kind %q and id %d", n, j+1, clipRunes(citation.Kind, 40), citation.ID)
+				return nil, dreamerValidation(dreamerCategoryCitationInvalid, "dreamer: proposal %d, citation %d: no supplied source has kind %q and id %d", n, j+1, clipRunes(citation.Kind, 40), citation.ID)
 			}
 			if !dreamerText(citation.Quote, 512) {
-				return nil, fmt.Errorf("dreamer: proposal %d, citation %d: the quote must be 1 to 512 bytes of text", n, j+1)
+				category := dreamerCategoryCitationInvalid
+				switch {
+				case len(citation.Quote) > 512:
+					category = dreamerCategorySizeLimit
+				case !utf8.ValidString(citation.Quote):
+					category = dreamerCategoryInvalidEncoding
+				}
+				return nil, dreamerValidation(category, "dreamer: proposal %d, citation %d: the quote must be 1 to 512 bytes of text", n, j+1)
 			}
 			if !strings.Contains(source, citation.Quote) {
-				return nil, fmt.Errorf("dreamer: proposal %d, citation %d: the quote is not an exact excerpt of %s %d", n, j+1, citation.Kind, citation.ID)
+				return nil, dreamerValidation(dreamerCategoryQuoteMismatch, "dreamer: proposal %d, citation %d: the quote is not an exact excerpt of %s %d", n, j+1, citation.Kind, citation.ID)
 			}
 			cited[key] = true
 			hasActivity = hasActivity || citation.Kind == "activity"
 		}
 		if proposal.Kind != "relation" && (proposal.Relation != "" || proposal.FromFactID != 0 || proposal.ToFactID != 0) {
-			return nil, fmt.Errorf("dreamer: proposal %d: only a relation may have relation, from_fact_id or to_fact_id", n)
+			return nil, dreamerValidation(dreamerCategoryInvalidSchema, "dreamer: proposal %d: only a relation may have relation, from_fact_id or to_fact_id", n)
 		}
 		switch proposal.Kind {
 		case "candidate_fact":
 			if !hasActivity {
-				return nil, fmt.Errorf("dreamer: proposal %d: a candidate_fact must cite an activity", n)
+				return nil, dreamerValidation(dreamerCategoryCitationInvalid, "dreamer: proposal %d: a candidate_fact must cite an activity", n)
 			}
 		case "advice":
 			if !hasActivity {
-				return nil, fmt.Errorf("dreamer: proposal %d: an advice must cite an activity", n)
+				return nil, dreamerValidation(dreamerCategoryCitationInvalid, "dreamer: proposal %d: an advice must cite an activity", n)
 			}
 			adviceCount++
 			if adviceCount > dreamerMaxAdvice {
-				return nil, fmt.Errorf("dreamer: proposal %d: at most %d advice items are allowed", n, dreamerMaxAdvice)
+				return nil, dreamerValidation(dreamerCategoryAdviceLimit, "dreamer: proposal %d: at most %d advice items are allowed", n, dreamerMaxAdvice)
 			}
 		case "relation":
 			if proposal.FromFactID == proposal.ToFactID ||
 				!cited[dreamerSourceKey{"fact", proposal.FromFactID}] || !cited[dreamerSourceKey{"fact", proposal.ToFactID}] {
-				return nil, fmt.Errorf("dreamer: proposal %d: a relation must cite both of its two distinct facts", n)
+				return nil, dreamerValidation(dreamerCategoryRelationInvalid, "dreamer: proposal %d: a relation must cite both of its two distinct facts", n)
 			}
 			switch proposal.Relation {
 			case "supports", "contradicts", "duplicates", "supersedes":
 			default:
-				return nil, fmt.Errorf("dreamer: proposal %d: relation must be supports, contradicts, duplicates or supersedes", n)
+				return nil, dreamerValidation(dreamerCategoryRelationInvalid, "dreamer: proposal %d: relation must be supports, contradicts, duplicates or supersedes", n)
 			}
 		default:
-			return nil, fmt.Errorf("dreamer: proposal %d: kind must be candidate_fact, relation or advice", n)
+			return nil, dreamerValidation(dreamerCategoryInvalidSchema, "dreamer: proposal %d: kind must be candidate_fact, relation or advice", n)
 		}
 	}
 	return *body.Proposals, nil

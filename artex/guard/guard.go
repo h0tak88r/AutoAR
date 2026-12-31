@@ -8,6 +8,7 @@
 package guard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
@@ -103,6 +105,9 @@ func WithAdvisor(ctx context.Context, a Advisor) context.Context {
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	if hasAmbiguousToolInput(ev.ToolName, ev.Input) {
+		return g.block(ev.ToolName, systemBlockMessage("tool input contains duplicate or case-colliding JSON keys"), cmd)
+	}
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
 	began := res.Decision != "block"
@@ -218,24 +223,93 @@ func (g *Guard) gateScope(ctx context.Context) (intercept.TargetScope, bool) {
 //
 // decided is set when the call that passes was decided by a rule, the judge or
 // a person (an allow, an answered ask, an approved target request).
+// hasAmbiguousToolInput reports whether the tool call's top-level JSON object
+// (or the unwrapped params object of ExecuteExtraTool) defines duplicate keys
+// or two keys that collide under case-insensitive matching (strings.EqualFold).
+// Rejecting ambiguous top-level keys ensures the guard, intercept rules, risk
+// scorer, approval UI, and Go struct-decoding tool handlers all read the same
+// fields.
+func hasAmbiguousToolInput(toolName string, input []byte) bool {
+	if hasAmbiguousTopLevelJSONKeys(input) {
+		return true
+	}
+	if _, innerInput, wrapped := intercept.UnwrapExtraTool(toolName, input); wrapped {
+		return hasAmbiguousTopLevelJSONKeys(innerInput)
+	}
+	return false
+}
+
+func hasAmbiguousTopLevelJSONKeys(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return false
+	}
+	seen := make(map[string]struct{}, 8)
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return false
+		}
+		folded := foldKey(key)
+		if _, dup := seen[folded]; dup {
+			return true
+		}
+		seen[folded] = struct{}{}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return false
+		}
+	}
+	return false
+}
+
+// foldKey returns the canonical case-folded form of s. Each rune maps to the
+// smallest member of its unicode.SimpleFold orbit, so keys are equal under
+// strings.EqualFold exactly when their folded forms are equal.
+func foldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < m {
+				m = f
+			}
+		}
+		b.WriteRune(m)
+	}
+	return b.String()
+}
+
 func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, decided *bool) hook.Result {
+	// The hook sees ExecuteExtraTool for every deferred custom tool and every MCP
+	// tool; the inner name is what actually runs. Unwrap up front so both the
+	// target-only built-in deny floor and the full rule / persistence paths
+	// inspect the real inner call as well as the wrapper.
+	innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input)
 	if g.targetOnly && g.interceptor != nil {
-		// The planner and the main agent run Bash too (#124, F11): the built-in
-		// deny rules apply to them, before the target gate. User rules and the
-		// judge stay with the full guard.
-		if dec, ok := g.interceptor.MatchBuiltin(ev.ToolName, ev.Input); ok {
+		// The planner and the main agent run Bash and deferred tools too (#124,
+		// F11): the built-in deny rules apply to them, before the target gate.
+		// User rules and the judge stay with the full guard.
+		if dec, matchedTool, matchedInput, ok := g.interceptor.MatchBuiltinCall(ev.ToolName, ev.Input); ok {
 			ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
-			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, matchedTool, matchedInput, "denied")
 			return g.block(ev.ToolName, systemBlockMessage(dec.Message), cmd)
 		}
 	}
 	scope, gated := g.gateScope(ctx)
-	// The hook sees ExecuteExtraTool for every deferred custom tool and every MCP
-	// tool; the inner name is what actually runs. The rules and the persistence
-	// approval must decide on that real call. The wrapper's entry in the tool
-	// scope covers everything it dispatches, so a rule keyed on the inner name
-	// applies even when the inner name is not listed separately.
-	innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input)
 	rules := !g.targetOnly && g.interceptor != nil && g.interceptor.IsToolEnabled(ev.ToolName)
 	innerRules := !g.targetOnly && g.interceptor != nil && wrapped &&
 		(g.interceptor.IsToolEnabled(ev.ToolName) || g.interceptor.IsToolEnabled(innerTool))
@@ -284,12 +358,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		dec, ok := g.interceptor.Match(ev.ToolName, ev.Input)
 		d.consider(dec, ev.ToolName, ev.Input, ok)
 	}
-	judged := rules
-	if innerRules && intercept.DeferrableBuiltin(innerTool) {
-		// A built-in tool is judged when the operator put it under the rules, no
-		// matter whether its schema is deferred.
-		judged = g.interceptor.IsToolEnabled(innerTool)
-	}
+	judged := shouldJudgeFallback(rules, innerRules, innerTool, g.interceptor.IsToolEnabled)
 	if judged && !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
 		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
 		// or unwired, keep current behavior and allow. Tools that own their
@@ -343,6 +412,21 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		}
 	}
 	return hook.Result{}
+}
+
+// shouldJudgeFallback reports whether an unmatched call in applyIntercept runs
+// the LLM fallback judge. No-target deferrable built-ins follow their own
+// enabled-tools setting (preserving direct-call parity); target-bearing
+// deferrable built-ins keep the wrapper's fallback judge and also run when the
+// inner tool itself is enabled under the rules.
+func shouldJudgeFallback(rules, innerRules bool, innerTool string, isEnabled func(string) bool) bool {
+	if innerRules && intercept.DeferrableNoTargetBuiltin(innerTool) {
+		return isEnabled(innerTool)
+	}
+	if innerRules && intercept.DeferrableBuiltin(innerTool) {
+		return rules || isEnabled(innerTool)
+	}
+	return rules
 }
 
 // actionRank orders a rule action by how restrictive it is.

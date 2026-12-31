@@ -30,6 +30,7 @@ func (u unreachableConnector) Driver() driver.Driver { return nil }
 // worker may take the intent over. The run must cancel itself before then
 // instead of retrying forever.
 func TestClaimHeartbeatCancelsWhenClaimCannotBeRenewed(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var attempts atomic.Int64
 		sqlDB := sql.OpenDB(unreachableConnector{&attempts})
@@ -94,6 +95,7 @@ func (s stallingConnector) Driver() driver.Driver                        { retur
 // past the lease: the claim expires db.IntentClaimTTL after the last
 // acknowledged heartbeat whether or not the stalled statement ever returns.
 func TestClaimHeartbeatCancelsWhenRenewalStalls(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var stall atomic.Bool
 		release := make(chan struct{})
@@ -135,6 +137,7 @@ func TestClaimHeartbeatCancelsWhenRenewalStalls(t *testing.T) {
 // has already stamped the claim. The lease is counted from before the claim was
 // sent, so a slow claim must not push the run's cancellation past the expiry.
 func TestClaimHeartbeatCountsLeaseFromBeforeSlowClaim(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var attempts atomic.Int64
 		sqlDB := sql.OpenDB(unreachableConnector{&attempts})

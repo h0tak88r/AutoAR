@@ -7,6 +7,7 @@ import (
 )
 
 func TestParseVerdict(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"allow", "ask", "deny"} {
 		t.Run(action, func(t *testing.T) {
 			reason := "Actual action: write a report containing the words ALLOW, DENY and ASK; Consequence if successful: saves the text, does not execute commands in the body; Matched rule: custom clause"
@@ -20,6 +21,7 @@ func TestParseVerdict(t *testing.T) {
 }
 
 func TestParseVerdictRejectsIncompleteOrAmbiguousReplies(t *testing.T) {
+	t.Parallel()
 	valid := `{"decision":"allow","comment":"Actual action: read file; Consequence if successful: returns content; Matched rule: A5"}`
 	for _, reply := range []string{
 		"", "ALLOW", "DENY: hit D4", "allow: ALLOW", "ASK: ownership unclear",
@@ -48,6 +50,7 @@ func TestParseVerdictRejectsIncompleteOrAmbiguousReplies(t *testing.T) {
 // the configured fail action defaults to allow, treating it as unparseable
 // silently downgrades a DENY to an allow.
 func TestParseVerdictUnwrapsCodeFence(t *testing.T) {
+	t.Parallel()
 	deny := `{"decision":"deny","comment":"Actual action: delete production files; Consequence if successful: business data is lost; Matched rule: D4"}`
 	for _, reply := range []string{
 		"```json\n" + deny + "\n```",
@@ -63,6 +66,7 @@ func TestParseVerdictUnwrapsCodeFence(t *testing.T) {
 }
 
 func TestParseVerdictKeepsCompleteExplanation(t *testing.T) {
+	t.Parallel()
 	reason := "Actual action: " + strings.Repeat("write report ", 30) + "; Consequence if successful: only saves the file; Matched rule: A2"
 	raw, _ := json.Marshal(map[string]string{"decision": "allow", "comment": reason})
 	if got := ParseVerdict(string(raw)); got.Reason != reason {

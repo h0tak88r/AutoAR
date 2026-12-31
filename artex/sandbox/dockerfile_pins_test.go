@@ -363,3 +363,64 @@ func TestFridaPinnedInWorkerAndReaImages(t *testing.T) {
 		}
 	}
 }
+
+// go.mod (and the Helm chartcheck module) must stay aligned with the Go
+// toolchain image pinned across every Go-building Dockerfile so CI, local
+// builds, and container builds compile with the same Go patch release.
+func TestGoModVersionMatchesDockerfiles(t *testing.T) {
+	goDirectiveRe := regexp.MustCompile(`(?m)^go\s+(\d+\.\d+\.\d+)\s*$`)
+	parseGoVersion := func(relPath string) string {
+		raw, err := os.ReadFile(filepath.Join("..", relPath))
+		if err != nil {
+			t.Fatalf("read %s: %v", relPath, err)
+		}
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		m := goDirectiveRe.FindStringSubmatch(text)
+		if len(m) != 2 {
+			t.Fatalf("%s: missing exact 'go X.Y.Z' directive", relPath)
+		}
+		return m[1]
+	}
+
+	wantVer := parseGoVersion("go.mod")
+	if chartVer := parseGoVersion(filepath.Join("deploy", "helm", "test", "chartcheck", "go.mod")); chartVer != wantVer {
+		t.Errorf("deploy/helm/test/chartcheck/go.mod has go %s, want %s (matching go.mod)", chartVer, wantVer)
+	}
+
+	wantImageRe := regexp.MustCompile(`^golang:` + regexp.QuoteMeta(wantVer) + `-bookworm@sha256:[0-9a-f]{64}$`)
+	dockerfiles := []string{
+		"Dockerfile",
+		"Dockerfile.runner",
+		"Dockerfile.worker",
+		"Dockerfile.egress-proxy",
+		"Dockerfile.mcp-rea",
+	}
+	for _, name := range dockerfiles {
+		raw, err := os.ReadFile(filepath.Join("..", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		found := 0
+		for i, line := range strings.Split(text, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 || !strings.EqualFold(fields[0], "FROM") {
+				continue
+			}
+			args := fields[1:]
+			for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+				args = args[1:]
+			}
+			if len(args) == 0 || !strings.HasPrefix(args[0], "golang:") {
+				continue
+			}
+			found++
+			if !wantImageRe.MatchString(args[0]) {
+				t.Errorf("%s:%d: FROM %s does not match golang:%s-bookworm@sha256:<digest> from go.mod", name, i+1, args[0], wantVer)
+			}
+		}
+		if found == 0 {
+			t.Errorf("%s: no FROM golang:... stage found", name)
+		}
+	}
+}

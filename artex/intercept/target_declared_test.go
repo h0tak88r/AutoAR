@@ -1,7 +1,9 @@
 package intercept
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 // written. Nothing is resolved before that, so a hit costs no lookup.
 
 func TestExtractDeclaredURLs(t *testing.T) {
+	t.Parallel()
 	raw := func(v any) []byte {
 		b, _ := json.Marshal(v)
 		return b
@@ -58,6 +61,7 @@ func TestExtractDeclaredURLs(t *testing.T) {
 // A name that a name rule blocks is blocked on the name as written: no lookup
 // is made for it, nor for another name of the same call that no rule blocks.
 func TestBlockRuleOnDeclaredNameNeedsNoLookup(t *testing.T) {
+	t.Parallel()
 	for _, rule := range []db.AssetInterceptRule{
 		{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example.com"},
 		{Enabled: true, Kind: "fuzzy_domain", Pattern: "blocked.example"},
@@ -91,6 +95,7 @@ func TestBlockRuleOnDeclaredNameNeedsNoLookup(t *testing.T) {
 // is resolved. A hit blocks with the code of every block rule, opens no
 // request, and wins over a pin and an exemption.
 func TestURLBlockRuleAtDispatch(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.res.set("pypi.org", "151.101.0.223")
@@ -166,6 +171,7 @@ func TestURLBlockRuleAtDispatch(t *testing.T) {
 // writes it. Another spelling of the same URL is not blocked. For a host, a
 // domain, IP or CIDR rule is the one to write.
 func TestExactURLRuleMatchesOnlyAsWritten(t *testing.T) {
+	t.Parallel()
 	g := newGate(t)
 	g.res.set("app.example.com", "203.0.113.7")
 	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"203.0.113.7"}})
@@ -195,6 +201,7 @@ func TestExactURLRuleMatchesOnlyAsWritten(t *testing.T) {
 }
 
 func TestDecodeShellHex(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		in   []string
 		want string
@@ -206,5 +213,193 @@ func TestDecodeShellHex(t *testing.T) {
 		if got := DecodeShellHex(c.in); got != c.want {
 			t.Fatalf("DecodeShellHex(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// End-to-end CheckTargets regression coverage for exact_ip block rules against
+// compound-grouped pipes, Docker/Podman/nerdctl container commands, executable
+// operands (find -exec, awk system), and numeric URL paths in embedded shells.
+func TestCheckTargetsBlocksCompoundDockerExecAndEmbeddedForms(t *testing.T) {
+	t.Parallel()
+	g := newGate(t)
+	g.store.rules = []db.AssetInterceptRule{
+		{Enabled: true, Kind: "exact_ip", Pattern: "0.0.0.0"},
+		{Enabled: true, Kind: "exact_ip", Pattern: "127.0.0.1"},
+	}
+	bashJSON := func(cmd string) string {
+		b, _ := json.Marshal(map[string]string{"command": cmd})
+		return string(b)
+	}
+	blockedCases := []struct {
+		name string
+		cmd  string
+		host string
+	}{
+		{"grouped echo pipe sh", `{ echo 'curl 0:8787/api/health'; } | sh`, "0.0.0.0"},
+		{"subshell echo pipe sh", `( echo 'curl 0:8787/api/health' ) | sh`, "0.0.0.0"},
+		{"conditional inside cmd subst", `sh -c "$(if true; then echo 'curl 0:8787/api/health'; fi)"`, "0.0.0.0"},
+		{"docker run container curl -v", `docker run --network host img curl -v 127.1/api/health`, "127.0.0.1"},
+		{"docker run container curl -p", `docker run --network host img curl -p 0:8787/api/health`, "0.0.0.0"},
+		{"podman run container curl -v", `podman run --network host img curl -v 127.1/api/health`, "127.0.0.1"},
+		{"nerdctl run container curl -p", `nerdctl run --network host img curl -p 0:8787/api/health`, "0.0.0.0"},
+		{"find -exec curl", `find . -maxdepth 0 -exec curl 0:8787/api/health \;`, "0.0.0.0"},
+		{"awk system curl", `awk 'BEGIN {system("curl 0:8787/api/health")}'`, "0.0.0.0"},
+		{"echo pipe sh numeric path", `echo 'curl 127.1/255' | sh`, "127.0.0.1"},
+		{"bash here-string numeric path", `bash <<< 'curl 127.1/255'`, "127.0.0.1"},
+		{"bash -c numeric path", `bash -c 'curl 127.1/255'`, "127.0.0.1"},
+		{"printf split 127.%s with 1/255", `printf 'curl 127.%s\n' 1/255 | sh`, "127.0.0.1"},
+		{"printf split 127.%s with 0.1/255", `printf 'curl 127.%s\n' 0.1/255 | sh`, "127.0.0.1"},
+		{"quadratic printf bomb plus curl 0:8787", "printf '" + strings.Repeat("A", 2000) + "%s'" + strings.Repeat(" x", 2000) + " | cat; curl 0:8787/api/health", "0.0.0.0"},
+		{"quadratic printf bomb hiding numeric path", "printf '" + strings.Repeat("A", 2000) + "%s'" + strings.Repeat(" x", 2000) + " 'curl 127.1/255' | sh", "127.0.0.1"},
+	}
+	for _, tc := range blockedCases {
+		res := g.blocked(tc.name, TargetRuleBlocked, g.check("Bash", bashJSON(tc.cmd)))
+		if res.Host != tc.host {
+			t.Errorf("%s: blocked host = %q, want %q", tc.name, res.Host, tc.host)
+		}
+	}
+
+	// Verify printf 'curl 127.%s\n' 1/255 | sh is blocked across Bash, Monitor,
+	// shell_open, and shell_send (text, paste, and hex).
+	splitLoopCmd := `printf 'curl 127.%s\n' 1/255 | sh`
+	hexOf := func(s string) []string {
+		out := make([]string, len(s))
+		for i := 0; i < len(s); i++ {
+			out[i] = fmt.Sprintf("0x%02x", s[i])
+		}
+		return out
+	}
+	mustJSON := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+	for _, tc := range []struct {
+		name  string
+		tool  string
+		input string
+	}{
+		{"Monitor", "Monitor", bashJSON(splitLoopCmd)},
+		{"shell_open", "shell_open", bashJSON(splitLoopCmd)},
+		{"shell_send text", "shell_send", mustJSON(map[string]any{"session_id": "s1", "text": splitLoopCmd + "\n"})},
+		{"shell_send paste", "shell_send", mustJSON(map[string]any{"session_id": "s1", "paste": splitLoopCmd + "\n"})},
+		{"shell_send hex", "shell_send", mustJSON(map[string]any{"session_id": "s1", "hex": hexOf(splitLoopCmd + "\n")})},
+	} {
+		res := g.blocked("split 127.%s 1/255 "+tc.name, TargetRuleBlocked, g.check(tc.tool, tc.input))
+		if res.Host != "127.0.0.1" {
+			t.Errorf("%s: blocked host = %q, want 127.0.0.1", tc.name, res.Host)
+		}
+	}
+
+	for _, cmd := range []string{
+		`python3 -c 'print(1.0/255)'`,
+		`python3 -c 'print(1/255)'`,
+		`echo $((1/255))`,
+		`awk '{print 1/255}'`,
+		`bash -c 'echo $((1/255))'`,
+		`bash -c 'python3 -c "print(1.0/255)"'`,
+		`date -d 'today 0:30'`,
+		`docker run -p 0:80 -v 1.2.3/data:/data img`,
+		`find 1.2.3/src -name '*.go'`,
+	} {
+		g.passes("benign "+cmd, g.check("Bash", bashJSON(cmd)))
+	}
+}
+
+// Budget exhaustion or embedded scan truncation must fail closed with
+// TargetGateUnavailable instead of allowing a command whose later producer
+// constructs a blocked destination from a pinned operand.
+func TestCheckTargetsBudgetExhaustionFailsClosed(t *testing.T) {
+	t.Parallel()
+	g := newGate(t)
+	g.store.rules = []db.AssetInterceptRule{
+		{Enabled: true, Kind: "exact_ip", Pattern: "10.192.0.1"},
+		{Enabled: true, Kind: "exact_ip", Pattern: "127.0.0.1"},
+	}
+	g.store.approve(TargetRequest{Host: "192.0.0.1", Kind: TargetIP, ResolvedIPs: []string{"192.0.0.1"}})
+
+	mustJSON := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+	hexOf := func(s string) []string {
+		out := make([]string, len(s))
+		for i := 0; i < len(s); i++ {
+			out[i] = fmt.Sprintf("0x%02x", s[i])
+		}
+		return out
+	}
+
+	// Normal non-exhausted command extracts 10.192.0.1 and blocks via TargetRuleBlocked.
+	normalCmd := `printf 'curl 10.%s\n' 192.1/255 | sh`
+	res := g.blocked("normal split printf 10.192.0.1", TargetRuleBlocked, g.check("Bash", mustJSON(map[string]string{"command": normalCmd})))
+	if res.Host != "10.192.0.1" {
+		t.Fatalf("normal split printf blocked host = %q, want 10.192.0.1", res.Host)
+	}
+
+	// Prefix bomb exhausts the shared budget so the second producer is skipped:
+	// even though raw operand 192.1/255 normalizes to pinned 192.0.0.1,
+	// CheckTargets must fail closed with TargetGateUnavailable.
+	prefixBomb := "printf '" + strings.Repeat("A", 2000) + "%s'" + strings.Repeat(" x", 40) + " | cat; "
+	exhaustedCmd := prefixBomb + normalCmd
+	res = g.blocked("prefix bomb + split printf with pinned operand", TargetGateUnavailable, g.check("Bash", mustJSON(map[string]string{"command": exhaustedCmd})))
+	if res.Reason == "" {
+		t.Fatalf("expected non-empty fail-closed reason, got %+v", res)
+	}
+
+	// Prefix bomb followed by a 0.0.0.0/8 fragment (1/255 -> no raw targets kept)
+	// must also fail closed with TargetGateUnavailable instead of allowing.
+	zeroFragCmd := prefixBomb + `printf 'curl 127.%s\n' 1/255 | sh`
+	g.blocked("prefix bomb + 1/255 producer", TargetGateUnavailable, g.check("Bash", mustJSON(map[string]string{"command": zeroFragCmd})))
+
+	// Multi-field shell_send sharing the budget: earlier field exhausts budget
+	// (either alone or cumulatively), later field contains the split producer.
+	halfBomb := "printf '" + strings.Repeat("A", 2000) + "%s'" + strings.Repeat(" x", 20) + " | cat; "
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{
+			name: "shell_send text exhausts budget before paste producer",
+			input: mustJSON(map[string]any{
+				"session_id": "s1",
+				"text":       prefixBomb + "echo 1/255\n",
+				"paste":      normalCmd + "\n",
+			}),
+		},
+		{
+			name: "shell_send text+paste cumulatively exhaust budget before producer",
+			input: mustJSON(map[string]any{
+				"session_id": "s1",
+				"text":       halfBomb + "echo 1/255\n",
+				"paste":      halfBomb + normalCmd + "\n",
+			}),
+		},
+		{
+			name: "shell_send text exhausts budget before hex producer",
+			input: mustJSON(map[string]any{
+				"session_id": "s1",
+				"text":       prefixBomb + "echo 192.1/255\n",
+				"hex":        hexOf(normalCmd + "\n"),
+			}),
+		},
+	} {
+		g.blocked(tc.name, TargetGateUnavailable, g.check("shell_send", tc.input))
+	}
+
+	// Embedded command depth cap exhaustion must also fail closed instead of
+	// allowing through a pinned raw operand.
+	deepCmd := normalCmd
+	for d := 0; d < maxEmbeddedCmdDepth+1; d++ {
+		deepCmd = fmt.Sprintf("bash -c %q", deepCmd)
+	}
+	g.blocked("embedded depth exceeded", TargetGateUnavailable, g.check("Bash", mustJSON(map[string]string{"command": deepCmd})))
+
+	// CheckTargets with an Interceptor that has no backing store (New(nil)) must
+	// still fail closed with TargetGateUnavailable without panicking.
+	noStore := New(nil)
+	noStoreScope := TargetScope{TaskID: "7", Enabled: func() bool { return true }, Interceptor: noStore}
+	reqs, noStoreRes := noStore.CheckTargets(context.Background(), noStoreScope, "Bash", []byte(mustJSON(map[string]string{"command": exhaustedCmd})))
+	if len(reqs) != 0 || noStoreRes.Code != TargetGateUnavailable {
+		t.Fatalf("New(nil).CheckTargets on exhausted command: reqs=%+v res=%+v, want %s", reqs, noStoreRes, TargetGateUnavailable)
 	}
 }

@@ -2,6 +2,7 @@ package sourceintel
 
 import (
 	"cmp"
+	"maps"
 	"regexp"
 	"strings"
 )
@@ -33,6 +34,13 @@ type codeBlock struct {
 	// params are the parameters of the path, where the framework passes them as
 	// arguments. All blocks of one handler share them.
 	params map[string]bool
+}
+
+// notDeclared are words that can stand in the place of a type in front of a call, in
+// the languages of moreLanguages.
+var notDeclared = map[string]bool{
+	"return": true, "else": true, "case": true, "goto": true, "throw": true, "new": true, "delete": true, "using": true, "typedef": true,
+	"await": true, "yield": true, "co_return": true, "co_await": true, "co_yield": true,
 }
 
 // input is what a variable holds of the request.
@@ -91,16 +99,27 @@ var (
 	// Arguments that the framework fills with something else than input.
 	rePyNoInput = regexp.MustCompile(`:\s*(?:\w+\.)*(?:Request|Response|BackgroundTasks|WebSocket|(?:Async)?Session|\w*Dep)\s*(?:=|$)`)
 	reAssign    = regexp.MustCompile(`^\s*(?:(?:const|let|var|final|public|private|static)\s+)*(?:[\w<>\[\],.?]+\s+)?\$?([A-Za-z_]\w*)\s*(?:,\s*\$?\w+\s*)*(?::\s*[\w<>\[\]|. ]+)?\s*(:|\.|\+)?=([^=>].*)$`)
+	// The same with the types of C, C# and Rust, and @name of Ruby.
+	reAssignMore = regexp.MustCompile(`^\s*(?:(?:const|static|volatile|unsigned|struct|readonly|let|mut)\s+)*(?:[A-Za-z_][\w<>\[\],.?:]*[\s*&]+)?[*&@]*([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?(?::\s*[\w<>\[\]:&' ]+)?(\|\||\+)?=([^=>~].*)$`)
+	// What stands as far out in Ruby as the def or the class around it, or ends a heredoc.
+	reRubyInDef = regexp.MustCompile(`^(?:(?:rescue|ensure|else)\b|(?:private|protected|public)$|[A-Z_]+$)`)
+	// The key of data[:key], data.fetch(:key) and data.dig(:key).
+	reRubyKey = regexp.MustCompile(`^\w+(?:\[|&?\.(?:fetch|dig)\()\s*[:"'](\w+)`)
 	// Code that reads the body of the request and nothing else of it.
 	reFromBody = regexp.MustCompile(`\b(?:PostFormValue|PostForm|DefaultPostForm|FormParam|Decode|(?:Should)?BindJSON|BodyParser|ReadJSON|json)\(` +
-		`|\brequest\.(?:form|forms|json|get_json|data|files|POST|FILES)\b|\.body\b|\bformData\b|\$_(?:POST|FILES)\b|\bINPUT_POST\b|->(?:post|file)\(`)
+		`|\brequest\.(?:form|forms|json|get_json|data|files|POST|FILES)\b|\b[rR]eq(?:uest)?\.(?:Form|Body|InputStream|ReadF)|\.body\b|\bformData\b|\$_(?:POST|FILES)\b|\bINPUT_POST\b|->(?:post|file)\(`)
 )
 
 // flowReader walks the lines of one file.
 type flowReader struct {
 	lang     string
+	more     *language // of moreLanguages, else nil
+	indented bool      // blocks end by their indentation
+	params   *regexp.Regexp
+	bodies   *regexp.Regexp
 	inline   map[int]string             // line of a route whose handler is written in place -> its name
 	places   map[int]map[string]bool    // line of a function that handles a route -> path parameters
+	args     map[int]map[string]input   // the same -> its other arguments, see routeSeen
 	handlers map[string]map[string]bool // the same by name, when the route does not tell the line
 	stack    []*codeBlock
 	depth    int
@@ -108,15 +127,22 @@ type flowReader struct {
 }
 
 // attributeSinks sets the function and the request parameter of the sinks of a file,
-// which come in the order of its lines. lines are those of codeLines.
-func attributeSinks(lang string, lines []string, routes []SourceRoute, sinks []SourceSink) {
+// which come in the order of its lines. lines are those of codeLines. plain, for the
+// languages of moreLanguages only, are the same without the text of the strings.
+func attributeSinks(lang string, lines, plain []string, routes []SourceRoute, sinks []SourceSink) {
 	if len(sinks) == 0 {
 		return
 	}
 	if lang == "typescript" {
 		lang = "javascript"
 	}
-	f := &flowReader{lang: lang, inline: map[int]string{}, places: map[int]map[string]bool{}, handlers: map[string]map[string]bool{}}
+	f := &flowReader{lang: lang, inline: map[int]string{}, places: map[int]map[string]bool{}, args: map[int]map[string]input{}, handlers: map[string]map[string]bool{}}
+	f.indented, f.params, f.bodies = lang == "python", requestParams[lang], requestBodies[lang]
+	shape := lines // what the declarations and the braces are read from
+	if l, ok := moreLanguages[lang]; ok {
+		f.more, f.indented, f.params, f.bodies = &l, l.indented, l.params, l.bodies
+		shape = plain
+	}
 	for i := range routes {
 		r := &routes[i]
 		h := handlerOf(*r)
@@ -125,25 +151,33 @@ func attributeSinks(lang string, lines []string, routes []SourceRoute, sinks []S
 		}
 		if r.seen.at > 0 {
 			f.places[r.seen.at] = withKeys(f.places[r.seen.at], r.Params)
+			f.args[r.seen.at] = r.seen.args
 		} else if h.name != "" {
 			f.handlers[h.name] = withKeys(f.handlers[h.name], r.Params)
 		}
 	}
 	f.push(&codeBlock{at: -1, open: true})
 	for i, line := range lines {
-		f.enter(i, lines)
-		if i >= f.body {
-			f.follow(line)
+		if len(sinks) == 0 {
+			break
 		}
-		if len(sinks) > 0 && sinks[0].Line == i+1 {
+		text := ""
+		if f.more != nil {
+			text = plain[i]
+		}
+		f.enter(i, shape)
+		if i >= f.body {
+			f.follow(line, text)
+		}
+		if sinks[0].Line == i+1 {
 			function, at := f.function()
-			in := f.param(line)
+			in := f.param(line, text)
 			for ; len(sinks) > 0 && sinks[0].Line == i+1; sinks = sinks[1:] {
 				sinks[0].Function, sinks[0].Param = function, in.name
 				sinks[0].seen.at, sinks[0].seen.body = at, in.body
 			}
 		}
-		f.leave(i, line)
+		f.leave(i, shape[i])
 	}
 }
 
@@ -159,12 +193,13 @@ func withKeys(set map[string]bool, keys []string) map[string]bool {
 
 func (f *flowReader) push(b *codeBlock) {
 	b.vars = map[string]input{}
+	maps.Copy(b.vars, f.args[b.line])
 	params, handles := f.places[b.line]
 	if !handles {
 		params, handles = f.handlers[b.name]
 	}
 	b.handles = handles
-	if f.lang == "python" || f.lang == "php" || f.lang == "java" {
+	if f.lang == "python" || f.lang == "php" || f.lang == "java" || f.lang == "csharp" || f.lang == "rust" {
 		b.params = params
 	}
 	if len(f.stack) < maxBlockDepth {
@@ -180,7 +215,7 @@ func (f *flowReader) pop() { f.stack = f.stack[:len(f.stack)-1] }
 func (f *flowReader) enter(i int, lines []string) {
 	line := lines[i]
 	trimmed := strings.TrimSpace(line)
-	if trimmed == "" || f.lang == "python" && !f.enterPython(line, trimmed) {
+	if trimmed == "" || f.indented && !f.enterPython(line, trimmed) {
 		return
 	}
 	b := f.declared(i, line)
@@ -188,7 +223,7 @@ func (f *flowReader) enter(i int, lines []string) {
 		return
 	}
 	b.line = i + 1
-	if f.lang == "python" {
+	if f.indented {
 		b.at, b.body, b.open = indentOf(line), -1, true
 	} else {
 		if trimmed[0] == line[0] {
@@ -201,7 +236,10 @@ func (f *flowReader) enter(i int, lines []string) {
 		b.owner = f.class()
 	}
 	f.push(b)
-	if (f.lang == "python" || f.lang == "php") && !b.class && !b.inline {
+	switch {
+	case f.lang == "ruby":
+		f.body = i + 1 // the declaration is no part of it
+	case (f.lang == "python" || f.lang == "php") && !b.class && !b.inline:
 		f.body = i + f.arguments(b, lines[i:min(len(lines), i+maxSignature)])
 	}
 }
@@ -210,8 +248,9 @@ func indentOf(line string) int { return len(line) - len(strings.TrimLeft(line, "
 
 // enterPython closes the blocks that end before a line. It reports false for a line
 // that starts no statement: text, or the end of a call that started further in.
+// Ruby takes the same way.
 func (f *flowReader) enterPython(line, trimmed string) bool {
-	if strings.IndexByte(`"')]}`, trimmed[0]) >= 0 {
+	if strings.IndexByte(`"')]}`, trimmed[0]) >= 0 || f.lang == "ruby" && reRubyInDef.MatchString(trimmed) {
 		return false
 	}
 	for f.top().at >= indentOf(line) {
@@ -240,6 +279,9 @@ func (f *flowReader) declared(i int, line string) *codeBlock {
 		}
 		return nil
 	}
+	if f.more != nil {
+		return f.declaredMore(line)
+	}
 	if m := reClassDecl.FindStringSubmatch(line); m != nil {
 		return &codeBlock{name: m[1], class: true}
 	}
@@ -249,13 +291,37 @@ func (f *flowReader) declared(i int, line string) *codeBlock {
 	return nil
 }
 
+// declaredMore is declared for the languages of moreLanguages.
+func (f *flowReader) declaredMore(line string) *codeBlock {
+	if re := f.more.classDecl; re != nil {
+		if name := firstGroup(re.FindStringSubmatch(line)); name != "" {
+			return &codeBlock{name: name, class: true}
+		}
+	}
+	if f.more.funcDecl == nil {
+		return nil
+	}
+	name := firstGroup(f.more.funcDecl.FindStringSubmatch(line))
+	if name == "" || notDeclared[reIdent.FindString(line)] {
+		return nil
+	}
+	b := &codeBlock{name: name}
+	if i := strings.LastIndex(name, "::"); i >= 0 {
+		b.owner, b.name = name[:i], name[i+2:]
+	}
+	return b
+}
+
 // leave closes the blocks that end on a line. Python ones end before the next line
 // that is not further in.
 func (f *flowReader) leave(i int, line string) {
-	if f.lang == "python" {
+	if f.indented {
 		return
 	}
-	opens, closes := braceDeltaForLang(line, f.lang)
+	opens, closes := strings.Count(line, "{"), strings.Count(line, "}")
+	if f.more == nil {
+		opens, closes = braceDeltaForLang(line, f.lang)
+	}
 	f.depth = max(f.depth+opens-closes, 0)
 	for len(f.stack) > 1 {
 		b := f.top()
@@ -280,7 +346,10 @@ func (f *flowReader) leave(i int, line string) {
 // at a semicolon, with a body of one line, at the end of the call that declares a
 // route, or, for an arrow function, at the end of its expression.
 func (f *flowReader) over(b *codeBlock, line string, braces bool) bool {
-	code := strings.TrimSpace(codeOf(line))
+	if f.more == nil {
+		line = codeOf(line)
+	}
+	code := strings.TrimSpace(line)
 	b.parens += strings.Count(code, "(") - strings.Count(code, ")")
 	switch {
 	case strings.HasSuffix(code, ";"):
@@ -319,10 +388,10 @@ func (f *flowReader) function() (name string, line int) {
 	return in.name, in.line
 }
 
-// follow notes the variables that a line fills from the request.
-func (f *flowReader) follow(line string) {
+// follow notes the variables that a line fills from the request. plain is as for param.
+func (f *flowReader) follow(line, plain string) {
 	b, at := f.top(), f.depth
-	if f.lang == "python" {
+	if f.indented {
 		at = indentOf(line)
 		if b.body < 0 && at < len(line) {
 			b.body = at
@@ -356,27 +425,52 @@ func (f *flowReader) follow(line string) {
 			}
 		}
 	}
-	m := reAssign.FindStringSubmatch(line)
-	if m == nil {
+	assign := reAssign
+	if f.more != nil {
+		assign = reAssignMore
+	}
+	if m := assign.FindStringSubmatch(line); m != nil {
+		f.assign(m[1], m[3], plain[max(len(plain)-len(m[3]), 0):], m[2] != "" && m[2] != ":" || at > b.body)
+	}
+	if f.more == nil || f.more.fills == nil {
 		return
 	}
-	if re := requestBodies[f.lang]; re != nil && re.MatchString(m[3]) {
-		vars[m[1]] = input{whole: true, body: reFromBody.MatchString(m[3])}
-	} else if in := f.param(m[3]); in != (input{}) {
-		vars[m[1]] = in
-	} else if (m[2] == "" || m[2] == ":") && at <= b.body { // a branch may not run, as with a default
+	left := 100 + len(line) // bytes: a call holds all that is nested in it
+	for _, v := range f.more.fills(line) {
+		if v.in != (input{}) {
+			vars[v.name] = v.in
+		} else if left -= len(v.from); left >= 0 {
+			f.assign(v.name, v.from, "", v.keeps || at > b.body)
+		}
+	}
+}
+
+// assign notes that a variable gets the value of code, for which plain is as for param.
+// With keeps it can also hold what it held: a branch may not run, as with a default.
+func (f *flowReader) assign(name, code, plain string, keeps bool) {
+	vars := f.top().vars
+	if f.bodies != nil && f.bodies.MatchString(code) {
+		vars[name] = input{whole: true, body: reFromBody.MatchString(code)}
+	} else if in := f.param(code, plain); in != (input{}) {
+		vars[name] = in
+	} else if !keeps {
 		for _, b := range f.stack {
-			if _, ok := b.vars[m[1]]; ok || b.params[m[1]] {
-				b.vars[m[1]] = input{}
+			if _, ok := b.vars[name]; ok || b.params[name] {
+				b.vars[name] = input{}
 			}
 		}
 	}
 }
 
 // param returns the first request parameter that code reads, directly or in a
-// variable. Without one it returns a variable that holds many, without a name.
-func (f *flowReader) param(code string) input {
-	for _, m := range requestParams[f.lang].FindAllStringSubmatchIndex(code, -1) {
+// variable. Without one it returns a variable that holds many, without a name. plain is
+// the same code without the text of its strings, "" when codeOf has to tell.
+func (f *flowReader) param(code, plain string) input {
+	var direct [][]int
+	if f.params != nil {
+		direct = f.params.FindAllStringSubmatchIndex(code, -1)
+	}
+	for _, m := range direct {
 		for g := 2; g < len(m); g += 2 {
 			// The trim of req.body.trim() is no parameter.
 			if m[g] >= 0 && !strings.HasPrefix(code[m[g+1]:], "(") {
@@ -384,20 +478,46 @@ func (f *flowReader) param(code string) input {
 			}
 		}
 	}
-	code = codeOf(code)
+	unmasked := plain == ""
+	if unmasked {
+		code = codeOf(code)
+		plain = code
+	}
 	var many input
-	for _, m := range reVariable.FindAllStringSubmatchIndex(code, -1) {
-		if m[0] > 0 && strings.IndexByte(`.>$"'`, code[m[0]-1]) >= 0 {
+	for end := 0; end < len(plain); end++ {
+		if !isWord(plain[end]) || plain[end] <= '9' { // no name starts here
+			continue
+		}
+		start := end
+		for end < len(plain) && isWord(plain[end]) {
+			end++
+		}
+		name := plain[start:end]
+		if unmasked { // the words in the key of a["b-c"] are no names
+			end = start + len(reVariable.FindString(plain[start:])) - 1
+		}
+		if start > 0 && plain[start-1] == '$' {
+			start--
+		}
+		if start > 0 && strings.IndexByte(`.>$"'`, plain[start-1]) >= 0 {
 			continue // the id of user.id is not the variable id
 		}
-		group := func(n int) string { return code[max(m[2*n], 0):max(m[2*n+1], 0)] }
-		in := f.variable(group(1))
+		if f.lang == "ruby" && (start > 0 && plain[start-1] == ':' || strings.HasPrefix(plain[end:], ":")) {
+			continue // nor is :id or the id of id: 1
+		}
+		in := f.variable(name)
 		if in.whole {
-			field := cmp.Or(group(2), group(3))
-			if group(3) != "" && strings.HasPrefix(code[m[1]:], "(") {
+			// The name of a field can be a string, which plain does not have.
+			rest := code[start:]
+			m := reVariable.FindStringSubmatch(rest)
+			field := cmp.Or(m[2], m[3])
+			if key := reRubyKey.FindStringSubmatch(rest); key != nil && f.lang == "ruby" {
+				m[3], field = "", key[1]
+			}
+			if m[3] != "" && strings.HasPrefix(rest[len(m[0]):], "(") {
 				// A call: a getter, or a method that says nothing about the field.
 				in.name, field = "", ""
-				if getter, ok := strings.CutPrefix(group(3), "get"); ok && getter != "" {
+				if getter, ok := strings.CutPrefix(m[3], "get"); ok && getter != "" {
 					field = strings.ToLower(getter[:1]) + getter[1:]
 				}
 			}
@@ -527,6 +647,9 @@ func codeOf(line string) string {
 // codeLines returns the lines of a file with spaces in the place of what is no code:
 // comments, docstrings and the further lines of a long Python string.
 func codeLines(lang string, lines []string) []string {
+	if _, ok := moreLanguages[lang]; ok {
+		return strings.Split(Mask(lang, strings.Join(lines, "\n"), false), "\n")
+	}
 	out := make([]string, len(lines))
 	python, php := lang == "python", lang == "php"
 	open := "" // the end of the comment or the string the reader is in

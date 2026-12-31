@@ -7,6 +7,7 @@ import (
 )
 
 func TestToolSchemaRequired(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{``, `{}`, `{"required":[]}`, `{"required":["x"," y "],"maximum":1e400}`} {
 		if err := ValidateToolSchemaRequired(json.RawMessage(raw)); err != nil {
 			t.Errorf("rejected %q: %v", raw, err)

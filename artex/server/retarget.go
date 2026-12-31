@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -13,10 +14,21 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
+// retargetCommittedError means the task was retargeted in PostgreSQL, but some
+// intents on the old host may still be active. The retarget must not be undone.
+type retargetCommittedError struct{ err error }
+
+func (e *retargetCommittedError) Error() string {
+	return "task retargeted; intents on the old host may still be active: " + e.err.Error()
+}
+
+func (e *retargetCommittedError) Unwrap() error { return e.err }
+
 // RetargetTask updates a task when the operator provisions a fresh target
 // instance with a new hostname/URL: updates tasks.goal, open goal payloads,
 // constraints, and task_scope, kills running/open stale intents targeting
-// oldHost, seeds the new URL, and wakes the planner.
+// oldHost, seeds the new URL, and wakes the planner. A failure to stop those
+// intents returns the result together with a retargetCommittedError.
 func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL string) (*db.RetargetResult, int, error) {
 	t, ok := s.m.Task(taskID)
 	if !ok {
@@ -31,17 +43,18 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 		return nil, 0, err
 	}
 	s.m.mu.Lock()
-	t.Goal = res.UpdatedGoal
+	t.setGoal(res.UpdatedGoal)
 	s.m.mu.Unlock()
 
 	// Kill running or open intents still targeting oldHost.
-	staleCount := 0
+	staleCount, failedCount := 0, 0
+	var staleErr, stopErr error
 	if t.Store != nil {
-		intents, _ := t.Store.ListByKind(db.KindIntent, 500)
+		intents, err := t.Store.ActiveIntents()
+		if err != nil {
+			staleErr = fmt.Errorf("read active intents: %w", err)
+		}
 		for _, in := range intents {
-			if in.State != "open" && in.State != "running" && in.State != "paused" {
-				continue
-			}
 			var p struct {
 				Summary string `json:"summary"`
 			}
@@ -49,24 +62,43 @@ func (s *Server) RetargetTask(ctx context.Context, taskID, oldHost, newBaseURL s
 			if !db.MentionsHost(p.Summary, res.OldHost) {
 				continue
 			}
-			if in.State == "running" && s.engine != nil {
-				_ = s.engine.KillWork(in.ID)
+			stopped, err := t.Store.StopActiveIntent(in.ID)
+			if s.engine != nil && (stopped || err != nil) {
+				_ = s.engine.KillWork(in.ID) // no-op unless a worker is running it
 			}
-			if err := t.Store.SetNodeState(in.ID, "stopped"); err == nil {
+			if err != nil {
+				if failedCount == 0 {
+					stopErr = fmt.Errorf("stop intent %d: %w", in.ID, err)
+				}
+				failedCount++
+			}
+			if stopped {
 				staleCount++
 			}
 		}
+		if failedCount > 1 {
+			stopErr = fmt.Errorf("%w (and %d more)", stopErr, failedCount-1)
+		}
+		staleErr = errors.Join(staleErr, stopErr)
 	}
 	s.seed(t, newBaseURL)
 	if s.engine != nil {
+		summary := fmt.Sprintf("Task retargeted from %s to %s (%d stale intent(s) stopped)", res.OldHost, res.NewHost, staleCount)
+		if staleErr != nil {
+			summary += "; other intents on the old host may still be active"
+		}
 		s.engine.emitActivity(t, db.Activity{
 			Worker:  "system",
 			Kind:    "text",
-			Summary: fmt.Sprintf("Task retargeted from %s to %s (%d stale intent(s) stopped)", res.OldHost, res.NewHost, staleCount),
+			Summary: summary,
 		})
 	}
 	t.Notify()
 	log.Printf("[retarget] task %s retargeted %s -> %s (stale_intents=%d)", taskID, res.OldHost, res.NewHost, staleCount)
+	if staleErr != nil {
+		log.Printf("[retarget] task %s: stop stale intents: %v", taskID, staleErr)
+		return res, staleCount, &retargetCommittedError{err: staleErr}
+	}
 	return res, staleCount, nil
 }
 
@@ -105,16 +137,21 @@ func (s *Server) retargetTaskHandler(w http.ResponseWriter, r *http.Request) {
 		defer s.engine.decInflight(id)
 	}
 	res, staleCount, err := s.RetargetTask(r.Context(), id, oldHost, newBaseURL)
-	if err != nil {
+	var committed *retargetCommittedError
+	if err != nil && !errors.As(err, &committed) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"task_id":       id,
 		"old_host":      res.OldHost,
 		"new_host":      res.NewHost,
 		"updated_goal":  res.UpdatedGoal,
 		"stale_intents": staleCount,
 		"retargeted":    res,
-	})
+	}
+	if committed != nil {
+		out["stale_intents_warning"] = committed.Error()
+	}
+	writeJSON(w, 200, out)
 }

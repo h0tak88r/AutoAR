@@ -12,15 +12,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// workerMemoryLimit starts one task against a fake Docker API and returns the
-// worker container's declared memory limit in bytes.
-func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
+// Use the same Docker network and container API for both profiles.
+func workerMemoryBackend(t *testing.T, cfg DockerConfig) (*DockerBackend, func() (int64, string)) {
 	t.Helper()
 	cfg.WorkspaceRoot = t.TempDir()
 	cfg.AuditRoot = t.TempDir()
 
 	var mu sync.Mutex
 	var got int64
+	var label string
+	createdNets := map[string]map[string]any{}
 	b := newFakeDockerBackendWithConfig(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
@@ -32,8 +33,23 @@ func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
 				"IPAM":   map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}}},
 			}})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/networks/"):
-			w.WriteHeader(http.StatusNotFound)
+			name := strings.TrimPrefix(r.URL.Path, "/networks/")
+			mu.Lock()
+			spec, ok := createdNets[name]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(spec)
 		case r.Method == http.MethodPost && r.URL.Path == "/networks/create":
+			var spec map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&spec)
+			if name, _ := spec["Name"].(string); name != "" {
+				mu.Lock()
+				createdNets[name] = spec
+				mu.Unlock()
+			}
 			_, _ = w.Write([]byte("{}"))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/connect"):
 			w.WriteHeader(http.StatusNoContent)
@@ -43,13 +59,14 @@ func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
 			name := r.URL.Query().Get("name")
 			if strings.HasPrefix(name, "artex-worker-") {
 				var spec struct {
+					Labels     map[string]string
 					HostConfig struct {
 						Memory int64
 					}
 				}
 				_ = json.NewDecoder(r.Body).Decode(&spec)
 				mu.Lock()
-				got = spec.HostConfig.Memory
+				got, label = spec.HostConfig.Memory, spec.Labels["artex.worker_memory_profile"]
 				mu.Unlock()
 				_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-1"})
 				return
@@ -62,11 +79,20 @@ func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
 		}
 	}))
 
+	return b, func() (int64, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return got, label
+	}
+}
+
+func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
+	t.Helper()
+	b, recorded := workerMemoryBackend(t, cfg)
 	if _, err := b.ensureTask(context.Background(), "t1", nil, nil, nil); err != nil {
 		t.Fatalf("ensureTask: %v", err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
+	got, _ := recorded()
 	return got
 }
 
@@ -109,5 +135,45 @@ func TestComposeWorkerMemory(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorkerMemoryProfileHeavyLimitLabelAndConflict(t *testing.T) {
+	b, recorded := workerMemoryBackend(t, DockerConfig{WorkerMemoryMiB: 4096, WorkerHeavyMemoryMiB: 6144})
+	tc := &taskContainers{taskID: "t1"}
+	b.tasks["t1"] = tc
+	if _, err := b.ensureTaskStateCaptureProfile(context.Background(), tc, nil, nil, nil, nil, nil, WorkerMemoryProfileHeavy); err != nil {
+		t.Fatalf("create heavy worker: %v", err)
+	}
+	mem, profile := recorded()
+	if mem != 6144<<20 || profile != "heavy" {
+		t.Fatalf("heavy worker memory=%d profile=%q", mem, profile)
+	}
+	if _, err := b.ensureTaskStateCaptureProfile(context.Background(), tc, nil, nil, nil, nil, nil, WorkerMemoryProfileStandard); err == nil || !strings.Contains(err.Error(), "memory profile") {
+		t.Fatalf("profile conflict error = %v", err)
+	}
+	if standard, heavy := b.WorkerMemoryProfiles(); standard != 4096 || heavy != 6144 {
+		t.Fatalf("WorkerMemoryProfiles = %d,%d", standard, heavy)
+	}
+	// Heavy disabled still refuses creating a new heavy worker.
+	bNoHeavy, _ := workerMemoryBackend(t, DockerConfig{WorkerMemoryMiB: 4096})
+	tc2 := &taskContainers{taskID: "t2"}
+	bNoHeavy.tasks["t2"] = tc2
+	if _, err := bNoHeavy.ensureTaskStateCaptureProfile(context.Background(), tc2, nil, nil, nil, nil, nil, WorkerMemoryProfileHeavy); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("disabled heavy error = %v", err)
+	}
+}
+
+func TestNormalizeWorkerMemoryProfile(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+		bad      bool
+	}{
+		{"", "standard", false}, {"standard", "standard", false}, {"HEAVY", "heavy", false}, {"bogus", "", true},
+	} {
+		got, err := NormalizeWorkerMemoryProfile(tc.in)
+		if tc.bad && err == nil || !tc.bad && (err != nil || string(got) != tc.want) {
+			t.Errorf("Normalize(%q) = %q, %v", tc.in, got, err)
+		}
 	}
 }

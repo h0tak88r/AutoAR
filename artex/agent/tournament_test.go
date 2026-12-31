@@ -23,6 +23,7 @@ import (
 )
 
 func TestBranchAngle(t *testing.T) {
+	t.Parallel()
 	intent := func(origin, payload string) *db.Node {
 		return &db.Node{ID: 5, Kind: db.KindIntent, Origin: origin, Payload: json.RawMessage(payload)}
 	}
@@ -77,6 +78,7 @@ func TestBranchAngle(t *testing.T) {
 }
 
 func TestPlannerSeesBranches(t *testing.T) {
+	t.Parallel()
 	row := func(origin, payload string) map[string]any {
 		return compactIntents([]*db.Node{{ID: 5, Kind: db.KindIntent, State: "open", Origin: origin, Payload: json.RawMessage(payload)}}, nil, nil)[0]
 	}
@@ -452,7 +454,7 @@ func newBranchLab(t *testing.T) *branchLab {
 		_, _ = d.DeleteFindingsByTask(task.ID)
 		_ = d.DeleteTask(task.ID)
 	})
-	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +522,7 @@ func (l *branchLab) report(t *testing.T, ctx context.Context, intent int64, clas
 	tools.SetTaskID(l.task)
 	tools.SetOwnerNode(intent)
 	tools.SetFindingRecorder(l)
-	tools.notifyFinding = func(int64, string) {}
+	tools.notifyFinding = func(int64, string, bool) {}
 	if l.known.FindingID != 0 {
 		tools.SetTriageClient(l)
 	}
@@ -950,7 +952,8 @@ func TestBindDuplicateTrafficUsesCommittedProofRoles(t *testing.T) {
 			ts.SetTaskID(7)
 			ts.SetOwnerNode(10)
 			ts.SetFindingRecorder(rec)
-			ts.SetNotifyFinding(func(int64, string) {})
+			var dupFlags []bool
+			ts.SetNotifyFinding(func(_ int64, _ string, dup bool) { dupFlags = append(dupFlags, dup) })
 
 			res := map[string]any{}
 			in := db.RecordFindingInput{IntentID: 10, VulnClass: "stored xss", Name: "Stored XSS", Summary: "Stored XSS on https://app.test/a"}
@@ -974,6 +977,9 @@ func TestBindDuplicateTrafficUsesCommittedProofRoles(t *testing.T) {
 			}
 			if got := ts.Writes().Findings; got != tc.wantWrites {
 				t.Errorf("writes.Findings = %d, want %d", got, tc.wantWrites)
+			}
+			if len(dupFlags) != 1 || !dupFlags[0] {
+				t.Errorf("notifyFinding duplicate flags = %v, want [true]", dupFlags)
 			}
 		})
 	}

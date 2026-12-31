@@ -14,6 +14,7 @@ import (
 // TestDeleteFinding verifies that deleting a finding removes both the findings
 // row and its originating exploration node (kind='finding').
 func TestValidFindingReportState(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{
 		FindingReportNone, FindingReportSubmitted, FindingReportAccepted,
 		FindingReportRejected, FindingReportDuplicate,

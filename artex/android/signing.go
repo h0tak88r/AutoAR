@@ -20,6 +20,7 @@ const (
 	maxSignatureFileBytes = 1 << 20
 	maxSigningBlockBytes  = 16 << 20
 	maxSigningCerts       = 8
+	maxScannedCerts       = 256
 	maxSigningCertBytes   = 64 << 10
 	maxV1SignatureFiles   = 16
 
@@ -66,29 +67,42 @@ func inspectSigning(apkPath string, files map[string]*zip.File) *SigningInfo {
 	info := &SigningInfo{Schemes: []string{}}
 	var certs [][]byte
 
-	hasSF := false
-	var blockFiles []string
+	sfBases := map[string]bool{}
+	var candidates []string
 	for name := range files {
 		if path.Dir(name) != "META-INF" {
 			continue
 		}
-		switch strings.ToUpper(path.Ext(name)) {
+		ext := path.Ext(name)
+		base := strings.ToUpper(strings.TrimSuffix(path.Base(name), ext))
+		if base == "" {
+			continue
+		}
+		switch strings.ToUpper(ext) {
 		case ".SF":
-			hasSF = true
+			sfBases[base] = true
 		case ".RSA", ".DSA", ".EC":
+			candidates = append(candidates, name)
+		}
+	}
+	var blockFiles []string
+	for _, name := range candidates {
+		base := strings.ToUpper(strings.TrimSuffix(path.Base(name), path.Ext(name)))
+		if sfBases[base] {
 			blockFiles = append(blockFiles, name)
 		}
 	}
 	sort.Strings(blockFiles)
-	if hasSF && len(blockFiles) > 0 {
+	if len(blockFiles) > 0 {
 		info.Schemes = append(info.Schemes, "v1")
 		for i, name := range blockFiles {
 			if i >= maxV1SignatureFiles {
 				info.CertificatesTruncated = true
 				break
 			}
-			data, err := readZipFile(files[name], maxSignatureFileBytes)
-			if err != nil {
+			data, err := readZipFile(files[name], maxSignatureFileBytes+1)
+			if err != nil || len(data) > maxSignatureFileBytes {
+				info.CertificatesTruncated = true
 				continue
 			}
 			found, cut := pkcs7Certificates(data)
@@ -100,7 +114,8 @@ func inspectSigning(apkPath string, files map[string]*zip.File) *SigningInfo {
 	block, unread := readSigningBlock(apkPath)
 	info.SigningBlockUnread = unread
 	if block != nil {
-		v2, v3, v31, blockCerts, cut := parseSigningBlock(block)
+		v2, v3, v31, blockCerts, cut, blockUnread := parseSigningBlockFull(block)
+		info.SigningBlockUnread = info.SigningBlockUnread || blockUnread
 		info.CertificatesTruncated = info.CertificatesTruncated || cut
 		if v2 {
 			info.Schemes = append(info.Schemes, "v2")
@@ -167,7 +182,7 @@ func pkcs7Certificates(der []byte) (out [][]byte, cut bool) {
 		return nil, false
 	}
 	var signed asn1.RawValue
-	if _, err := asn1.Unmarshal(wrapped.Bytes, &signed); err != nil || signed.Tag != asn1.TagSequence {
+	if _, err := asn1.Unmarshal(wrapped.Bytes, &signed); err != nil || signed.Class != asn1.ClassUniversal || signed.Tag != asn1.TagSequence {
 		return nil, false
 	}
 	fields := signed.Bytes
@@ -182,17 +197,34 @@ func pkcs7Certificates(der []byte) (out [][]byte, cut bool) {
 			continue
 		}
 		list := field.Bytes
+		seen := map[[32]byte]struct{}{}
+		scanned := 0
 		for len(list) > 0 {
 			var cert asn1.RawValue
 			after, err := asn1.Unmarshal(list, &cert)
 			if err != nil {
+				cut = true
 				break
 			}
 			list = after
-			if len(out) >= maxSigningCerts || len(cert.FullBytes) > maxSigningCertBytes {
+			scanned++
+			if scanned > maxScannedCerts {
+				cut = true
+				break
+			}
+			if len(cert.FullBytes) > maxSigningCertBytes {
 				cut = true
 				continue
 			}
+			sum := sha256.Sum256(cert.FullBytes)
+			if _, dup := seen[sum]; dup {
+				continue
+			}
+			if len(out) >= maxSigningCerts {
+				cut = true
+				continue
+			}
+			seen[sum] = struct{}{}
 			out = append(out, append([]byte(nil), cert.FullBytes...))
 		}
 		return out, cut
@@ -257,12 +289,21 @@ func readSigningBlock(apkPath string) (block []byte, unread bool) {
 	if blockSize < 24 || blockSize > uint64(cdOffset)-8 {
 		return nil, false
 	}
+	// Per AOSP ApkSigningBlockUtils, the leading uint64 size_of_block must match
+	// the trailing size_of_block before the block is recognized.
+	var lead [8]byte
+	if _, err := f.ReadAt(lead[:], cdOffset-int64(blockSize)-8); err != nil {
+		return nil, false
+	}
+	if binary.LittleEndian.Uint64(lead[:]) != blockSize {
+		return nil, false
+	}
 	if blockSize > maxSigningBlockBytes {
 		return nil, true
 	}
 	block = make([]byte, blockSize)
 	if _, err := f.ReadAt(block, cdOffset-int64(blockSize)); err != nil {
-		return nil, false
+		return nil, true
 	}
 	return block, false
 }
@@ -272,13 +313,19 @@ func readSigningBlock(apkPath string) (block []byte, unread bool) {
 // holds and the signer certificates of those schemes. cut is true when a limit
 // left a certificate out.
 func parseSigningBlock(block []byte) (v2, v3, v31 bool, certs [][]byte, cut bool) {
+	v2, v3, v31, certs, cut, _ = parseSigningBlockFull(block)
+	return v2, v3, v31, certs, cut
+}
+
+func parseSigningBlockFull(block []byte) (v2, v3, v31 bool, certs [][]byte, cut, unread bool) {
 	if len(block) < 24 {
-		return false, false, false, nil, false
+		return false, false, false, nil, false, true
 	}
 	pairs := block[:len(block)-24]
 	for len(pairs) >= 12 {
 		length := binary.LittleEndian.Uint64(pairs[:8])
 		if length < 4 || length > uint64(len(pairs)-8) {
+			unread = true
 			break
 		}
 		id := binary.LittleEndian.Uint32(pairs[8:12])
@@ -294,11 +341,15 @@ func parseSigningBlock(block []byte) (v2, v3, v31 bool, certs [][]byte, cut bool
 		default:
 			continue
 		}
-		found, more := signerCertificates(value)
+		found, more, bad := signerCertificatesFull(value)
 		certs = append(certs, found...)
 		cut = cut || more
+		unread = unread || bad
 	}
-	return v2, v3, v31, certs, cut
+	if len(pairs) > 0 && !unread {
+		unread = true
+	}
+	return v2, v3, v31, certs, cut, unread
 }
 
 // signerCertificates returns the certificates of every signer of one scheme
@@ -307,42 +358,71 @@ func parseSigningBlock(block []byte) (v2, v3, v31 bool, certs [][]byte, cut bool
 // data that holds the digests and then the certificates. cut is true when a
 // limit left a certificate out.
 func signerCertificates(value []byte) (out [][]byte, cut bool) {
+	out, cut, _ = signerCertificatesFull(value)
+	return out, cut
+}
+
+func signerCertificatesFull(value []byte) (out [][]byte, cut, unread bool) {
 	signers, ok := takeLengthPrefixed(&value)
 	if !ok {
-		return nil, false
+		return nil, false, true
 	}
+	if len(value) > 0 {
+		unread = true
+	}
+	seen := map[[32]byte]struct{}{}
+	scanned := 0
 	for len(signers) > 0 {
 		signer, ok := takeLengthPrefixed(&signers)
 		if !ok {
+			unread = true
 			break
 		}
 		signedData, ok := takeLengthPrefixed(&signer)
 		if !ok {
+			unread = true
 			continue
 		}
 		if _, ok := takeLengthPrefixed(&signedData); !ok {
+			unread = true
 			continue
 		}
 		list, ok := takeLengthPrefixed(&signedData)
 		if !ok {
+			unread = true
 			continue
 		}
 		for len(list) > 0 {
 			cert, ok := takeLengthPrefixed(&list)
 			if !ok {
+				unread = true
 				break
 			}
 			if len(cert) == 0 {
 				continue
 			}
-			if len(out) >= maxSigningCerts || len(cert) > maxSigningCertBytes {
+			scanned++
+			if scanned > maxScannedCerts {
+				cut = true
+				return out, cut, unread
+			}
+			if len(cert) > maxSigningCertBytes {
 				cut = true
 				continue
 			}
+			sum := sha256.Sum256(cert)
+			if _, dup := seen[sum]; dup {
+				continue
+			}
+			if len(out) >= maxSigningCerts {
+				cut = true
+				continue
+			}
+			seen[sum] = struct{}{}
 			out = append(out, bytes.Clone(cert))
 		}
 	}
-	return out, cut
+	return out, cut, unread
 }
 
 // takeLengthPrefixed removes a uint32 little-endian length and that many bytes

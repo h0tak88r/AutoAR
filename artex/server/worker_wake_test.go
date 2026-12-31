@@ -54,6 +54,7 @@ func (f *banFixture) waitForWaits(n int) {
 
 // A signal makes every idle worker look once, and then all of them wait again.
 func TestSignalWakesEveryIdleWorkerOnce(t *testing.T) {
+	t.Parallel()
 	const workers = 16
 	f := newBanFixture(t, "Test "+banApp)
 	stop := f.idleWorkers(workers, time.Hour)
@@ -71,6 +72,7 @@ func TestSignalWakesEveryIdleWorkerOnce(t *testing.T) {
 // What happens while the worker looks, before it waits, is not lost: a signal ends that
 // wait, and the search for a due intent goes back to the start of the look.
 func TestSignalBetweenClaimAndWaitIsNotLost(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	const look = 20 * time.Millisecond
 	f.d.onAttempt = func() {
@@ -87,6 +89,7 @@ func TestSignalBetweenClaimAndWaitIsNotLost(t *testing.T) {
 
 // Work that comes without a signal is found by the poll.
 func TestIdleWorkerPolls(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp)
 	stop := f.idleWorkers(1, time.Millisecond)
 	f.waitForWaits(3)
@@ -95,6 +98,7 @@ func TestIdleWorkerPolls(t *testing.T) {
 
 // The claim in one statement knows neither bans nor the pressure on a host.
 func TestClaimInOneStatementOnlyWithoutHostState(t *testing.T) {
+	t.Parallel()
 	f := newBanFixture(t, "Test "+banApp+" and "+banAPI)
 	f.intent(1, 5, "Check "+banAPI)
 	// The lease counts from before the statement: the database stamps it no earlier.

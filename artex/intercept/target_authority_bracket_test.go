@@ -7,6 +7,7 @@ import "testing"
 // bracketed value that follows then looks like a bracketed host. RFC 3986
 // allows only an address literal between brackets, so nothing is read from it.
 func TestBracketedAuthorityMustBeAnAddressLiteral(t *testing.T) {
+	t.Parallel()
 	noTargets := map[string]string{
 		"heredoc":     "cat > /workspace/x.py <<'PY'\n('sentry_dsn', r'https://[0-9a-f]{32}@[^\\s/]{4,80}/[0-9]+')\nPY",
 		"grep_quoted": `grep -E 'https://[0-9a-f]{32}@[^ ]+/[0-9]+' file.txt`,

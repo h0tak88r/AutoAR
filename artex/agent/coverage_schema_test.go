@@ -11,6 +11,7 @@ import (
 )
 
 func TestRecordCoveragePublishedContract(t *testing.T) {
+	t.Parallel()
 	base := NewToolSet(nil, "worker").recordCoverage()
 	// An existing installation can still have the old schema in its tools row.
 	stored := map[string]any{"type": "object", "properties": map[string]any{
@@ -129,6 +130,7 @@ func TestRecordCoverageContractWritesDiscovery(t *testing.T) {
 }
 
 func TestRecordCoverageSchemaRejectsKnownBadArguments(t *testing.T) {
+	t.Parallel()
 	schema := NewToolSet(nil, "").recordCoverage().InputSchema()
 	// The SDK reads required as []any, as received over JSON. It checks shape;
 	// numeric and length limits remain enforced by the handler above.

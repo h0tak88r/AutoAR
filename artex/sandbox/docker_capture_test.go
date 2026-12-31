@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 // noCaptureSubnet leaves the capture network out of the network list and
 // openCaptureNet reports it as not internal.
 type captureDocker struct {
+	mcpLabels       map[string]map[string]string
 	mu              sync.Mutex
 	proxies         [][]string // Env of each proxy create
 	proxyExtraHosts [][]string
@@ -89,7 +91,23 @@ func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.proxies = append(f.proxies, spec.Env)
 		f.proxyExtraHosts = append(f.proxyExtraHosts, spec.HostConfig.ExtraHosts)
+		if spec.Labels[LabelComponent] == "mcp" {
+			id := fmt.Sprintf("%064x", len(f.proxies))
+			if f.mcpLabels == nil {
+				f.mcpLabels = make(map[string]map[string]string)
+			}
+			f.mcpLabels[id] = spec.Labels
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": id})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/json"):
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/json")
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if labels := f.mcpLabels[id]; labels != nil {
+			writeMCPInspect(w, id, labels, 268435456)
+		}
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 		f.mu.Lock()
 		f.removed = append(f.removed, strings.TrimPrefix(p, "/containers/"))

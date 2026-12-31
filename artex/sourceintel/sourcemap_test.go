@@ -33,6 +33,7 @@ const mappedServer = `app.post("/api/run", auth, (req, res) => {
 
 // A bundle hides the server code or the routes that its source map holds.
 func TestExtractReadsSourceMaps(t *testing.T) {
+	t.Parallel()
 	s := extractFiles(t, map[string]string{
 		"loot/main.js.map": sourceMap(t, map[string]string{
 			"webpack://shop/./src/server.ts?1f2e":                mappedServer,
@@ -60,6 +61,7 @@ func TestExtractReadsSourceMaps(t *testing.T) {
 }
 
 func TestUnpackSourceMapSections(t *testing.T) {
+	t.Parallel()
 	section := func(name string) string {
 		return fmt.Sprintf(`{"offset":{"line":0,"column":0},"map":%s}`, sourceMap(t, map[string]string{name: "a = 1\n"}))
 	}
@@ -79,6 +81,7 @@ func TestUnpackSourceMapSections(t *testing.T) {
 }
 
 func TestSourceMapLimits(t *testing.T) {
+	t.Parallel()
 	many := map[string]string{}
 	for i := range 30 {
 		many[fmt.Sprintf("src/f%d.js", i)] = "a = 1\n"
@@ -134,6 +137,7 @@ func TestSourceMapEntries(t *testing.T) {
 
 // What a map holds keeps no file out of the scan.
 func TestSourceMapsComeLast(t *testing.T) {
+	t.Parallel()
 	many := map[string]string{}
 	for i := range 30 {
 		many[fmt.Sprintf("src/f%d.js", i)] = "a = 1\n"
@@ -152,6 +156,7 @@ func TestSourceMapsComeLast(t *testing.T) {
 }
 
 func TestSplitMapSource(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"a/main.js.map#src/x.ts": "src/x.ts",
 		"a/MAIN.JS.MAP#x#y.ts":   "x#y.ts",

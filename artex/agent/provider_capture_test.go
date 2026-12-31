@@ -14,6 +14,7 @@ import (
 // the request body internally and decodes the SSE response before the recorder
 // gets it. This checks the round trip preserves both directions untouched.
 func TestRoundTripCapturesRawBodies(t *testing.T) {
+	t.Parallel()
 	const sse = "event: message_start\ndata: {\"type\":\"message_start\"}\n\nevent: message_stop\ndata: {}\n\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "text/event-stream")
@@ -58,6 +59,7 @@ func TestRoundTripCapturesRawBodies(t *testing.T) {
 // A 429 body is read and replaced in-place by the quota check. Capturing must
 // still see it, and the replacement body must remain readable downstream.
 func TestRoundTripCaptures429BodyAlongsideQuotaRewrite(t *testing.T) {
+	t.Parallel()
 	const body = `{"error":{"message":"insufficient_quota"}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -101,6 +103,7 @@ func TestRoundTripCaptures429BodyAlongsideQuotaRewrite(t *testing.T) {
 // Recording off = no Capture on the context. The transport must behave exactly
 // as before, including the quota rewrite.
 func TestRoundTripWithoutCaptureIsUnchanged(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	}))

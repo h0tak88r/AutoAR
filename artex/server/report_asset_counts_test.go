@@ -78,6 +78,7 @@ func TestReportCountsOnlyTheTaskAssets(t *testing.T) {
 // Verifies paged finding accumulation past 1,000 records keeps the full total and
 // retains the oldest critical finding in the rendered Markdown report.
 func TestReportMarkdownWithPagedThousandPlusFindings(t *testing.T) {
+	t.Parallel()
 	const total = 1001
 	const pageSize = 1000
 	nodes := make([]*db.Node, 0, total)

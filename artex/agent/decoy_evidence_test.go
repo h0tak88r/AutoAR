@@ -32,6 +32,7 @@ func (r *decoyRecorder) SuspectedDecoys(_ context.Context, taskID int64, ids []s
 }
 
 func TestFindingOnDecoysOnly(t *testing.T) {
+	t.Parallel()
 	ref := func(id, role string) db.TrafficRef { return db.TrafficRef{TrafficID: id, Role: role} }
 	for _, tc := range []struct {
 		name  string
@@ -66,6 +67,7 @@ func TestFindingOnDecoysOnly(t *testing.T) {
 }
 
 func TestDecoyGoalRefusal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	rec := &decoyRecorder{suspected: map[string]string{"d1": "fake env", "d2": "fake api"}}
 	ts := &ToolSet{taskID: 9, findingRecorder: rec}
@@ -97,6 +99,7 @@ func (s *duplicateBinderStub) BindForTask(_ context.Context, _, findingID int64,
 }
 
 func TestBindDuplicateTrafficReportsUnchangedRole(t *testing.T) {
+	t.Parallel()
 	stub := &duplicateBinderStub{
 		bindings: []db.FindingTrafficBinding{
 			{ID: 1, Role: "supporting", Snapshot: db.TrafficEvidenceSnapshot{SourceTrafficID: "tx-clean"}},
@@ -131,7 +134,7 @@ func TestDecoyFindingDoesNotCloseGoalPG(t *testing.T) {
 	previous := FindingTrafficBindingEnabled()
 	SetFindingTrafficBindingEnabled(func() bool { return true })
 	t.Cleanup(func() { SetFindingTrafficBindingEnabled(previous) })
-	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

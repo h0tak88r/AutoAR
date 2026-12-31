@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
@@ -34,7 +36,7 @@ const (
 
 // authMatrixRule is code-owned and sent only while traffic is recorded, when
 // AuthMatrix exists.
-const authMatrixRule = "\n- Access control (IDOR, BOLA, privilege escalation): once authenticated requests are recorded, use AuthMatrix instead of curl loops. Give it exchange ids of the owner's requests and an exchange id of each other account: it replays them without credentials and as each account, compares every answer with the owner's, and records each request. Its access_gap rows are leads: confirm who owns the object and who should have access before report_finding, and cite the exchange ids of the row."
+const authMatrixRule = "\n- Access control (IDOR, BOLA, privilege escalation): once authenticated requests are recorded, use AuthMatrix instead of curl loops. Give it exchange ids of the owner's requests and an exchange id, headers, or live browser session label (check browser_sessions) for each other account: it replays them without credentials and as each account, compares every answer with the owner's, and records each request (blindly redacting live browser session credentials). Its access_gap rows are leads: confirm who owns the object and who should have access before report_finding, and cite the exchange ids of the row."
 
 const authMatrixNote = "Every class is a lead, never a finding. access_gap: this identity got the owner's content, or its mutation was accepted. public_identical: the anonymous request got the same content. denied: refused. inconclusive: see reasons. " +
 	"Before report_finding, read the exchanges with traffic_get and establish who owns the object and what each account should be allowed to do: content that every logged-in user may read is not a vulnerability, and an administrator may be entitled to it. Cite owner.exchange_id and the exchange_id of the row."
@@ -48,6 +50,7 @@ type authMatrixPrincipal struct {
 	Label      string        `json:"label"`
 	ExchangeID string        `json:"exchange_id"`
 	Headers    []wire.Header `json:"headers"`
+	Session    string        `json:"session"`
 }
 
 type authMatrixInput struct {
@@ -61,6 +64,8 @@ type authMatrixInput struct {
 type authMatrixIdentity struct {
 	label, principal string
 	credentials      []traffic.HARHeader
+	fromSession      bool
+	credsByURL       map[string][]traffic.HARHeader
 }
 
 type authMatrixAnswer struct {
@@ -91,10 +96,13 @@ type authMatrixRow struct {
 	Owner            *authMatrixAnswer `json:"owner,omitempty"`
 	Results          []authMatrixCell  `json:"results,omitempty"`
 
-	source  traffic.AccessExchange
-	carried []traffic.HARHeader
-	owner   authMatrixIdentity
-	object  bool
+	source          traffic.AccessExchange
+	carried         []traffic.HARHeader
+	csrf            traffic.AccessCookieCSRF
+	owner           authMatrixIdentity
+	ownerOverridden bool
+	object          bool
+	usesSession     bool
 }
 
 func authMatrixPrincipalSchema(description string, required ...any) map[string]any {
@@ -103,6 +111,7 @@ func authMatrixPrincipalSchema(description string, required ...any) map[string]a
 		"properties": map[string]any{
 			"label":       map[string]any{"type": "string", "description": "short name shown in the result, such as user_b or admin: letters, digits, _ and -, at most 24"},
 			"exchange_id": map[string]any{"type": "string", "description": "a recorded exchange of this task whose request carries this account's credentials; preferred, they are reused without being shown"},
+			"session":     map[string]any{"type": "string", "description": "label of a live RAM-only browser session from browser_sessions; credentials are matched per endpoint URL in Go and redacted from recorded traffic"},
 			"headers": map[string]any{
 				"type": "array", "maxItems": authMatrixMaxHeaders,
 				"description": "credential headers of this account, only when no recorded exchange carries them",
@@ -126,7 +135,8 @@ func (t *ToolSet) authMatrixTool() actool.CoreTool {
 			"Endpoints are exchange ids of this task on one origin, not URLs; to test another object, first record the owner's request for it. " +
 			fmt.Sprintf("Bounded: at most %d endpoints and %d requests per call, one at a time, no redirect followed; it stops on a rate limit or a bot check. ", authMatrixMaxEndpoints, authMatrixMaxRequests) +
 			fmt.Sprintf("Only reads are sent by default. allow_mutations also sends POST, PUT, PATCH, DELETE and state-changing GET routes, at most %d of them, each up to the first identity that is accepted: use it only on objects of your own test accounts. ", authMatrixMaxMutations) +
-			"Requests that hold a credential in their URL or body and logout routes are never sent. Credentials are never shown. Creates no finding.",
+			"Requests that hold a credential in their URL or body and logout routes are never sent. Credentials are never shown. " +
+			"An owner or identity may use exchange_id, explicit credential headers, or a live browser session label from browser_sessions (whose credentials stay RAM-only and are blindly redacted from recorded traffic). Creates no finding.",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -206,11 +216,21 @@ func runAuthMatrix(ctx context.Context, in authMatrixInput) (*authMatrixOutput, 
 		out.Origin = origin
 		out.Endpoints = append(out.Endpoints, &authMatrixRow{SourceExchangeID: id, source: x})
 	}
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
 	resolve := func(p authMatrixPrincipal) (authMatrixIdentity, error) {
-		return resolveAuthMatrixIdentity(ctx, store, taskID, out.Origin, p)
+		id, release, err := resolveAuthMatrixIdentity(ctx, store, taskID, out.Origin, out.Endpoints, p)
+		if release != nil {
+			releases = append(releases, release)
+		}
+		return id, err
 	}
 	var owner *authMatrixIdentity
-	if in.Owner != nil && (in.Owner.ExchangeID != "" || len(in.Owner.Headers) > 0) {
+	if in.Owner != nil && (in.Owner.ExchangeID != "" || len(in.Owner.Headers) > 0 || strings.TrimSpace(in.Owner.Session) != "") {
 		in.Owner.Label = cmp.Or(in.Owner.Label, "owner")
 		o, err := resolve(*in.Owner)
 		if err != nil {
@@ -248,41 +268,54 @@ var (
 	authMatrixHeaderRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
 )
 
-func resolveAuthMatrixIdentity(ctx context.Context, store accessExchangeReader, taskID int64, origin string, p authMatrixPrincipal) (authMatrixIdentity, error) {
+func resolveAuthMatrixIdentity(ctx context.Context, store accessExchangeReader, taskID int64, origin string, endpoints []*authMatrixRow, p authMatrixPrincipal) (authMatrixIdentity, func(), error) {
 	id := authMatrixIdentity{label: strings.TrimSpace(p.Label)}
 	if !authMatrixLabelRe.MatchString(id.label) || strings.EqualFold(id.label, "anon") {
-		return id, errors.New("an identity needs a label of 1 to 24 letters, digits, _ or -, other than anon")
+		return id, nil, errors.New("an identity needs a label of 1 to 24 letters, digits, _ or -, other than anon")
 	}
-	if (p.ExchangeID == "") == (len(p.Headers) == 0) {
-		return id, fmt.Errorf("identity %s needs either exchange_id or headers", id.label)
+	sources := 0
+	if p.ExchangeID != "" {
+		sources++
+	}
+	if len(p.Headers) > 0 {
+		sources++
+	}
+	if strings.TrimSpace(p.Session) != "" {
+		sources++
+	}
+	if sources != 1 {
+		return id, nil, fmt.Errorf("identity %s needs either exchange_id, headers, or session", id.label)
+	}
+	if strings.TrimSpace(p.Session) != "" {
+		return resolveAuthMatrixSessionIdentity(ctx, endpoints, id, p.Session)
 	}
 	if p.ExchangeID != "" {
 		x, err := store.AccessExchange(ctx, taskID, p.ExchangeID)
 		if err != nil {
-			return id, fmt.Errorf("the exchange of identity %s cannot be read: it has to be a complete exchange of this task", id.label)
+			return id, nil, fmt.Errorf("the exchange of identity %s cannot be read: it has to be a complete exchange of this task", id.label)
 		}
 		if traffic.AccessOrigin(x.URL) != origin {
-			return id, fmt.Errorf("the exchange of identity %s is on another origin than the endpoints", id.label)
+			return id, nil, fmt.Errorf("the exchange of identity %s is on another origin than the endpoints", id.label)
 		}
 		if id.credentials, _ = traffic.SplitAccessHeaders(x.Headers); len(id.credentials) == 0 {
-			return id, fmt.Errorf("the exchange of identity %s carries no credential header", id.label)
+			return id, nil, fmt.Errorf("the exchange of identity %s carries no credential header", id.label)
 		}
 	}
 	if len(p.Headers) > authMatrixMaxHeaders {
-		return id, fmt.Errorf("identity %s has more than %d headers", id.label, authMatrixMaxHeaders)
+		return id, nil, fmt.Errorf("identity %s has more than %d headers", id.label, authMatrixMaxHeaders)
 	}
 	for _, h := range p.Headers {
 		if !authMatrixHeaderRe.MatchString(h.Name) || strings.ContainsAny(h.Value, "\r\n\x00") {
-			return id, fmt.Errorf("identity %s has a header that cannot be sent", id.label)
+			return id, nil, fmt.Errorf("identity %s has a header that cannot be sent", id.label)
 		}
 		credential, _ := traffic.SplitAccessHeaders([]traffic.HARHeader{traffic.HARHeader(h)})
 		if len(credential) == 0 {
-			return id, fmt.Errorf("identity %s has a header that is no credential: give headers such as Cookie, Authorization or X-Api-Key only", id.label)
+			return id, nil, fmt.Errorf("identity %s has a header that is no credential: give headers such as Cookie, Authorization or X-Api-Key only", id.label)
 		}
 		id.credentials = append(id.credentials, credential...)
 	}
 	id.principal = authMatrixPrincipalOf(id.credentials)
-	return id, nil
+	return id, nil, nil
 }
 
 // authMatrixPrincipalOf labels credentials as the verified scopes of a fact do.
@@ -310,10 +343,14 @@ func planAuthMatrix(ctx context.Context, out *authMatrixOutput, owner *authMatri
 		credentials, carried := traffic.SplitAccessHeaders(row.source.Headers)
 		row.carried = carried
 		row.owner = authMatrixIdentity{label: "owner", credentials: credentials}
+		allOwner := credentials
 		if owner != nil {
-			row.owner = *owner
+			row.owner = owner.forURL(row.source.URL)
+			row.ownerOverridden = true
+			row.usesSession = owner.fromSession
+			allOwner = slices.Concat(credentials, row.owner.credentials)
 		}
-		refusal, mutates := traffic.AccessReplayRefusal(row.source, append(credentials, row.owner.credentials...))
+		refusal, mutates := traffic.AccessReplayRefusal(row.source, allOwner)
 		row.Mutation = mutates
 		switch {
 		case refusal != "":
@@ -328,14 +365,25 @@ func planAuthMatrix(ctx context.Context, out *authMatrixOutput, owner *authMatri
 		if row.NotSent != "" {
 			continue
 		}
+		row.csrf = traffic.AnalyzeAccessCookieCSRF(row.source, allOwner)
+		ownerReq, reason := row.requestFor(row.owner, true)
+		if reason != "" {
+			row.NotSent = reason
+			continue
+		}
 		row.OwnerPrincipal = authMatrixPrincipalOf(row.owner.credentials)
-		requests += len(identities)
+		for _, as := range identities {
+			if as.fromSession && len(as.forURL(row.source.URL).credentials) == 0 {
+				continue
+			}
+			requests++
+		}
 		if mutates {
 			mutations++
 		} else {
 			requests++
 		}
-		probes = append(probes, row.request(row.owner))
+		probes = append(probes, ownerReq)
 	}
 	if mutations > authMatrixMaxMutations {
 		return fmt.Errorf("%d endpoints may change the target, at most %d per call", mutations, authMatrixMaxMutations)
@@ -347,8 +395,23 @@ func planAuthMatrix(ctx context.Context, out *authMatrixOutput, owner *authMatri
 }
 
 func (row *authMatrixRow) request(as authMatrixIdentity) wire.RawHTTPRequest {
+	req, _ := row.requestFor(as, true)
+	return req
+}
+
+func (row *authMatrixRow) requestFor(as authMatrixIdentity, owner bool) (wire.RawHTTPRequest, string) {
 	req := wire.RawHTTPRequest{Method: row.source.Method, URL: row.source.URL, Body: row.source.Body, TimeoutMS: authMatrixTimeoutMS}
-	for _, headers := range [][]traffic.HARHeader{row.carried, as.credentials} {
+	carried := row.carried
+	var extra []traffic.HARHeader
+	if row.csrf.HasCSRF() && !(owner && !row.ownerOverridden) {
+		carried = row.csrf.StripCarried(carried)
+		var reason string
+		extra, req.Body, reason = traffic.ApplyAccessCookieCSRFWithReason(row.csrf, carried, as.credentials, row.source.Body)
+		if reason != "" {
+			return req, reason
+		}
+	}
+	for _, headers := range [][]traffic.HARHeader{carried, as.credentials, extra} {
 		for _, h := range headers {
 			req.Headers = append(req.Headers, wire.Header(h))
 		}
@@ -357,7 +420,7 @@ func (row *authMatrixRow) request(as authMatrixIdentity) wire.RawHTTPRequest {
 	if n := len(req.Body); n > 0 || req.Method == http.MethodPost || req.Method == http.MethodPut || req.Method == http.MethodPatch {
 		req.Headers = append(req.Headers, wire.Header{Name: "Content-Length", Value: strconv.Itoa(n)})
 	}
-	return req
+	return req, ""
 }
 
 // authMatrixSender sends one request at a time, for AuthMatrix and for the probe
@@ -389,11 +452,17 @@ func sendAuthMatrix(ctx context.Context, out *authMatrixOutput, identities []aut
 
 func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdentity) {
 	baseline := row.source.Answer
+	var ownerAdapted []string
 	if row.Mutation {
 		// The owner's request is not repeated: the recorded answer stands for it.
 		row.Owner = &authMatrixAnswer{Status: baseline.Status, Bytes: len(baseline.Body), ExchangeID: row.SourceExchangeID}
 	} else {
-		answer, shown := s.send(row, row.owner)
+		answer, shown, adapted, reason := s.send(row, row.owner, true, nil)
+		if reason != "" {
+			row.Owner = &authMatrixAnswer{Error: reason}
+			return
+		}
+		ownerAdapted = adapted
 		row.Owner = &shown
 		baseline = answer
 		if s.stopped != "" || shown.Error != "" {
@@ -406,13 +475,24 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 	}
 	anon := &traffic.AccessDelta{Outcome: "unclear"} // until it is known
 	for i, as := range identities {
+		as = as.forURL(row.source.URL)
 		cell := authMatrixCell{Identity: as.label, Class: "inconclusive"}
+		if as.fromSession && len(as.credentials) == 0 {
+			cell.Reasons = []string{"no_session_credentials_for_url"}
+			row.Results = append(row.Results, cell)
+			continue
+		}
 		if traffic.SameAccessAccount(as.credentials, row.owner.credentials) {
 			cell.Reasons = []string{"same_account_as_owner"}
 			row.Results = append(row.Results, cell)
 			continue
 		}
-		got, shown := s.send(row, as)
+		got, shown, adapted, reason := s.send(row, as, false, ownerAdapted)
+		if reason != "" {
+			cell.Reasons = []string{reason}
+			row.Results = append(row.Results, cell)
+			continue
+		}
 		cell.authMatrixAnswer = shown
 		if shown.Error != "" {
 			cell.Reasons = []string{shown.Error}
@@ -436,6 +516,10 @@ func (s *authMatrixSender) row(row *authMatrixRow, identities []authMatrixIdenti
 		}
 		cell.SamePercent, cell.ChangedFields = d.SamePercent, d.ChangedFields
 		cell.Location = traffic.AccessRedirect(row.source.URL, got)
+		if row.usesSession || as.fromSession {
+			redactAuthMatrixCellAdapted(&cell, adapted)
+			redactAuthMatrixCell(s.ctx, &cell)
+		}
 		row.Results = append(row.Results, cell)
 		if s.stopped != "" || row.Mutation && authMatrixMayHaveApplied(d, got) {
 			return
@@ -450,14 +534,53 @@ func authMatrixMayHaveApplied(d traffic.AccessDelta, got traffic.AccessAnswer) b
 	return d.Outcome == "accepted" || d.Outcome == "unclear" && !rejected
 }
 
-// send sends the request of a row as one identity.
-func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity) (traffic.AccessAnswer, authMatrixAnswer) {
-	return s.deliver(row.request(as), row.Mutation)
+func redactAuthMatrixCellAdapted(cell *authMatrixCell, adapted []string) {
+	if cell == nil || len(adapted) == 0 {
+		return
+	}
+	if cell.Location != "" {
+		cell.Location = traffic.RedactBlindAdaptedText(cell.Location, adapted)
+	}
+	if len(cell.ChangedFields) > 0 {
+		redacted := make([]string, len(cell.ChangedFields))
+		for i, field := range cell.ChangedFields {
+			redacted[i] = traffic.RedactBlindAdaptedText(field, adapted)
+		}
+		cell.ChangedFields = redacted
+	}
+}
+
+// send sends the request of a row as one identity. reason is non-empty when
+// double-submit CSRF adaptation cannot build the request.
+func (s *authMatrixSender) send(row *authMatrixRow, as authMatrixIdentity, owner bool, extraAdapted []string) (traffic.AccessAnswer, authMatrixAnswer, []string, string) {
+	req, reason := row.requestFor(as, owner)
+	if reason != "" {
+		return traffic.AccessAnswer{}, authMatrixAnswer{}, nil, reason
+	}
+	blind := row.usesSession || as.fromSession
+	var blindCSRF traffic.AccessCookieCSRFBlindRecord
+	if blind && len(as.credentials) > 0 && row.csrf.HasCSRF() && !(owner && !row.ownerOverridden) {
+		var blindReason string
+		carried := row.csrf.StripCarried(row.carried)
+		blindCSRF, blindReason = traffic.ApplyAccessCookieCSRFForBlindRecord(row.csrf, carried, as.credentials, row.source.Body)
+		if blindReason != "" {
+			return traffic.AccessAnswer{}, authMatrixAnswer{}, nil, blindReason
+		}
+	}
+	if blind && len(extraAdapted) > 0 {
+		blindCSRF.AdaptedSecrets = traffic.MergeBlindAdaptedSecrets(blindCSRF.AdaptedSecrets, extraAdapted)
+	}
+	answer, shown := s.deliverExchange(req, row.Mutation, blind, blindCSRF)
+	return answer, shown, blindCSRF.AdaptedSecrets, ""
 }
 
 // deliver sends one request and records it. Errors are fixed words: the text of
 // a transport error can hold a part of the request.
 func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traffic.AccessAnswer, authMatrixAnswer) {
+	return s.deliverExchange(req, mutation, false, traffic.AccessCookieCSRFBlindRecord{})
+}
+
+func (s *authMatrixSender) deliverExchange(req wire.RawHTTPRequest, mutation, blind bool, blindCSRF traffic.AccessCookieCSRFBlindRecord) (traffic.AccessAnswer, authMatrixAnswer) {
 	if s.stopped != "" {
 		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "not_sent"}
 	}
@@ -495,7 +618,12 @@ func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traf
 	shown := authMatrixAnswer{Status: res.StatusCode, Bytes: len(res.ResponseBody), ms: res.DurationMS}
 	if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
 		var recErr error
-		if shown.ExchangeID, recErr = recordWireExchange(s.ctx, req, res, wireErrString(err), policyStart); recErr != nil {
+		if blind {
+			shown.ExchangeID, recErr = recordBlindAuthMatrixExchange(s.ctx, req, res, wireErrString(err), blindCSRF, policyStart)
+		} else {
+			shown.ExchangeID, recErr = recordWireExchange(s.ctx, req, res, wireErrString(err), policyStart)
+		}
+		if recErr != nil {
 			s.stopped = "recording_failed"
 			shown.Error = "not_recorded"
 			return traffic.AccessAnswer{}, shown
@@ -526,4 +654,64 @@ func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traf
 		shown.Error = "rate_limit_or_bot_check"
 	}
 	return answer, shown
+}
+
+func recordBlindAuthMatrixExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult, failure string, blindCSRF traffic.AccessCookieCSRFBlindRecord, policyStart ...*db.ConstraintPolicySnapshot) (string, error) {
+	if !blindCSRF.HasRedactions() {
+		return recordBlindWireExchange(ctx, req, res, failure, policyStart...)
+	}
+	vault, ok := WireRecorderFrom(ctx).(sessionVaultReader)
+	if !ok {
+		return "", errors.New("session redactor unavailable; refusing unredacted recording")
+	}
+	reqHead, reqBody := res.RequestHead, res.RequestBody
+	if len(reqHead) == 0 {
+		h, b, _, err := req.BuildRequest()
+		if err != nil {
+			return "", err
+		}
+		reqHead, reqBody = h, b
+	}
+
+	redactedReq := req
+	redactedReq.URL = redactBlindURL(vault, traffic.RedactBlindAdaptedURL(req.URL, blindCSRF.AdaptedSecrets))
+	redactedReq.Headers = nil
+	redactedReq.Body = nil
+	redactedReq.RawWire = nil
+
+	redactedRes := res
+	redactedRes.Body = nil
+
+	adaptedReqHead := traffic.RedactBlindAdaptedHead(reqHead, blindCSRF.RedactedHeaders, blindCSRF.AdaptedSecrets)
+	redactedRes.RequestHead = vault.RedactSessionHead(adaptedReqHead)
+
+	adaptedReqBody := reqBody
+	if blindCSRF.Body != nil {
+		adaptedReqBody = blindCSRF.Body
+	}
+	adaptedReqBody = traffic.RedactBlindAdaptedBytes(adaptedReqBody, blindCSRF.AdaptedSecrets)
+	redactedRes.RequestBody = vault.RedactSessionBytes(adaptedReqBody)
+	if len(redactedRes.RequestBody) != len(reqBody) {
+		redactedRes.RequestHead = rewriteHeadHeaders(redactedRes.RequestHead, false, len(redactedRes.RequestBody))
+	}
+
+	redactedResp, allExtra, bodyOmitted := redactBlindResponse(vault, res, blindCSRF.AdaptedSecrets)
+	redactedRes.ResponseHead = redactedResp.ResponseHead
+	redactedRes.ResponseBody = redactedResp.ResponseBody
+	redactedRes.StatusLine = redactedResp.StatusLine
+	redactedRes.Error = redactedResp.Error
+	redactedRes.FramingAnomaly = redactedResp.FramingAnomaly
+	redactedFailure := string(vault.RedactSessionBytes([]byte(traffic.RedactBlindAdaptedText(failure, allExtra))))
+	if bodyOmitted {
+		redactedRes.Truncated = true
+		if strings.TrimSpace(redactedRes.Error) == "" && strings.TrimSpace(redactedFailure) == "" {
+			if string(redactedResp.ResponseBody) == blindOmittedTruncatedBodyMarker {
+				redactedFailure = "truncated response body omitted: could not be fully checked for redaction"
+			} else {
+				redactedFailure = "encoded response body omitted: could not be decoded for redaction"
+			}
+		}
+	}
+
+	return recordWireExchange(ctx, redactedReq, redactedRes, redactedFailure, policyStart...)
 }

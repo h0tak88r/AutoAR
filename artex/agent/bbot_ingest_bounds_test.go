@@ -22,6 +22,7 @@ func bbotLine(t *testing.T, ev map[string]any) string {
 // output.json is written by the target and by third parties. A line that never
 // ends used to be read into memory until the file did.
 func TestParseBbotSkipsAnOversizedLine(t *testing.T) {
+	t.Parallel()
 	huge := `{"type":"FINDING","scope_distance":0,"host":"a.example","data":"` +
 		strings.Repeat("A", maxBbotLineBytes+1024) + `"}` + "\n"
 	small := bbotLine(t, map[string]any{"type": "DNS_NAME", "scope_distance": 0, "host": "b.example"})
@@ -41,6 +42,7 @@ func TestParseBbotSkipsAnOversizedLine(t *testing.T) {
 // The free text is a description, not a document: a file that carries a
 // document in one must not hand the model a document.
 func TestParseBbotBoundsTheFreeText(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x", maxBbotQuotedBytes*2)
 	line := bbotLine(t, map[string]any{
 		"type": "FINDING", "scope_distance": 0, "host": "a.example", "data": long,
@@ -76,6 +78,7 @@ func TestParseBbotBoundsTheFreeText(t *testing.T) {
 
 // A file may not contribute an unbounded number of events.
 func TestParseBbotCapsTheEventCount(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	for i := 0; i < maxBbotEvents+25; i++ {
 		buf.WriteString(bbotLine(t, map[string]any{"type": "DNS_NAME", "scope_distance": 0, "host": "h" + strconv.Itoa(i) + ".example"}))
@@ -94,6 +97,7 @@ func TestParseBbotCapsTheEventCount(t *testing.T) {
 
 // The ordinary file is unaffected.
 func TestParseBbotOrdinaryFile(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	buf.WriteString(bbotLine(t, map[string]any{"type": "DNS_NAME", "scope_distance": 0, "host": "in.example"}))
 	buf.WriteString(bbotLine(t, map[string]any{"type": "FINDING", "scope_distance": 2, "host": "out.example", "data": "note"}))
@@ -110,6 +114,7 @@ func TestParseBbotOrdinaryFile(t *testing.T) {
 // The tool path is the one a run reaches: readBbotJSONL must enforce the same
 // bounds as the parser it wraps.
 func TestReadBbotJSONLBoundsTheFile(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	for i := 0; i < maxBbotEvents+7; i++ {
 		buf.WriteString(bbotLine(t, map[string]any{"type": "DNS_NAME", "scope_distance": 0, "host": "h" + strconv.Itoa(i) + ".example"}))
@@ -129,6 +134,7 @@ func TestReadBbotJSONLBoundsTheFile(t *testing.T) {
 
 // A line of exactly the limit is a line, with or without its newline.
 func TestReadBbotLineAcceptsTheExactLimit(t *testing.T) {
+	t.Parallel()
 	exact := strings.Repeat("a", maxBbotLineBytes)
 	for _, in := range []string{exact + "\n", exact} {
 		line, oversize, err := readBbotLine(bufio.NewReader(strings.NewReader(in)))
@@ -148,6 +154,7 @@ func TestReadBbotLineAcceptsTheExactLimit(t *testing.T) {
 
 // A CRLF ends a line the same way a bare LF does: the terminator is not content.
 func TestReadBbotLineAcceptsTheExactLimitWithCRLF(t *testing.T) {
+	t.Parallel()
 	exact := strings.Repeat("a", maxBbotLineBytes)
 	for _, in := range []string{exact + "\r\n", exact + "\n"} {
 		line, oversize, err := readBbotLine(bufio.NewReader(strings.NewReader(in)))

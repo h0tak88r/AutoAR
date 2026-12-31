@@ -94,6 +94,7 @@ func post(x citedExchange, body string, headers ...string) citedExchange {
 }
 
 func TestImpactClasses(t *testing.T) {
+	t.Parallel()
 	for claim, want := range map[string]string{
 		"SQL injection": "sqli", "SQLi": "sqli", "Blind SQL Injection": "sqli", "Time-based SQL injection": "sqli", "CWE-89": "sqli", "CWE-089": "sqli",
 		"SSTI": "ssti", "Server-Side Template Injection": "ssti", "CWE-1336": "ssti",
@@ -162,6 +163,7 @@ func TestImpactClasses(t *testing.T) {
 
 // An effect that shows elsewhere than in the answer is no reason to refuse.
 func TestImpactQuietClaims(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/items?id="
 	for class, tc := range map[string]struct {
 		cited []citedExchange
@@ -187,6 +189,7 @@ func TestImpactQuietClaims(t *testing.T) {
 // What an exchange shows that is neither a proof nor a baseline is not judged, so
 // the finding is not refused.
 func TestImpactSupportingExchangeKeepsAFinding(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/items?id="
 	base, proof := cite("baseline", at+"1", 200, "chair"), cite("proof", at+"1%27", 403, "Forbidden")
 	runImpactTests(t, []impactTest{
@@ -208,6 +211,7 @@ func TestImpactSupportingExchangeKeepsAFinding(t *testing.T) {
 }
 
 func TestImpactOnlyABaseline(t *testing.T) {
+	t.Parallel()
 	for _, class := range []string{"SQL injection", "SSTI", "RCE", "LFI", "SSRF", "XXE", "CWE-347", "Race condition"} {
 		if v := impactJudge(db.RecordFindingInput{VulnClass: class, Name: "x"})([]citedExchange{cite("baseline", "https://app.test/", 200, "x")}); !strings.Contains(v.doubt, "only a baseline exchange is cited") {
 			t.Errorf("%s: %+v", class, v)
@@ -216,6 +220,7 @@ func TestImpactOnlyABaseline(t *testing.T) {
 }
 
 func TestImpactSQLi(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/items?id="
 	page := func(rows string) string {
 		return "<html><h1>Items of the shop</h1><p>Welcome back to the catalogue</p>" + rows + "</html>"
@@ -401,6 +406,7 @@ func heavyJSON() string {
 
 // The comparison of the pages has its own bounds.
 func TestImpactPageComparisonIsBounded(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/items?id="
 	page, other := strings.Repeat("chair ", 100), "nothing"
 	pair := []citedExchange{cite("proof", at+"1%27+AND+1=1", 200, page), cite("proof", at+"1%27+AND+1=2", 200, other)}
@@ -457,6 +463,7 @@ func TestImpactPageComparisonIsBounded(t *testing.T) {
 }
 
 func TestImpactSSTI(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/hello?name="
 	base := cite("baseline", at+"bob", 200, "Hello bob")
 	runImpactTests(t, []impactTest{
@@ -548,6 +555,7 @@ func TestImpactSSTI(t *testing.T) {
 }
 
 func TestImpactRCE(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/ping?host="
 	base := timed(cite("baseline", at+"a", 200, "pong"), 70)
 	slow := func(ms int64) citedExchange { return timed(cite("proof", at+"a%3Bsleep+5", 200, "pong"), ms) }
@@ -629,6 +637,7 @@ func TestImpactRCE(t *testing.T) {
 }
 
 func TestImpactLFI(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/view?file="
 	normal := cite("baseline", at+"help.txt", 200, "Welcome to the help of the shop")
 	missing := cite("baseline", at+"nope", 404, "File not found")
@@ -743,6 +752,7 @@ func TestImpactLFI(t *testing.T) {
 }
 
 func TestImpactSSRFAndXXE(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/fetch?url="
 	const login = "Please log in to continue"
 	base := called(cite("baseline", at+"https%3A%2F%2Fapp.test%2Flogo.png", 200, "image"), 0)
@@ -802,6 +812,7 @@ func testJWT(alg, claims, signature string) string {
 }
 
 func TestImpactJWT(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/api/me"
 	const sig = "c2lnbmF0dXJlLW9mLXRoZS1pc3N1ZXI"
 	issued := testJWT("RS256", `{"sub":"bob","role":"user"}`, sig)
@@ -881,6 +892,7 @@ func TestImpactJWT(t *testing.T) {
 }
 
 func TestImpactXSSRendering(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/s?q=%3Csvg+onload%3Dalert(1)%3E"
 	const raw, enc = `<svg onload=alert(1)>`, `&lt;svg onload=alert(1)&gt;`
 	html := func(role, body string) citedExchange { return cite(role, at, 200, body, "Content-Type", "text/html") }
@@ -969,6 +981,7 @@ func TestImpactXSSRendering(t *testing.T) {
 }
 
 func TestImpactAccessPairs(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/api/orders/7"
 	const alice = `{"id":7,"owner":"alice","email":"alice@app.test","total":"88.10","street":"North Road 5"}`
 	const bob = `{"id":7,"owner":"bobby","email":"bob@app.test","total":"12.00","street":"South Lane 9"}`
@@ -1017,6 +1030,7 @@ func TestImpactAccessPairs(t *testing.T) {
 }
 
 func TestImpactRedirectShown(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/go?next=https%3A%2F%2Fevil.test%2Fa"
 	runImpactTests(t, []impactTest{
 		{"to the host of the request", "Open redirect", impactShown, []citedExchange{cite("proof", at, 302, "", "Location", "https://evil.test/a")}},
@@ -1055,6 +1069,7 @@ func TestImpactRedirectShown(t *testing.T) {
 
 // Only a host that nobody allows proves that every host is.
 func TestImpactRedirectTestHosts(t *testing.T) {
+	t.Parallel()
 	for host, want := range map[string]string{
 		"evil.test": impactShown, "attacker.test": impactShown, "malicious.test": impactShown, "hacker.test": impactShown, "evil.example.com": impactShown,
 		"www.evil.test": impactShown, "EVIL.test": impactShown, "a-b.evil.test": impactShown, "evil.example.net": impactShown, "evil.example.org": impactShown, "evil.c0m": impactOK,
@@ -1067,6 +1082,7 @@ func TestImpactRedirectTestHosts(t *testing.T) {
 // A verdict goes to the model and into the report: no text of the target and
 // nothing that a request sent.
 func TestImpactVerdictsHoldNoTargetText(t *testing.T) {
+	t.Parallel()
 	const canary = "s3cr3tCanary"
 	at := "https://app.test/" + canary + "?q=" + canary + "%27%3Cb%3E"
 	bodies := []string{canary, "<p>" + canary + "&#39;&lt;b&gt;</p>", ""}
@@ -1086,6 +1102,7 @@ func TestImpactVerdictsHoldNoTargetText(t *testing.T) {
 
 // More than the bounds is not judged, and what is within them is judged fast.
 func TestImpactBounds(t *testing.T) {
+	t.Parallel()
 	const at = "https://app.test/items?id="
 	base := ImpactExchange{"baseline", cite("", at+"1", 200, "chair").AccessExchange}
 	one := ImpactExchange{"proof", cite("", at+"1%27", 500, sqlErr).AccessExchange}
@@ -1180,6 +1197,7 @@ func TestImpactBounds(t *testing.T) {
 
 // A request that was not compared completely is not refused by any class.
 func TestImpactIncompleteRequestIsNotRefused(t *testing.T) {
+	t.Parallel()
 	long := "&p=%27" + strings.Repeat("a", maxImpactPayload)
 	for _, tc := range []struct {
 		class, url, body string
@@ -1215,6 +1233,7 @@ func TestImpactIncompleteRequestIsNotRefused(t *testing.T) {
 
 // The calculations and the markers that are looked for have a bound over all requests.
 func TestImpactTokensAreBounded(t *testing.T) {
+	t.Parallel()
 	expressions := func(from, to int) (query string) {
 		for i := from; i < to; i++ {
 			query += fmt.Sprintf("&p%02d=%d*1000", i, 100+i)
@@ -1245,6 +1264,7 @@ func TestImpactTokensAreBounded(t *testing.T) {
 }
 
 func TestSentExpressions(t *testing.T) {
+	t.Parallel()
 	for value, want := range map[string]string{
 		"{12*345}": "{12*345} 4140", "#{12*345}": "#{12*345} 4140", "*{12*345}": "*{12*345} 4140", "@{12*345}": "@{12*345} 4140",
 		"@(12*345)": "@(12*345) 4140", "$((12*345))": "$((12*345)) 4140", "(12*345)": " 4140", "{{12*345 -}}": "{{12*345 -}} 4140", "{{- 7*'7' -}}": "{{- 7*'7' -}} 7777777",
@@ -1282,6 +1302,7 @@ func TestSentExpressions(t *testing.T) {
 // A text of digits can be read as a number, and one value holds a bounded number
 // of calculations.
 func TestSentExpressionNumbers(t *testing.T) {
+	t.Parallel()
 	for value, want := range map[string]string{"7*'12'": "84", `7*"12"`: "84", "2*'123456789'": "246913578", "2*'1234567890'": "", "7*'ab'": ""} {
 		if got := strings.Join(sentExpressions(value)[0].weak, " "); got != want {
 			t.Errorf("%s: %q, want %q", value, got, want)
@@ -1296,6 +1317,7 @@ func TestSentExpressionNumbers(t *testing.T) {
 
 // A page can write the result with any of the usual separators.
 func TestImpactGroupedResult(t *testing.T) {
+	t.Parallel()
 	base := cite("baseline", "https://app.test/hello?name=bob", 200, "Hello bob")
 	for _, sep := range []string{",", ".", " ", "'", "\u00a0", "\u202f", "\u2019"} {
 		v := judgeSSTI([]citedExchange{base, cite("proof", "https://app.test/hello?name=%7B%7B1234*4321%7D%7D", 200, "Hello 5"+sep+"332"+sep+"114")}, false)
@@ -1309,6 +1331,7 @@ func TestImpactGroupedResult(t *testing.T) {
 }
 
 func TestStandsIn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		text string
 		want bool
@@ -1324,6 +1347,7 @@ func TestStandsIn(t *testing.T) {
 
 // Every form of a sign is recognised, and what only resembles it is not.
 func TestImpactSigns(t *testing.T) {
+	t.Parallel()
 	prints := func(value string) bool {
 		m := printedMarkers(value)
 		return len(m) == 1 && slices.Contains([]string{"kq7wz3m", "Kq7_wz-3m", "kq7wz"}, m[0].marker)
@@ -1452,6 +1476,7 @@ func (r callbackRecorder) FindingCallbacks(context.Context, int64, traffic.Acces
 }
 
 func TestCheckFindingImpactReadsCallbacks(t *testing.T) {
+	t.Parallel()
 	login := cite("", "https://app.test/fetch?url=http%3A%2F%2F127.0.0.1%2F", 401, "Please log in").AccessExchange
 	run := func(r FindingRecorder) string {
 		ts := NewToolSet(nil, "worker")
@@ -1484,6 +1509,7 @@ func TestCheckFindingImpactReadsCallbacks(t *testing.T) {
 }
 
 func TestCheckFindingImpactBounds(t *testing.T) {
+	t.Parallel()
 	x := cite("", "https://app.test/items?id=1%27", 403, "Forbidden").AccessExchange
 	run := func(x traffic.AccessExchange, refs int) string {
 		ts := NewToolSet(nil, "worker")
@@ -1533,7 +1559,7 @@ func TestReportFindingImpactJudges(t *testing.T) {
 	previous := FindingTrafficBindingEnabled()
 	SetFindingTrafficBindingEnabled(func() bool { return true })
 	t.Cleanup(func() { SetFindingTrafficBindingEnabled(previous) })
-	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	tr, err := openTestTraffic(t, t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,6 +25,7 @@ import (
 //   - 6.5.2/6.9: one connection's flow-control window bounds the bodies that can
 //     go out before any response is read.
 func TestH2SinglePacketRefusesShapesAStrictPeerRejects(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		reqs   []RawHTTPRequest
@@ -153,6 +154,7 @@ func TestH2SinglePacketRefusesShapesAStrictPeerRejects(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dialled := false
 			_, err := RaceHTTP(context.Background(), RaceHTTPRequest{Mode: ModeH2SinglePacket, Requests: tc.reqs},
 				func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -176,6 +178,7 @@ func TestH2SinglePacketRefusesShapesAStrictPeerRejects(t *testing.T) {
 // above are the only shapes it refuses. Each row here must reach the dial, and
 // the test fails if validation refuses it first.
 func TestH2SinglePacketAcceptsShapesAStrictPeerAccepts(t *testing.T) {
+	t.Parallel()
 	base := func() []RawHTTPRequest {
 		return []RawHTTPRequest{
 			{Method: "GET", URL: "https://a.example/"},
@@ -220,6 +223,7 @@ func TestH2SinglePacketAcceptsShapesAStrictPeerAccepts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dialled := false
 			_, err := RaceHTTP(context.Background(), RaceHTTPRequest{Mode: ModeH2SinglePacket, Requests: tc.reqs},
 				func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -244,6 +248,7 @@ func TestH2SinglePacketAcceptsShapesAStrictPeerAccepts(t *testing.T) {
 // today's behaviour rather than a bug: if the mode is meant to carry a vhost
 // probe, the fix is to take :authority from the Host field when the flag is set.
 func TestH2SinglePacketIgnoresAllowArbitraryHost(t *testing.T) {
+	t.Parallel()
 	reqs := []RawHTTPRequest{
 		{Method: "GET", URL: "https://a.example/", AllowArbitraryHost: true, Headers: []Header{{Name: "Host", Value: "internal.example"}}},
 		{Method: "GET", URL: "https://a.example/"},

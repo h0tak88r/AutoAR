@@ -25,6 +25,7 @@ func callbackExchange(id, rawURL, body string, headers ...string) traffic.Access
 }
 
 func TestFindingCallbacksOfTheListener(t *testing.T) {
+	t.Parallel()
 	store, err := oob.NewStore("https://callback.test/base")
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +73,26 @@ func TestFindingCallbacksOfTheListener(t *testing.T) {
 	}
 	if got := count(42, callbackExchange("x-tied", "https://callback.test/base/oob/"+tied, "")); got != 0 {
 		t.Errorf("a request to the listener itself: %d callbacks", got)
+	}
+	// DNS-only store: a direct HTTP request to the OOB DNS zone is also excluded.
+	dnsStore, err := oob.NewStoreWithOptions(oob.StoreOptions{DNSDomain: "oob.callback.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dnsProbe, err := dnsStore.Allocate("42", 1, "ssrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dnsStore.IndexOutgoing("42", "x-dns", "GET", target+"?u="+dnsProbe.CallbackDomain, "app.test", "/fetch", http.Header{}, nil)
+	if _, ok := dnsStore.RecordDNSCallback(oob.DNSToken(dnsProbe.Token), "A", dnsProbe.CallbackDomain, "10.0.0.9:5353"); !ok {
+		t.Fatal("DNS callback was not taken")
+	}
+	dnsRec := scopedFindingRecorder{Store: rec.Store, oob: dnsStore}
+	if got, err := dnsRec.FindingCallbacks(context.Background(), 42, callbackExchange("x-dns", target, "")); err != nil || got != 1 {
+		t.Errorf("target exchange with DNS callback: %d, %v, want 1", got, err)
+	}
+	if got, err := dnsRec.FindingCallbacks(context.Background(), 42, callbackExchange("x-dns", "https://"+dnsProbe.CallbackDomain+"/", "")); err != nil || got != 0 {
+		t.Errorf("direct request to OOB DNS domain: %d, %v, want 0", got, err)
 	}
 	if _, err := rec.FindingCallbacks(context.Background(), 0, callbackExchange("x-tied", target, "")); err == nil {
 		t.Error("no task is not an error")
@@ -138,6 +159,7 @@ func TestFindingCallbacksOfDNSLogPG(t *testing.T) {
 }
 
 func TestTaskFindingRecorderKnowsTheListener(t *testing.T) {
+	t.Parallel()
 	store, err := oob.NewStore("https://callback.test")
 	if err != nil {
 		t.Fatal(err)

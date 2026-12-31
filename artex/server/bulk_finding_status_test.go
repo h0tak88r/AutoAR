@@ -10,6 +10,7 @@ import (
 // The bulk endpoint validates the whole request before touching the database, so
 // a malformed body, an unknown status and an empty id list are client errors.
 func TestBulkFindingStatusValidation(t *testing.T) {
+	t.Parallel()
 	s := &Server{m: &Manager{}}
 	cases := []struct {
 		name string
@@ -34,6 +35,7 @@ func TestBulkFindingStatusValidation(t *testing.T) {
 }
 
 func TestNormalizeFindingIDs(t *testing.T) {
+	t.Parallel()
 	got := normalizeFindingIDs([]int64{0, -1, 2, 2, 3, 4}, 2)
 	if len(got) != 2 || got[0] != 2 || got[1] != 3 {
 		t.Fatalf("got %v, want [2 3]", got)
@@ -44,6 +46,7 @@ func TestNormalizeFindingIDs(t *testing.T) {
 }
 
 func TestBulkFindingReportStateValidation(t *testing.T) {
+	t.Parallel()
 	s := &Server{m: &Manager{}}
 	cases := []struct {
 		name string

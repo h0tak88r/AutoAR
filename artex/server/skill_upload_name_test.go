@@ -13,6 +13,7 @@ import (
 // The uploaded skill is installed under the name the skill parser reads from the
 // frontmatter, which is YAML: comments and nested mappings are not part of it.
 func TestSkillNameFromFrontmatterYAML(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"trailing comment":   "---\nname: web-recon # internal\ndescription: x\n---\n",
 		"nested name before": "---\nmetadata:\n  name: Jane Doe\nname: web-recon\ndescription: x\n---\n",
@@ -28,6 +29,7 @@ func TestSkillNameFromFrontmatterYAML(t *testing.T) {
 // A frontmatter that is not valid YAML still gives its name line, and one with
 // no name leaves the caller to fall back to the folder or zip name.
 func TestSkillNameFromFrontmatterFallback(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ md, want string }{
 		{"---\nname: web-recon\ndescription: scope: all hosts\n---\n", "web-recon"},
 		{"---\r\nname: 'web-recon'\r\ndescription: x\r\n---\r\n", "web-recon"},
@@ -67,6 +69,7 @@ func TestSkillNameFromHugeFrontmatterIsRefused(t *testing.T) {
 // An upload is installed under the name the skill loader reads. Frontmatter over
 // the size limit is refused, not installed under a nested name.
 func TestUploadSkillNameMatchesLoader(t *testing.T) {
+	t.Parallel()
 	archive := func(size int) []byte {
 		head, tail := "metadata:\n  name: nested\n  note: ", "\nname: web-recon\ndescription: x"
 		fm := head + strings.Repeat("a", size-len(head)-len(tail)) + tail
@@ -96,6 +99,7 @@ func TestUploadSkillNameMatchesLoader(t *testing.T) {
 // The size limit is for the frontmatter alone, which ends where the skill loader
 // ends it: at the first line that starts with "---", even with a comment on it.
 func TestUploadSkillBodyIsNotFrontmatter(t *testing.T) {
+	t.Parallel()
 	for _, closing := range []string{"---", "--- # end of metadata", "---\r"} {
 		body := strings.Repeat("Check every host.\n", maxSkillYAMLBytes/10)
 		md := "---\nmetadata:\n  name: nested\nname: web-recon\ndescription: finds hosts\n" + closing + "\n" + body
@@ -118,6 +122,7 @@ func TestUploadSkillBodyIsNotFrontmatter(t *testing.T) {
 // The skill loader drops the whole frontmatter when a text field is not text, so
 // the upload must not report success.
 func TestSkillNameFromFrontmatterRefusesWrongTypes(t *testing.T) {
+	t.Parallel()
 	for _, md := range []string{
 		"---\nname: web-recon # note\ndescription: [normal]\n---\n",
 		"---\nname: web-recon\nlicense: {a: b}\n---\n",

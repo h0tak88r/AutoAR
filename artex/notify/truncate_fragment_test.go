@@ -12,6 +12,7 @@ import (
 // "&0…": a dangling entity prefix, which is exactly what a parser that only
 // recognizes entities rejects, losing the whole message.
 func TestTruncateHTMLBacksOffChainedFragments(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		max  int
@@ -40,6 +41,7 @@ func TestTruncateHTMLBacksOffChainedFragments(t *testing.T) {
 // TestTruncateHTMLBacksOffChainedTags is the same rule for a cut that exposes an
 // earlier unclosed tag.
 func TestTruncateHTMLBacksOffChainedTags(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		in   string
 		max  int

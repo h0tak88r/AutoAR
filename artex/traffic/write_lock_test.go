@@ -8,6 +8,7 @@ import (
 // The holder releases the lock and takes it again at once, as the full-text
 // queue does between two batches. Whoever waits must come first.
 func TestWriteLockGoesToTheWaiter(t *testing.T) {
+	t.Parallel()
 	var l writeLock
 	for range 100 {
 		var order []string

@@ -19,6 +19,7 @@ import (
 // The goal URL of an IPv6 literal carries brackets, and "]" otherwise ends a
 // link, so only the brackets around the host belong to it.
 func TestFirstGoalURL(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, text, want string }{
 		{"ipv6 with port and path", "test http://[2001:db8::1]:8080/app now", "http://[2001:db8::1]:8080/app"},
 		{"ipv6 without port", "test https://[2001:db8::1]", "https://[2001:db8::1]"},

@@ -14,7 +14,16 @@ test("latest history merges with live messages that arrived first and keeps runn
   assert.deepEqual(seqs(s), [3, 5, 6]);
   assert.equal(s.transcript.running, true);
   assert.equal(s.transcript.hasMore, true);
-  assert.equal(s.transcript.historyLoaded, true);
+  assert.equal(s.transcript.initialHistory, "loaded");
+});
+
+test("failed history stays distinct from a successful empty page across polls and resets", () => {
+  const failed = reduce([{ type: "latestHistoryFailed" }, { type: "messagesPolled", items: [act(1)], running: true }]);
+  assert.equal(failed.transcript.initialHistory, "failed");
+  const reset = chatViewReducer(failed, { type: "conversationReset" });
+  assert.equal(reset.transcript.initialHistory, "pending");
+  const empty = chatViewReducer(reset, { type: "latestHistoryLoaded", items: [], hasMore: false, running: true });
+  assert.equal(empty.transcript.initialHistory, "loaded");
 });
 
 test("an idle poll returns the same state", () => {

@@ -15,6 +15,7 @@ import (
 // ref names exactly one scope: one positive task id or one positive
 // conversation id, the shape the store accepts.
 func TestTargetScopeRef(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		scope TargetScope
 		want  db.TargetScopeRef

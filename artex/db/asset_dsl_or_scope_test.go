@@ -11,6 +11,7 @@ import (
 // task-scope clause with AND, and AND binds tighter than OR, so an unparenthesised
 // disjunction lets the first branch return rows from outside the task scope.
 func TestBuildDSLWhereWrapsOr(t *testing.T) {
+	t.Parallel()
 	node, err := ParseDSL("domain=alpha OR domain=beta")
 	if err != nil {
 		t.Fatal(err)

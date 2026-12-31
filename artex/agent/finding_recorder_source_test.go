@@ -8,6 +8,7 @@ import (
 )
 
 func TestFindingRecorderHasNoLegacyTrafficGuidance(t *testing.T) {
+	t.Parallel()
 	// Check the declaration directly: an unused constant cannot affect prompt output.
 	f, err := parser.ParseFile(token.NewFileSet(), "finding_recorder.go", nil, parser.SkipObjectResolution)
 	if err != nil {

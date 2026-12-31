@@ -6,6 +6,7 @@ import "testing"
 // "python3.11", the "sqlite3" binary and the "mkfs.ext4" helper all reduce to
 // their base program, but a name that is only digits and dots is kept as is.
 func TestArgvProgramNameVersionSuffix(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ in, want string }{
 		{"python3.11", "python"},
 		{"/usr/bin/python3.11", "python"},

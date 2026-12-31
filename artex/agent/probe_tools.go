@@ -34,9 +34,19 @@ const (
 	redactedProbeValue = "<redacted>"
 )
 
+// withProtocolVerifiers adds the verifiers for GraphQL and JWT while the tools of withWireTools exist.
+func withProtocolVerifiers(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) []actool.CoreTool {
+	if WireRecorderFrom(ctx) == nil {
+		return tools
+	}
+	return append(tools, guardedProbe{tsx.verifyGraphQLTool()}, guardedProbe{tsx.verifyJWTTool()}) // AutoAR: guarded
+}
+
 // probeToolsRule is code-owned and sent only while traffic is recorded, when
 // the probe tools exist.
-const probeToolsRule = "\n- Injection checks: use batch_probe to try many values or parameters of one request in one call, verify_sqli to decide on a possible SQL injection and verify_timing to decide on a delay payload, instead of curl loops and single slow answers. They compare in code, record every request, and cost one call. Only a verdict of confirmed is evidence, with the exchange ids of its steps."
+const probeToolsRule = "\n- Injection checks: use batch_probe to try many values or parameters of one request in one call, verify_sqli to decide on a possible SQL injection and verify_timing to decide on a delay payload, instead of curl loops and single slow answers. They compare in code, record every request, and cost one call. Only a verdict of confirmed is evidence, with the exchange ids of its steps." +
+	"\n- API checks of the same kind: verify_graphql on a recorded GraphQL query (introspection, name suggestions, limits, and with an exchange_id of each other account in actors which fields that account gets), verify_jwt_oidc on a recorded request that needs its JWT (whether the signature is verified, and what the OpenID provider announces)." +
+	"\n- Hidden parameters: prefer param_mine (SearchExtraTools) when available before ffuf."
 
 // probeRequest names the request that is probed and the place of the value.
 type probeRequest struct {
@@ -118,6 +128,7 @@ type prober struct {
 	x              traffic.AccessExchange
 	mutation       bool
 	allowMutations bool
+	blind          bool // it carries a browser session, which is not recorded
 	timeoutMS      int
 }
 
@@ -238,7 +249,7 @@ func (p *prober) deliver(step, shownVal string, x traffic.AccessExchange) (traff
 		p.sender.stopped = "blocked_by_policy"
 		return traffic.AccessAnswer{}, probeStep{Step: step, Value: shownVal, authMatrixAnswer: authMatrixAnswer{Error: "not_sent"}}, nil
 	}
-	answer, shown := p.sender.deliver(req, mutation)
+	answer, shown := p.sender.deliverExchange(req, mutation, p.blind, traffic.AccessCookieCSRFBlindRecord{})
 	return answer, probeStep{Step: step, Value: shownVal, authMatrixAnswer: shown, MS: shown.ms, SQLError: traffic.SQLErrorIn(answer.Body)}, nil
 }
 

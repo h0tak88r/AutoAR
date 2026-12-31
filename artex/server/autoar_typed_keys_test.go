@@ -419,7 +419,7 @@ func TestReadersNeverSeeKeysAdminsTyped(t *testing.T) {
 		"/api/target-gate/exemptions/history":         {"exemption"},
 		"/api/traffic/rewrite-rules":                  {"rewrite", "value"},
 		"/api/traffic/hooks":                          {"hook", "hooknote"},
-		"/api/tools":                                  {"address", "command", "default", "script", "tooltext"}, // header values, the proxy and the body are hidden from admins too
+		"/api/tools":                                  {"command", "default", "script", "tooltext"}, // header values, the proxy, the body and a key in the address are hidden from admins too
 	})
 	if body := get("reader", "/api/tools"); strings.Contains(body, "print(API_KEY)") || strings.Contains(body, letters+".example.com") {
 		t.Errorf("a reader reads how a tool runs: %.600s", body)

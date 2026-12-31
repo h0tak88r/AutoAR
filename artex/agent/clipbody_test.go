@@ -6,6 +6,7 @@ import (
 )
 
 func TestClipBodyFlattensNewlines(t *testing.T) {
+	t.Parallel()
 	got := clipBody("ok\r\ninjected log line\n")
 	if strings.Contains(got, "\n") || strings.Contains(got, "\r") {
 		t.Fatalf("clipBody kept a line break: %q", got)

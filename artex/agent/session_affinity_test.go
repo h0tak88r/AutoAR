@@ -33,6 +33,7 @@ func affinityRequest(sid string) *http.Request {
 	return r
 }
 func TestAffinityRecoveryPersistsAndPreservesInput(t *testing.T) {
+	t.Parallel()
 	var ids, bodies []string
 	tr := &affinityTransport{format: "openai", options: llmpolicy.Options{SessionHeaderMode: llmpolicy.Auto, SessionRecoveryMode: llmpolicy.Auto, PromptCacheKeyMode: llmpolicy.Off}, base: affinityRT(func(r *http.Request) (*http.Response, error) {
 		b, _ := io.ReadAll(r.Body)
@@ -76,6 +77,7 @@ func TestAffinityRecoveryPersistsAndPreservesInput(t *testing.T) {
 	}
 }
 func TestAffinityNonMatchingErrorsAndBound(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -122,6 +124,7 @@ func TestAffinityNonMatchingErrorsAndBound(t *testing.T) {
 }
 
 func TestAffinityRecoveryRequiresEligibleRequest(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		alter func(*http.Request, *affinityTransport)
@@ -167,6 +170,7 @@ func TestAffinityRecoveryRequiresEligibleRequest(t *testing.T) {
 	}
 }
 func TestAffinityBudgetSurvivesSDKRetry(t *testing.T) {
+	t.Parallel()
 	for _, stream := range []bool{false, true} {
 		calls := 0
 		var bodies []string
@@ -206,6 +210,7 @@ func TestAffinityBudgetSurvivesSDKRetry(t *testing.T) {
 	}
 }
 func TestAffinityConcurrentRotationAndCapacity(t *testing.T) {
+	t.Parallel()
 	tr := &affinityTransport{}
 	const n = 32
 	values := make(chan string, n)
@@ -240,6 +245,7 @@ func TestAffinityConcurrentRotationAndCapacity(t *testing.T) {
 	}
 }
 func TestAffinityCacheKeyIsRequestScoped(t *testing.T) {
+	t.Parallel()
 	for _, stream := range []bool{false, true} {
 		for _, mode := range []string{llmpolicy.Session, llmpolicy.Off} {
 			t.Run(fmt.Sprintf("stream=%t/mode=%s", stream, mode), func(t *testing.T) {
@@ -301,6 +307,7 @@ func TestAffinityCacheKeyIsRequestScoped(t *testing.T) {
 }
 
 func TestAffinityBodyPreservesFieldsAndReplay(t *testing.T) {
+	t.Parallel()
 	body := `{"model":"test","max_completion_tokens":32768,"tools":[{"schema":{"large":9007199254740993}}],"messages":[{"role":"user","content":"a\nb"}],"stream":true}`
 	req, _ := http.NewRequest(http.MethodPost, "https://tokenhub.tencentmaas.com/v1/chat/completions", strings.NewReader(body))
 	out, err := withPromptCacheKey(req, "session")
@@ -345,6 +352,7 @@ func TestAffinityBodyPreservesFieldsAndReplay(t *testing.T) {
 }
 
 func TestAffinityPreservesRedirectPolicy(t *testing.T) {
+	t.Parallel()
 	origin, _ := http.NewRequest(http.MethodGet, "https://api.openai.com/v1", nil)
 	other, _ := http.NewRequest(http.MethodGet, "https://other.invalid/v1", nil)
 	for _, strict := range []bool{false, true} {
@@ -367,6 +375,7 @@ func TestAffinityPreservesRedirectPolicy(t *testing.T) {
 }
 
 func TestAffinityPreservesLegacyConfigAndOutputCap(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"", "max_completion_tokens"} {
 		for _, stream := range []bool{false, true} {
 			for _, cap := range []int{0, 24576} {
@@ -455,6 +464,7 @@ func TestAffinityPreservesLegacyConfigAndOutputCap(t *testing.T) {
 }
 
 func TestAffinityResponsesPreservesOutputCap(t *testing.T) {
+	t.Parallel()
 	for _, stream := range []bool{false, true} {
 		for _, cap := range []int{0, 24576} {
 			t.Run(fmt.Sprintf("stream=%t/cap=%d", stream, cap), func(t *testing.T) {

@@ -67,6 +67,7 @@ func checkScanFacts(t *testing.T, s *scanIngest) {
 // nmap: counters, the user hostname bound and the PTR name not, web ports as
 // HTTP services with URL and port, the others as plain services.
 func TestScanIngestNmap(t *testing.T) {
+	t.Parallel()
 	s := parseScan(t, "nmap-xml", nmapFixture)
 	got := []int{s.Events, len(s.hosts), s.Ports, len(s.urls), s.Skipped, len(s.Facts), len(s.Assets)}
 	if fmt.Sprint(got) != "[3 2 4 3 0 2 6]" || s.Truncated {
@@ -77,7 +78,7 @@ func TestScanIngestNmap(t *testing.T) {
 	for _, a := range s.Assets {
 		switch {
 		case a.Type == "ip" && a.IP == "198.51.100.77":
-			if fmt.Sprint(a.BoundDomains) != "[scan-ingest.example.com]" || len(a.OpenPorts) != 3 {
+			if fmt.Sprint(a.BoundDomains) != "[scan-ingest.example.com]" || fmt.Sprint(a.OpenPorts) != "[{22 ssh} {80 http} {443 https}]" {
 				t.Fatalf("ip asset %+v", a)
 			}
 		case a.Type == "service" && a.URL != "":
@@ -100,6 +101,7 @@ func TestScanIngestNmap(t *testing.T) {
 // A file cut short keeps the hosts read before the cut and says so; a file
 // that is not nmap XML is refused.
 func TestScanIngestNmapTruncated(t *testing.T) {
+	t.Parallel()
 	cut := nmapFixture[:strings.Index(nmapFixture, `<host><status state="up"/><address addr="2001`)+40]
 	s := parseScan(t, "nmap-xml", cut)
 	if !s.Truncated || s.Events != 1 || len(s.Facts) != 1 {
@@ -112,6 +114,7 @@ func TestScanIngestNmapTruncated(t *testing.T) {
 
 // Notable items stop at 20 per type while the counters go on.
 func TestScanIngestNotableCap(t *testing.T) {
+	t.Parallel()
 	var b strings.Builder
 	b.WriteString("<nmaprun>\n")
 	for i := range 30 {
@@ -133,6 +136,7 @@ func TestScanIngestNotableCap(t *testing.T) {
 // outside it, and any symlink (external or internal, file or directory) are
 // refused, aligned with openBbotOutput.
 func TestOpenScanOutputConfinement(t *testing.T) {
+	t.Parallel()
 	root, outside := t.TempDir(), t.TempDir()
 	write := func(p string) {
 		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
@@ -200,6 +204,7 @@ const ffufFixture = `{"commandline":"ffuf -u https://scan-ingest.example.com/FUZ
 `
 
 func TestScanIngestJSONFormats(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		format, content string
 		want            string // events hosts urls skipped facts assets
@@ -230,6 +235,7 @@ func TestScanIngestJSONFormats(t *testing.T) {
 // ffuf cut short keeps the results read before the cut; a file that is not
 // JSON is refused.
 func TestScanIngestFfufTruncated(t *testing.T) {
+	t.Parallel()
 	cut := ffufFixture[:strings.Index(ffufFixture, `{"input":{"FUZZ":"ignore`)+10]
 	s := parseScan(t, "ffuf-json", cut)
 	if !s.Truncated || s.Events != 1 || len(s.Facts) != 1 {
@@ -243,6 +249,7 @@ func TestScanIngestFfufTruncated(t *testing.T) {
 // JSONL: an invalid line is skipped, a line over 64 KiB is dropped without
 // losing its neighbours.
 func TestScanIngestJSONLLineLimits(t *testing.T) {
+	t.Parallel()
 	long := `{"template-id":"long","host":"scan-ingest.example.com","pad":"` + strings.Repeat("a", bbotMaxLineBytes) + "\"}\n"
 	s := parseScan(t, "nuclei-jsonl", nucleiFixture+long+nucleiFixture)
 	if s.Oversized != 1 || s.Skipped != 4 || s.Events != 4 {
@@ -253,6 +260,7 @@ func TestScanIngestJSONLLineLimits(t *testing.T) {
 // scanURL drops the userinfo and keeps scheme, host, port, path and query; an
 // @ in the path is not userinfo; a URL it refused before is still refused.
 func TestScanURLUserinfo(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ raw, url, host string }{
 		{"http://scanuser:s3cr3t@scan-ingest.example.com:8080/app?id=7&x=y", "http://scan-ingest.example.com:8080/app?id=7&x=y", "scan-ingest.example.com"},
 		{"https://scanuser@scan-ingest.example.com/app", "https://scan-ingest.example.com/app", "scan-ingest.example.com"},
@@ -270,6 +278,7 @@ func TestScanURLUserinfo(t *testing.T) {
 }
 
 func TestStripUserinfo(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"https://scanuser:s3cr3t@scan-ingest.example.com:443/login?next=1": "https://scan-ingest.example.com:443/login?next=1",
 		"http://scanuser:s3cr3t@scan-ingest.example.com/%zz":               "http://scan-ingest.example.com/%zz",
@@ -335,6 +344,7 @@ func checkNoUserinfo(t *testing.T, format string, s *scanIngest) {
 }
 
 func TestScanIngestStripsUserinfo(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		format, content string
 		want            string // events urls facts assets
@@ -369,6 +379,7 @@ func TestScanIngestStripsUserinfo(t *testing.T) {
 // The same URL with different credentials is one URL after normalisation:
 // both events are counted, both assets carry the same URL.
 func TestScanIngestUserinfoDedup(t *testing.T) {
+	t.Parallel()
 	s := parseScan(t, "httpx-jsonl", httpxUserinfoDedupFixture)
 	if s.Events != 2 || len(s.urls) != 1 || len(s.Assets) != 2 || s.Assets[0].URL != s.Assets[1].URL ||
 		s.Assets[0].URL != "https://scan-ingest.example.com/app?id=7" {
@@ -383,6 +394,7 @@ const httpxUserinfoDedupFixture = `{"url":"https://alice:s3cr3t-one@scan-ingest.
 
 // Past scanMaxItems assets and facts, records are counted, not ingested.
 func TestScanIngestItemCap(t *testing.T) {
+	t.Parallel()
 	var b strings.Builder
 	n := scanMaxItems/2 + 10 // each httpx record yields one asset and one fact
 	for i := range n {
@@ -409,6 +421,7 @@ func decodeScanDetail(t *testing.T, f factItem) map[string]any {
 }
 
 func TestScanIngestNmapFilteredInconclusive(t *testing.T) {
+	t.Parallel()
 	t.Run("inconclusive_net_unreach_omits_ip_asset", func(t *testing.T) {
 		const xml = `<?xml version="1.0" encoding="UTF-8"?><nmaprun>
 <host><status state="up"/><address addr="198.51.100.10" addrtype="ipv4"/>
@@ -628,6 +641,7 @@ func TestScanIngestNmapFilteredInconclusive(t *testing.T) {
 // claims one: httpx and ffuf both emit entries without a status when the request
 // never produced a response, and "status 0" reads as a measured answer.
 func TestScanIngestNoInventedStatus(t *testing.T) {
+	t.Parallel()
 	httpxNoStatus := `{"url":"https://no-status.example.com/","title":"t","content_length":0}`
 	s := parseScan(t, "httpx-jsonl", httpxNoStatus+"\n")
 	checkScanFacts(t, s)

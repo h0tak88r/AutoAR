@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -25,6 +26,7 @@ var noTargetTools = strSet(
 	"captcha_solve",   // so does the engine; the solver service, not the target, is asked
 	"autoar_records",  // a host is only looked up in AutoAR
 	"autoar_scan",     // AutoAR asks public sources about a domain, nothing connects to it
+	"oob_probe", "oob_check",
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"path_access",    // filesystem grant request; the path is not a network target
@@ -38,10 +40,15 @@ var noTargetTools = strSet(
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
+	// exports of cloud accounts and clusters are read from files, and nothing is sent
+	"ingest_cloud_surface", "cloud_attack_paths",
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
+	"ingest_binary_surface",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
 	"cve_lookup",
+	// reads a saved or recorded API description: target_url says what it is about, nothing is sent
+	"ingest_openapi_surface",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
@@ -49,19 +56,33 @@ var noTargetTools = strSet(
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"set_finding_status",
+	// the tunnel registry: the ranges behind a tunnel are described, and nothing is
+	// sent there. The egress proxy checks each later connection.
+	"register_pivot", "list_pivots", "remove_pivot",
+	// exports of a directory are read from files, and nothing is sent
+	"ingest_ad_surface", "ad_attack_paths",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	"ghidra_summary", "ghidra_imports", "ghidra_xrefs", "ghidra_jobs", "ghidra_cancel",
+	// source trees and git repositories in the working directory: only files are read
+	"code_symbols", "code_callgraph", "code_taint_slice", "code_auth_matrix", "git_diff_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// noa context compaction: the input is a summary of the block, and the hosts
 	// it mentions are the ones the task already worked with, not a request.
 	"Compress",
 	// recorded traffic
-	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals",
+	"traffic_search", "traffic_get", "traffic_blob", "traffic_messages", "diff_identity", "traffic_surface", "traffic_object_flow", "traffic_blind_diff", "traffic_ai_surface", "traffic_signals", "traffic_state_twin",
 )
+
+// IsNoTargetTool reports whether name is a built-in tool whose input never
+// names a network target (file, session, coordination, inspection, or platform
+// record tools).
+func IsNoTargetTool(name string) bool {
+	return noTargetTools[name]
+}
 
 // ExtractTargets returns the network targets a tool call declares in its
 // input, normalised and without duplicates, in order of appearance.
@@ -125,24 +146,35 @@ func extractDeclared(toolName string, input []byte) targetList {
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
 			out.scanCommand(decoded)
 		}
-	case "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract":
+	case "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract", "param_mine", "verify_graphql", "verify_jwt_oidc":
 		out.addProbed(input)
 	case "RawHTTP", "RaceHTTP":
 		out.scanWire(input)
 	default:
 		out.scanStrings(input)
 	}
+	if out.budget != nil && out.budget.isExhausted() {
+		out.markIncomplete(out.budget.reason())
+	}
 	return out
 }
 
-// declaredInput holds the fields of the built-in tools that carry a target.
+// declaredInput holds the fields of the built-in tools decoded with Go struct
+// semantics (case-insensitive key matching, last duplicate wins) so target
+// extraction, rule matching, and risk scoring read the same values the tools do.
 type declaredInput struct {
-	URL     string   `json:"url"`
-	Command string   `json:"command"`
-	Code    string   `json:"code"`
-	Text    string   `json:"text"`
-	Paste   string   `json:"paste"`
-	Hex     []string `json:"hex"`
+	URL          string   `json:"url"`
+	Command      string   `json:"command"`
+	Code         string   `json:"code"`
+	Text         string   `json:"text"`
+	Paste        string   `json:"paste"`
+	Hex          []string `json:"hex"`
+	Keys         []string `json:"keys"`
+	Submit       bool     `json:"submit"`
+	FilePath     string   `json:"file_path"`
+	Path         string   `json:"path"`
+	NotebookPath string   `json:"notebook_path"`
+	Method       string   `json:"method"`
 }
 
 // DecodeShellHex returns the bytes that the hex field of a shell_send call
@@ -182,10 +214,32 @@ func declaredFields(input []byte) declaredInput {
 	return in
 }
 
+const (
+	maxEmbeddedCmdDepth = 4
+	maxEmbeddedCmdScans = 32
+)
+
 type targetList struct {
-	targets []Target
-	seen    map[Target]bool
-	urls    []string // the URLs that name a target, as written
+	targets          []Target
+	seen             map[Target]bool
+	urls             []string // the URLs that name a target, as written
+	embeddedScans    int
+	budget           *producerBudget
+	incompleteReason string
+}
+
+func (l *targetList) markIncomplete(reason string) {
+	if reason == "" || l.incompleteReason != "" {
+		return
+	}
+	l.incompleteReason = reason
+}
+
+func (l *targetList) producerBudget() *producerBudget {
+	if l.budget == nil {
+		l.budget = newProducerBudget()
+	}
+	return l.budget
 }
 
 func (l *targetList) add(t Target) {
@@ -249,8 +303,9 @@ var (
 	// [IPv6] and [IPv6]:port.
 	reBracketed = regexp.MustCompile(`\[([0-9A-Fa-f:.]+(?:%[\w.\-]+)?)\](?::(\d{1,5}))?`)
 	// The bash /dev/tcp and /dev/udp paths connect to the host and port they
-	// name; the host may be any form of an IPv4 address.
-	reDevTCP = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/([\w.\-]+)/(\d{1,5})`)
+	// name; the host may be any form of an IPv4 address, an IPv6 literal
+	// (including :: and bracketed forms), or a hostname.
+	reDevTCP = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/([\w.:\-\[\]]+)/(\d{1,5})`)
 	// The other IPv4 forms inet_aton reads (127.1, 2130706433, 0x7f000001,
 	// 0177.0.0.1), with or without a port: one to four parts, checked by the
 	// parser afterwards.
@@ -270,10 +325,17 @@ func (l *targetList) scan(s string) {
 	if filtered, ok := blankNonRoutingHeaderValues(s); ok {
 		s = filtered
 	}
-	l.scanWithDepth(s, 0)
+	l.scanWithDepth(s, 0, false)
 }
 
-func (l *targetList) scanWithDepth(s string, depth int) {
+func (l *targetList) scanWithCommandContext(s string) {
+	if filtered, ok := blankNonRoutingHeaderValues(s); ok {
+		s = filtered
+	}
+	l.scanWithDepth(s, 0, true)
+}
+
+func (l *targetList) scanWithDepth(s string, depth int, fromCommand bool) {
 	if s == "" {
 		return
 	}
@@ -311,7 +373,7 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 	// The /dev/tcp and /dev/udp paths and the other IPv4 forms have their own
 	// passes; either can be the only thing a string holds.
 	canDevTCP := hasSlash && containsASCIIFold(s, "/dev/")
-	canIPv4Forms := hasDigit && (dotCount > 0 || colonCount > 0)
+	canIPv4Forms := hasDigit && (dotCount > 0 || colonCount > 0 || hasSlash)
 	if !canIntentNoSlash && !canURL && !canBracket && !canIPv6 && !canIPv4 && !canHostPort && !canDevTCP && !canIPv4Forms {
 		return
 	}
@@ -353,7 +415,7 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 				for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
-					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || extractableURLHostname(t.Host)) && !appSchemeLabel(scheme, t) {
 						l.add(t)
 						found = true
 					}
@@ -368,6 +430,24 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 			blank(m[0], m[4])
 			blank(m[5], m[1])
 			return found
+		})
+	}
+	if canDevTCP {
+		each(reDevTCP, func(m []int) bool {
+			port := validPort(string(b[m[4]:m[5]]))
+			if port == 0 {
+				return false
+			}
+			rawHost := string(b[m[2]:m[3]])
+			if strings.HasPrefix(rawHost, "[") && strings.HasSuffix(rawHost, "]") {
+				rawHost = rawHost[1 : len(rawHost)-1]
+			}
+			kind, host, ok := normalizeHost(rawHost, true)
+			if !ok {
+				return false
+			}
+			l.add(Target{Kind: kind, Host: host, Port: port})
+			return true
 		})
 	}
 	if canBracket {
@@ -394,20 +474,6 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 				t.Port = validPort(string(b[m[4]:m[5]]))
 			}
 			l.add(t)
-			return true
-		})
-	}
-	if canDevTCP {
-		each(reDevTCP, func(m []int) bool {
-			port := validPort(string(b[m[4]:m[5]]))
-			if port == 0 {
-				return false
-			}
-			kind, host, ok := normalizeHost(string(b[m[2]:m[3]]), true)
-			if !ok || kind == TargetIP && strings.HasPrefix(host, "0.") {
-				return false
-			}
-			l.add(Target{Kind: kind, Host: host, Port: port})
 			return true
 		})
 	}
@@ -468,24 +534,48 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 		})
 	}
 	// The other forms of an IPv4 address, which a client given no scheme parses
-	// as it parses a URL host. They follow the rule for names: a form that is
-	// not four parts is a host only with a port, as name:port is, so a number,
-	// a version (1.2.3) or a file name (file.0x1) is not read. Four parts are an
-	// address with or without a port, as a dotted quad is. A form in 0.0.0.0/8
-	// is not read: no client connects there, and 8080:80, 12:30 or a slice
-	// bound a[1:3] read that way.
+	// as it parses a URL host. Four-part forms (0177.0.0.1, 0x7f.0.0.1) are
+	// addresses with or without a port (including after a colon such as curl's
+	// --resolve host:port:ip). Shorter forms are accepted with a port or when
+	// followed by a URL path slash (127.1/path, 0xa9fea9fe/path,
+	// 2852039166/path), while bare numbers, versions (1.2.3), file names
+	// (file.0x1), port mappings (8080:80), timestamps (12:30), and slices
+	// (a[0:3], a[1:3]) stay ignored. Explicit 0.0.0.0/8 address forms
+	// (0:port, 0x0:port, 0.0:port, 00.00.00.00) are preserved because Linux
+	// connects 0.0.0.0 to local loopback.
 	if canIPv4Forms {
-		each(reIPv4Forms, func(m []int) bool {
-			start, end := m[0], m[1]
+		var cmdCtx *cmdScanContext
+		cmdCtxBuilt := false
+		needEmbeddedScan := false
+		var skippedNumericTargets []Target
+		getCmdCtx := func() *cmdScanContext {
+			if !fromCommand {
+				return nil
+			}
+			if !cmdCtxBuilt {
+				cmdCtxBuilt = true
+				cmdCtx = buildCommandScanContextWithBudget(s, l.producerBudget())
+			}
+			return cmdCtx
+		}
+		checkIPv4Form := func(start, end int) bool {
+			host, port, hasPort := strings.Cut(string(b[start:end]), ":")
+			dots := strings.Count(host, ".")
 			if start > 0 {
 				switch prev := b[start-1]; {
-				case isWord(prev), prev == '.', prev == ':', prev == '\\':
+				case isWord(prev), prev == '.', prev == '\\':
 					return false
+				case prev == ':':
+					// Allow colon-delimited 4-part non-standard IPv4 quads
+					// (e.g. --resolve host:80:0177.0.0.1, proxy:0x7f.0.0.1).
+					// IPv4-mapped IPv6 literals were already consumed above.
+					if dots != 3 {
+						return false
+					}
 				case prev == '-':
-					// A name-version token (app-1.2.3.4) is not an address; a shell
-					// expansion (${x-127.1:8080}) is. A name that starts at shell
-					// punctuation is not a version prefix, which is the same guard
-					// the dotted-quad rule uses.
+					// A name-version token (app-1.2.3.4) or hyphenated path
+					// segment (/tmp/artex-test-tmp-144289742/) is not an
+					// address; a shell expansion (${x-127.1:8080}) is.
 					if hasVersionPrefix(b, start) {
 						return false
 					}
@@ -500,13 +590,56 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 			if !endsToken(b, end) || end < len(b) && b[end] == ':' {
 				return false
 			}
-			host, port, hasPort := strings.Cut(string(b[start:end]), ":")
-			if !hasPort && strings.Count(host, ".") != 3 {
+			hasPathSlash := end < len(b) && b[end] == '/'
+			if !hasPort && dots != 3 && !hasPathSlash {
 				return false
 			}
+			isHex := strings.HasPrefix(host, "0x") || strings.HasPrefix(host, "0X")
+			isNumericDenomCandidate := false
+			if !hasPort && dots != 3 && hasPathSlash {
+				if !validShorterSlashPrefix(b, start) {
+					return false
+				}
+				if ctx := getCmdCtx(); ctx != nil {
+					if ctx.suppressesShortSlash(start, end) {
+						return false
+					}
+					if !isHex && isNumericDenominator(b, end) && !ctx.inURLClient(start, end) {
+						// Record the need for embedded scanning before raw-host
+						// validation rejects 0.0.0.0/8 fragments such as "1/255"
+						// in "printf 'curl 127.%s\n' 1/255 | sh".
+						needEmbeddedScan = true
+						if !ctx.isBudgetExhausted() {
+							isNumericDenomCandidate = true
+						}
+					}
+				} else if !isHex && isNumericDenominator(b, end) {
+					return false
+				}
+			}
 			kind, addr, ok := normalizeHost(host, true)
-			if !ok || kind != TargetIP || strings.HasPrefix(addr, "0.") {
+			if !ok || kind != TargetIP {
 				return false
+			}
+			if strings.HasPrefix(addr, "0.") {
+				inBracket := start > 0 && b[start-1] == '['
+				switch {
+				case dots == 3:
+					// Explicit 4-part quad (e.g. 00.00.00.00).
+				case hasPort && (dots > 0 || isHex):
+					// Explicit 0.0.0.0/8 host:port (0x0:8787, 0.0:8787).
+				case hasPort && host == "0" && !inBracket:
+					// Explicit bare 0:port (curl 0:8787/api/health), excluding
+					// slices ([0:3]) and non-network timestamp/port-mapping
+					// operands (date -d 'today 0:30', docker run -p 0:80).
+					if ctx := getCmdCtx(); ctx != nil && ctx.suppressesZeroPort(start, end) {
+						return false
+					}
+				case hasPathSlash && isHex:
+					// Explicit hex 0x0/path.
+				default:
+					return false
+				}
 			}
 			t := Target{Kind: TargetIP, Host: addr}
 			if hasPort {
@@ -514,9 +647,107 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 					return false
 				}
 			}
+			if isNumericDenomCandidate {
+				skippedNumericTargets = append(skippedNumericTargets, t)
+				return false
+			}
 			l.add(t)
 			return true
-		})
+		}
+		// Step manually so a rejected "port:firstOctet" match (e.g. "80:0177" in
+		// "host:80:0177.0.0.1") resumes after its ":" instead of swallowing the
+		// following 4-part non-standard IPv4 literal.
+		for pos := 0; pos < len(b); {
+			loc := reIPv4Forms.FindIndex(b[pos:])
+			if loc == nil {
+				break
+			}
+			start, end := pos+loc[0], pos+loc[1]
+			if checkIPv4Form(start, end) {
+				blank(start, end)
+				pos = end
+				continue
+			}
+			if colon := bytes.IndexByte(b[start:end], ':'); colon >= 0 {
+				pos = start + colon + 1
+			} else {
+				pos = end
+			}
+		}
+		// Propagate producer/expansion budget exhaustion so callers fail closed
+		// instead of treating a truncated target scan as complete.
+		if cmdCtx != nil && cmdCtx.isBudgetExhausted() {
+			reason := cmdCtx.budget.reason()
+			if reason == "" {
+				reason = incompleteBudgetReason
+			}
+			l.markIncomplete(reason)
+		}
+		// When a shorter IPv4/numeric-path token (e.g. 127.1/255 or a suffix
+		// operand like 1/255 in "printf 'curl 127.%s\n' 1/255 | sh") appeared
+		// outside an outer URL-client span, inspect embedded shell command
+		// views (bash -c, bash <<<, echo '...' | sh, eval, etc.) so embedded
+		// URL clients retain numeric URL paths while arithmetic like
+		// print(1.0/255) or $((1/255)) stays excluded. If expansion or scan
+		// budgets are exhausted (or nesting exceeds maxEmbeddedCmdDepth), fail
+		// closed by retaining valid skipped numeric-path targets and marking
+		// the target scan incomplete.
+		if fromCommand && needEmbeddedScan && cmdCtx != nil {
+			failClosed := cmdCtx.isBudgetExhausted()
+			if len(cmdCtx.embeddedCmds) > 0 {
+				hasUnscanned := false
+				for _, sub := range cmdCtx.embeddedCmds {
+					if sub != s {
+						hasUnscanned = true
+						break
+					}
+				}
+				if hasUnscanned && depth >= maxEmbeddedCmdDepth {
+					failClosed = true
+					l.markIncomplete(incompleteDepthReason)
+				} else if hasUnscanned {
+					for _, sub := range cmdCtx.embeddedCmds {
+						if sub == s {
+							continue
+						}
+						if l.embeddedScans >= maxEmbeddedCmdScans {
+							failClosed = true
+							l.markIncomplete(incompleteScanReason)
+							break
+						}
+						l.embeddedScans++
+						subList := targetList{embeddedScans: l.embeddedScans, budget: l.producerBudget()}
+						subList.scanWithDepth(sub, depth+1, true)
+						l.embeddedScans = subList.embeddedScans
+						for _, t := range subList.targets {
+							l.add(t)
+						}
+						for _, u := range subList.urls {
+							if !slices.Contains(l.urls, u) {
+								l.urls = append(l.urls, u)
+							}
+						}
+						if subList.incompleteReason != "" {
+							failClosed = true
+							l.markIncomplete(subList.incompleteReason)
+						}
+						if l.producerBudget().isExhausted() {
+							failClosed = true
+							l.markIncomplete(l.producerBudget().reason())
+							break
+						}
+					}
+				}
+			}
+			if failClosed {
+				if l.incompleteReason == "" {
+					l.markIncomplete(incompleteBudgetReason)
+				}
+				for _, t := range skippedNumericTargets {
+					l.add(t)
+				}
+			}
+		}
 	}
 	if canHostPort {
 		each(reHostPort, func(m []int) bool {
@@ -621,7 +852,7 @@ func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
 			effScheme = innerScheme + "://"
 		}
 		for _, host := range urlHosts(authority) {
-			if t, ok := NormalizeTarget(effScheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(effScheme, t) {
+			if t, ok := NormalizeTarget(effScheme + host); ok && (t.Kind != TargetDomain || extractableURLHostname(t.Host)) && !appSchemeLabel(effScheme, t) {
 				l.add(t)
 				authorityFound = true
 			}
@@ -636,7 +867,7 @@ func (l *targetList) scanIntent(full, authority, rest string, depth int) bool {
 	}
 	if depth < 2 {
 		for _, fb := range fallbacks {
-			l.scanWithDepth(fb, depth+1)
+			l.scanWithDepth(fb, depth+1, false)
 		}
 	}
 	return authorityFound
@@ -779,7 +1010,45 @@ func hasVersionPrefix(b []byte, start int) bool {
 	if !hasLetter {
 		return false
 	}
+	if sep == '-' && i >= 0 && b[i] == '/' {
+		return true
+	}
 	return versionBoundaryOK(b, i)
+}
+
+// validShorterSlashPrefix reports whether the byte preceding a shorter
+// slash-delimited IPv4 form (such as 127.1/api/health) is a plausible URL or
+// argument boundary rather than an arithmetic or grouping operator such as "(".
+func validShorterSlashPrefix(b []byte, start int) bool {
+	if start == 0 {
+		return true
+	}
+	switch b[start-1] {
+	case ' ', '\t', '\n', '\r', '\'', '"', '=', '@', ',', ';', '|', '{', '/', '-':
+		return true
+	}
+	return false
+}
+
+// isNumericDenominator reports whether the slice beginning at b[slash] ("/") is
+// a pure numeric denominator (e.g. "/255", "/255.0") with no further URL path,
+// query, or fragment delimiters, as in floating-point arithmetic (1.0/255).
+func isNumericDenominator(b []byte, slash int) bool {
+	p := slash + 1
+	hasDigit := false
+	for p < len(b) && ((b[p] >= '0' && b[p] <= '9') || b[p] == '.') {
+		if b[p] >= '0' && b[p] <= '9' {
+			hasDigit = true
+		}
+		p++
+	}
+	if !hasDigit || !endsToken(b, p) {
+		return false
+	}
+	if p < len(b) && (b[p] == '/' || b[p] == '?' || b[p] == '#') {
+		return false
+	}
+	return true
 }
 
 // versionBoundaryOK reports whether the name/version token starts at a plain

@@ -126,6 +126,7 @@ func TestSecretEnvCoversCredentialURLs(t *testing.T) {
 // (Authorization=...). telemetry.Init reads them once at startup, so they are
 // startup secrets like the provider keys.
 func TestOTLPHeadersAreStartupSecrets(t *testing.T) {
+	t.Parallel()
 	env := withoutSecretEnv([]string{
 		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic czNjcjN0",
 		"OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer t0k3n",

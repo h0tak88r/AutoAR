@@ -29,7 +29,11 @@ func validateTaskInterceptRuleReq(req *taskInterceptRuleReq) error {
 		return fmt.Errorf("action must be block or allow")
 	}
 	v := assetInterceptRuleReq{Enabled: req.Enabled, Kind: req.Kind, Pattern: req.Pattern, Note: req.Note}
-	if err := validateAssetInterceptRuleReq(&v); err != nil {
+	validate := validateAssetInterceptRuleReq
+	if req.Action == "allow" { // a single label would open a whole TLD
+		validate = func(v *assetInterceptRuleReq) error { return normalizeInterceptRule(v, db.ValidInterceptDomain) }
+	}
+	if err := validate(&v); err != nil {
 		return err
 	}
 	req.Pattern = v.Pattern // already trimmed

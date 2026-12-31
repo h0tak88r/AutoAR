@@ -28,6 +28,7 @@ import (
 // Before deciding to allow it, think carefully about whether that method could be
 // used by a template to read things that should not be exposed.
 func TestTemplateContextHasNoMethods(t *testing.T) {
+	t.Parallel()
 	for _, v := range []any{webhookTemplateData{}, webhookItem{}} {
 		typ := reflect.TypeOf(v)
 		if n := typ.NumMethod(); n != 0 {
@@ -47,6 +48,7 @@ func TestTemplateContextHasNoMethods(t *testing.T) {
 // only json / jsons, whose job is to serialize a value into a JSON fragment — they
 // cannot read files, make requests, or execute commands.
 func TestTemplateFuncsAreMinimal(t *testing.T) {
+	t.Parallel()
 	var got []string
 	for name := range webhookTemplateFuncs {
 		got = append(got, name)
@@ -63,6 +65,7 @@ func TestTemplateFuncsAreMinimal(t *testing.T) {
 // accessing something that does not exist must fail, not echo something back;
 // and the failure message must not carry internal data out.
 func TestTemplateCannotReachUnknownData(t *testing.T) {
+	t.Parallel()
 	_, err := renderWebhookBody(`{"x": {{.Environment}}, "y": {{.Env}}}`, singleMsg())
 	if err == nil {
 		t.Fatal("accessing a non-existent field should error")
@@ -78,6 +81,7 @@ func TestTemplateCannotReachUnknownData(t *testing.T) {
 // TestTemplateRenderFailsPermanently: a broken template is a configuration error; retries will not fix it.
 // If it were classified as retryable, one bad template would make every delivery waste three rounds of backoff.
 func TestTemplateRenderFailsPermanently(t *testing.T) {
+	t.Parallel()
 	cfg := map[string]any{
 		"url":           "https://example.com/hook",
 		"body_template": `{{.Items.`,
@@ -95,6 +99,7 @@ func TestTemplateRenderFailsPermanently(t *testing.T) {
 // TestTemplateCanOnlyProduceJSON covers the constraint that "the template render result must be valid JSON".
 // It also blocks uses like "using the template to generate plain text to trigger other protocols".
 func TestTemplateCanOnlyProduceJSON(t *testing.T) {
+	t.Parallel()
 	// A valid template passes.
 	ok := map[string]any{"url": "https://example.com/hook", "body_template": `{"t":{{json .Title}}}`}
 	if err := (webhookChannel{}).Validate(ok); err != nil {

@@ -12,6 +12,7 @@ import (
 // case: actool.Capture keeps the head of the result, so a command that prints
 // tens of KB of stdout must not hide the one line that says what the policy did.
 func TestFormatSandboxOutputKeepsThePolicyLineVisible(t *testing.T) {
+	t.Parallel()
 	warning := "artex-exec-wrap: WARNING: " + landlock.DegradedNotice + " (landlock: not supported by this kernel); the command runs without filesystem confinement."
 	hint := "[sandbox] if this was a local filesystem operation, the worker filesystem policy may have denied it: writes are allowed only in /home/exec, /tmp, /workspace."
 	big := strings.Repeat("filler line of a chatty command\n", 2000)
@@ -50,6 +51,7 @@ func TestFormatSandboxOutputKeepsThePolicyLineVisible(t *testing.T) {
 // the worker's own diagnostics on stderr are hoisted, so an application that
 // prints something that looks like a hint keeps its order.
 func TestFormatSandboxOutputLeavesOrdinaryOutputAlone(t *testing.T) {
+	t.Parallel()
 	stdout := "first line\n[sandbox] this is the application's own log\nlast line"
 	got := FormatSandboxOutput(stdout, "")
 	if got != stdout {
@@ -65,6 +67,7 @@ func TestFormatSandboxOutputLeavesOrdinaryOutputAlone(t *testing.T) {
 // TestFormatSandboxOutputMatchesTheCombinedShape keeps the previous join shape
 // for ordinary output (stdout, newline, stderr).
 func TestFormatSandboxOutputMatchesTheCombinedShape(t *testing.T) {
+	t.Parallel()
 	if got, want := FormatSandboxOutput("out", "err"), "out\nerr"; got != want {
 		t.Fatalf("combined output = %q, want %q", got, want)
 	}
@@ -80,6 +83,7 @@ func TestFormatSandboxOutputMatchesTheCombinedShape(t *testing.T) {
 // formatted, model-visible text starts with the worker's policy line even when
 // the command wrote a lot of output.
 func TestFormatSandboxExecResultHoistsPolicyDiagnostic(t *testing.T) {
+	t.Parallel()
 	warning := "artex-exec-wrap: WARNING: " + landlock.DegradedNotice + " (landlock: not supported by this kernel); the command runs without filesystem confinement."
 	resp := sandbox.ExecResponse{
 		ExitCode: 0,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode/utf8"
 )
 
 // A tournament puts two or three workers on one stuck objective, each with an angle of
@@ -173,6 +174,7 @@ func (s *ExplorationStore) BranchReported(ctx context.Context, intentID, finding
 		return false, err
 	}
 	defer tx.Rollback()
+
 	// Serialize with CancelIntent on the same exploration before taking any row
 	// locks so a concurrent cancellation cannot delete the finding after this
 	// call commits its yields edge and branch_reported_findings marker.
@@ -230,7 +232,7 @@ WHERE exploration_id=$1 AND src_id=$2 AND rel='yields' AND dst_id=$3`, s.expID, 
 	}
 	for _, r := range remarks {
 		if _, err := tx.ExecContext(ctx, `UPDATE findings SET counterevidence=replace(counterevidence,$2,$3)
-WHERE id=$1 AND strpos(counterevidence,$2)>0`, findingID, r, "Before the last proof, "+strings.ToLower(r[:1])+r[1:]); err != nil {
+WHERE id=$1 AND strpos(counterevidence,$2)>0`, findingID, r, "Before the last proof, "+lowercaseFirst(r)); err != nil {
 			return false, err
 		}
 	}
@@ -329,6 +331,7 @@ RETURNING won.objective::bigint, won.id, won.branch, i.payload ? 'branch_halt' O
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+
 	// The run of a marked branch ended. After a restart, a pause or a failure it is open,
 	// paused or blocked and must not go on. Without the mark an operator can run it again.
 	if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes i SET
@@ -356,4 +359,14 @@ WHERE `+branch+` AND i.payload ? 'branch_halt' AND i.state<>'running'`, s.expID)
 		return nil, nil, err
 	}
 	return decided, halted, tx.Commit()
+}
+
+// lowercaseFirst lowercases the first Unicode code point in a string.
+func lowercaseFirst(s string) string {
+	if s == "" {
+		return s
+	}
+
+	first, size := utf8.DecodeRuneInString(s)
+	return strings.ToLower(string(first)) + s[size:]
 }

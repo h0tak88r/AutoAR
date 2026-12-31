@@ -75,6 +75,7 @@ func TestSandboxHTTPTransportOpensRecordingProxyHop(t *testing.T) {
 // The redirect check of an http tool call still refuses a hop to the metadata
 // address or loopback when the call goes through the recording proxy.
 func TestSandboxHTTPToolRecordingProxyRedirectStillChecked(t *testing.T) {
+	t.Parallel()
 	pol, err := sandbox.NewEgressPolicy("custom-http-recording", []string{"allowed.example"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)

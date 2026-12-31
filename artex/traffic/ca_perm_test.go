@@ -11,6 +11,7 @@ import (
 // for the agents' tools. Checked on first creation and on a restart that finds a
 // key an older version left world-readable.
 func TestOpenRestrictsCAKey(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix permission bits")
 	}

@@ -64,6 +64,7 @@ func TestPlanningSnapshotFingerprintIsSHA256(t *testing.T) {
 // Guard against reintroducing md5() in the snapshot query: a FIPS PostgreSQL
 // rejects it at runtime, which would break PlanningSnapshot for every task.
 func TestPlanningProgressQueryUsesSHA256NotMD5(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("planner_progress.go")
 	if err != nil {
 		t.Fatal(err)

@@ -24,6 +24,7 @@ func TestIdentityOfAnOwnedProxyURL(t *testing.T) {
 	defer plain.Close()
 	defer secure.Close()
 	tr, _, proxyURL := startProxy(t)
+	proxyURL = tr.PanelProxyURL()
 	intercept.SetIdentify(func(_ context.Context, task string, chat int64, h http.Header) error {
 		if task == "9" {
 			return errors.New("rate limit: wait")

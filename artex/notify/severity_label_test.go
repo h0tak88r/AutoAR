@@ -8,6 +8,7 @@ import (
 // TestSeverityLabelTable pins the label of every severity, including "info"
 // (same emoji style as the others) and the empty severity, which has no label.
 func TestSeverityLabelTable(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"critical": "🔴 Critical",
 		"high":     "🟠 High",
@@ -30,6 +31,7 @@ func TestSeverityLabelTable(t *testing.T) {
 // name (no "[] name", no leading " · "), an unknown severity keeps its raw
 // value, and info gets its labelled form like the other severities.
 func TestTitleWithoutSeverityHasNoEmptyBrackets(t *testing.T) {
+	t.Parallel()
 	const name = "Exposed debug endpoint"
 	lim := Limits{SummaryRunes: DefaultMaxSummaryRunes, AssetsShown: DefaultMaxAssetsShown}
 	cases := []struct {
@@ -89,6 +91,7 @@ func TestTitleWithoutSeverityHasNoEmptyBrackets(t *testing.T) {
 // TestDigestCountsListInfo checks that the digest header counts info findings
 // with their label, like the other severities.
 func TestDigestCountsListInfo(t *testing.T) {
+	t.Parallel()
 	m := Message{Batch: true, Items: []Item{{Severity: "info", Name: "a"}, {Severity: "high", Name: "b"}}}
 	body, _ := markdownBody(m, 0)
 	if !strings.Contains(body, "🟠 High 1 · ⚪ Info 1") {
@@ -104,6 +107,7 @@ func TestDigestCountsListInfo(t *testing.T) {
 // is echoed as its label, so it must be escaped like the title: otherwise a
 // severity such as "[critical](https://evil.example)" renders as a link.
 func TestMarkdownSeverityLabelIsEscaped(t *testing.T) {
+	t.Parallel()
 	const sev = "[critical](https://evil.example) **x**"
 	lim := Limits{SummaryRunes: DefaultMaxSummaryRunes, AssetsShown: DefaultMaxAssetsShown}
 	it := Item{Severity: sev, Name: "n", Summary: "s"}
@@ -131,6 +135,7 @@ func TestMarkdownSeverityLabelIsEscaped(t *testing.T) {
 // severity with embedded newlines cannot break out of single-line title
 // contexts such as Slack's *title* mrkdwn span.
 func TestMarkdownTitleSingleLinesUnknownSeverity(t *testing.T) {
+	t.Parallel()
 	m := Message{Items: []Item{{Severity: "high\n*Status change*: Fake", Name: "Exposed endpoint"}}}
 	title := markdownTitle(m)
 	if strings.ContainsAny(title, "\r\n") {

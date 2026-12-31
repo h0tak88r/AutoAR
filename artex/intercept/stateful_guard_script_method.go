@@ -45,10 +45,13 @@ var (
 )
 
 func scriptPositionalMethodMutating(text string) bool {
+	return scriptPositionalMethodMutatingWithIndex(text, newStatementIndex(text))
+}
+
+func scriptPositionalMethodMutatingWithIndex(text string, idx *statementIndex) bool {
 	// One statement index serves every match below: restarting the
 	// statement-start search from offset 0 per match is quadratic on
 	// repeated notes.
-	idx := newStatementIndex(text)
 	for _, re := range []*regexp.Regexp{
 		positionalRequestMethodRe,
 		perlArrowMutatingRe,

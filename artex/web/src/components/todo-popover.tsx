@@ -62,12 +62,16 @@ export function TodoPopover({
           {t("Todo")}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="max-h-80 w-80 overflow-auto p-2">
+      <PopoverContent align="end" className="max-h-80 w-80 overflow-auto p-2" aria-label={t("Latest todos")}>
         <p className="text-muted-foreground px-1 pb-1 text-[11px] font-medium">
           {t("Latest todos")}
           {loading ? ` · ${t("Loading…")}` : ""}
         </p>
-        {err && <p className="text-destructive px-1 text-xs">{err}</p>}
+        {err && (
+          <p role="alert" className="text-destructive px-1 text-xs">
+            {err}
+          </p>
+        )}
         {todos && todos.length === 0 && !loading && (
           <p className="text-muted-foreground px-1 text-xs">{t("(empty)")}</p>
         )}
@@ -80,7 +84,17 @@ export function TodoPopover({
                 todo.status === "completed" && "text-muted-foreground line-through",
               )}
             >
-              <span className="shrink-0">{MARK[todo.status] ?? "☐"}</span>
+              <span className="shrink-0" aria-hidden="true">
+                {MARK[todo.status] ?? "☐"}
+              </span>
+              <span className="sr-only">
+                {todo.status === "completed"
+                  ? t("Completed")
+                  : todo.status === "in_progress"
+                    ? t("In progress")
+                    : t("Pending")}
+                {": "}
+              </span>
               <span className="break-words">{todo.content}</span>
             </li>
           ))}

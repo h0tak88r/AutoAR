@@ -1,4 +1,13 @@
-import { pendingScopeApprovals, scopeAddTarget, scopeApprovalTarget } from "@/lib/scope-approval";
+import {
+  formatScopeHostPort,
+  formatScopeRowLabel,
+  parseScopePort,
+  pendingScopeApprovals,
+  scopeAddTarget,
+  scopeApprovalTarget,
+  scopePortCovers,
+  splitScopeValuePort,
+} from "@/lib/scope-approval";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -700,4 +709,274 @@ test("an equivalent mapped IPv6 spelling is one cidr host", () => {
     kind: "cidr",
     value: "::ffff:192.0.2.1/128",
   });
+});
+
+test("port parser accepts 1..65535 and http/https service names", () => {
+  assert.equal(parseScopePort("80"), 80);
+  assert.equal(parseScopePort("443"), 443);
+  assert.equal(parseScopePort("8443"), 8443);
+  assert.equal(parseScopePort("65535"), 65535);
+  assert.equal(parseScopePort("http"), 80);
+  assert.equal(parseScopePort("HTTP"), 80);
+  assert.equal(parseScopePort("https"), 443);
+  assert.equal(parseScopePort("HTTPS"), 443);
+  assert.equal(parseScopePort("0"), null);
+  assert.equal(parseScopePort("65536"), null);
+  assert.equal(parseScopePort("-1"), null);
+  assert.equal(parseScopePort("ssh"), null);
+  assert.equal(parseScopePort(""), null);
+  assert.equal(parseScopePort(" 80"), null);
+});
+
+test("port-scoped value parsing and formatting cover host:port, ip:port, [ipv6]:port, cidr:port, and :http/:https", () => {
+  assert.deepEqual(splitScopeValuePort("root_domain", "example.com:8443"), {
+    ok: true,
+    value: "example.com",
+    port: 8443,
+  });
+  assert.deepEqual(splitScopeValuePort("subdomain", "api.example.com:https"), {
+    ok: true,
+    value: "api.example.com",
+    port: 443,
+  });
+  assert.deepEqual(splitScopeValuePort("exact_host", "https://api.example.com:8443/v1"), {
+    ok: true,
+    value: "api.example.com",
+    port: 8443,
+  });
+  assert.deepEqual(splitScopeValuePort("exact_host", "https://b%C3%BCcher.test:8443/v1"), {
+    ok: true,
+    value: "bücher.test",
+    port: 8443,
+  });
+  assert.deepEqual(splitScopeValuePort("subdomain", "https://b%C3%BCcher.test/v1"), {
+    ok: true,
+    value: "bücher.test",
+    port: 0,
+  });
+  assert.deepEqual(splitScopeValuePort("exact_host", "https://bad%ZZ.test:8443/v1"), {
+    ok: false,
+    reason: "invalid_syntax",
+  });
+  assert.deepEqual(splitScopeValuePort("exact_host", "https://evil%00.test:8443/v1"), {
+    ok: false,
+    reason: "invalid_syntax",
+  });
+  assert.deepEqual(splitScopeValuePort("exact_host", "https://evil%2Fpath.test:8443/v1"), {
+    ok: false,
+    reason: "invalid_syntax",
+  });
+  assert.deepEqual(splitScopeValuePort("ip", "203.0.113.10:8080"), {
+    ok: true,
+    value: "203.0.113.10",
+    port: 8080,
+  });
+  assert.deepEqual(splitScopeValuePort("ip", "203.0.113.10:http"), {
+    ok: true,
+    value: "203.0.113.10",
+    port: 80,
+  });
+  assert.deepEqual(splitScopeValuePort("ip", "[2001:db8::1]:8443"), {
+    ok: true,
+    value: "2001:db8::1",
+    port: 8443,
+  });
+  assert.deepEqual(splitScopeValuePort("cidr", "198.51.100.0/24:443"), {
+    ok: true,
+    value: "198.51.100.0/24",
+    port: 443,
+  });
+  assert.deepEqual(splitScopeValuePort("cidr", "[2001:db8::1]/128:8443"), {
+    ok: true,
+    value: "2001:db8::1/128",
+    port: 8443,
+  });
+  assert.deepEqual(splitScopeValuePort("cidr", "[2001:db8::/32]:8443"), {
+    ok: true,
+    value: "2001:db8::/32",
+    port: 8443,
+  });
+  assert.deepEqual(splitScopeValuePort("cidr", "2001:db8::/32:https"), {
+    ok: true,
+    value: "2001:db8::/32",
+    port: 443,
+  });
+  assert.deepEqual(splitScopeValuePort("root_domain", "example.com:0"), {
+    ok: false,
+    reason: "invalid_port",
+  });
+
+  assert.equal(formatScopeHostPort("api.example.com", 8443), "api.example.com:8443");
+  assert.equal(formatScopeHostPort("2001:db8::1", 8443), "[2001:db8::1]:8443");
+  assert.equal(formatScopeHostPort("198.51.100.0/24", 443), "198.51.100.0/24:443");
+  assert.equal(formatScopeHostPort("2001:db8::/32", 8443), "[2001:db8::]/32:8443");
+  assert.equal(formatScopeRowLabel(row({ kind: "ip", net: "203.0.113.10/32", port: 8080 })), "203.0.113.10:8080");
+  assert.equal(formatScopeRowLabel(row({ kind: "ip", net: "2001:db8::1/128", port: 8443 })), "[2001:db8::1]:8443");
+  assert.equal(formatScopeRowLabel(row({ kind: "cidr", net: "198.51.100.0/24", port: 443 })), "198.51.100.0/24:443");
+  assert.equal(
+    formatScopeRowLabel(row({ kind: "subdomain", domain: "api.example.com", port: 8443 })),
+    "api.example.com:8443",
+  );
+  // Company rows remain port-free even if a stale/unexpected port field appears.
+  assert.equal(formatScopeRowLabel(row({ kind: "company", company_id: 9, company_name: "Acme", port: 8443 })), "Acme");
+});
+
+test("scopeAddTarget canonicalizes port-scoped targets and keeps company rows port-free", () => {
+  assert.deepEqual(scopeAddTarget("root_domain", "example.com:8443"), {
+    kind: "root_domain",
+    value: "example.com",
+    port: 8443,
+  });
+  assert.deepEqual(scopeAddTarget("subdomain", "api.example.com:https"), {
+    kind: "subdomain",
+    value: "api.example.com",
+    port: 443,
+  });
+  assert.deepEqual(scopeAddTarget("exact_host", "api.example.com", [], "7", 8443), {
+    kind: "exact_host",
+    value: "api.example.com",
+    port: 8443,
+  });
+  assert.deepEqual(scopeAddTarget("ip", "203.0.113.10:8080"), {
+    kind: "ip",
+    value: "203.0.113.10",
+    port: 8080,
+  });
+  assert.deepEqual(scopeAddTarget("ip", "[2001:0DB8::1]:8443"), {
+    kind: "ip",
+    value: "2001:db8::1",
+    port: 8443,
+  });
+  assert.deepEqual(scopeAddTarget("cidr", "198.51.100.0/24:443"), {
+    kind: "cidr",
+    value: "198.51.100.0/24",
+    port: 443,
+  });
+  assert.deepEqual(scopeAddTarget("cidr", "[2001:db8::1]/128:8443"), {
+    kind: "ip",
+    value: "2001:db8::1",
+    port: 8443,
+  });
+  assert.deepEqual(scopeAddTarget("company", "42", [], "7", 8443), {
+    kind: "company",
+    value: "42",
+  });
+
+  // Reuse an approved cidr twin ONLY when the port also matches.
+  const approvedCidrPort8080 = row({
+    id: 1,
+    kind: "cidr",
+    net: "203.0.113.10/32",
+    port: 8080,
+    approved_by_operator: true,
+  });
+  assert.deepEqual(scopeAddTarget("ip", "203.0.113.10:8080", [approvedCidrPort8080], "7"), {
+    kind: "cidr",
+    value: "203.0.113.10/32",
+    port: 8080,
+  });
+  assert.deepEqual(scopeAddTarget("ip", "203.0.113.10:8443", [approvedCidrPort8080], "7"), {
+    kind: "ip",
+    value: "203.0.113.10",
+    port: 8443,
+  });
+});
+
+test("port-aware coverage: port 0 covers any port, pinned port covers only itself", () => {
+  assert.equal(scopePortCovers(0, 0), true);
+  assert.equal(scopePortCovers(0, 8443), true);
+  assert.equal(scopePortCovers(8443, 8443), true);
+  assert.equal(scopePortCovers(8443, 80), false);
+  assert.equal(scopePortCovers(8443, 0), false);
+
+  // Port 0 domain grant covers pending port 8443 on the same domain.
+  assert.deepEqual(
+    pendingScopeApprovals(
+      [
+        row({ id: 1, kind: "subdomain", domain: "api.example.com", approved_by_operator: true }),
+        row({ id: 2, kind: "subdomain", domain: "api.example.com", port: 8443 }),
+      ],
+      "7",
+    ),
+    [],
+  );
+
+  // Pinned port 8443 does NOT cover port 80 or port 0 (all-ports) pending entries.
+  const pinnedPending = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "subdomain", domain: "api.example.com", port: 8443, approved_by_operator: true }),
+      row({ id: 2, kind: "subdomain", domain: "api.example.com", port: 8443 }),
+      row({ id: 3, kind: "subdomain", domain: "api.example.com", port: 80 }),
+      row({ id: 4, kind: "subdomain", domain: "api.example.com" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    pinnedPending.map((p) => ({ key: p.key, port: p.port, label: p.label })),
+    [
+      { key: "subdomain:api.example.com#80", port: 80, label: "api.example.com:80" },
+      { key: "subdomain:api.example.com", port: undefined, label: "api.example.com" },
+    ],
+  );
+
+  // Port-0 CIDR covers port-8443 host inside that CIDR; port-443 CIDR covers only port 443, not port 80 or port 0.
+  assert.deepEqual(
+    pendingScopeApprovals(
+      [
+        row({ id: 1, kind: "cidr", net: "198.51.100.0/24", approved_by_operator: true }),
+        row({ id: 2, kind: "ip", net: "198.51.100.7/32", port: 8443 }),
+      ],
+      "7",
+    ),
+    [],
+  );
+
+  const cidrPinned = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "cidr", net: "198.51.100.0/24", port: 443, approved_by_operator: true }),
+      row({ id: 2, kind: "ip", net: "198.51.100.7/32", port: 443 }),
+      row({ id: 3, kind: "ip", net: "198.51.100.7/32", port: 80 }),
+      row({ id: 4, kind: "ip", net: "198.51.100.7/32" }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    cidrPinned.map((p) => ({ key: p.key, port: p.port, label: p.label })),
+    [
+      { key: "ip:198.51.100.7#80", port: 80, label: "198.51.100.7:80" },
+      { key: "ip:198.51.100.7", port: undefined, label: "198.51.100.7/32" },
+    ],
+  );
+
+  // Egress grant carrying port 443 covers only port 443, never port 80.
+  const egressPinned = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "198.51.100.7/32", port: 443 }),
+      row({ id: 2, kind: "ip", net: "198.51.100.7/32", port: 80 }),
+    ],
+    "7",
+    [{ kind: "cidr", value: "198.51.100.0/24", port: 443 }],
+  );
+  assert.deepEqual(
+    egressPinned.map((p) => p.key),
+    ["ip:198.51.100.7#80"],
+  );
+
+  // Distinct ports on the same IP do not collide during pending deduplication,
+  // while ip/cidr twins on the same port collapse to one entry.
+  const dedup = pendingScopeApprovals(
+    [
+      row({ id: 1, kind: "ip", net: "203.0.113.10/32", port: 8080 }),
+      row({ id: 2, kind: "cidr", net: "203.0.113.10/32", port: 8080 }),
+      row({ id: 3, kind: "ip", net: "203.0.113.10/32", port: 8443 }),
+    ],
+    "7",
+  );
+  assert.deepEqual(
+    dedup.map((p) => ({ key: p.key, port: p.port })),
+    [
+      { key: "ip:203.0.113.10#8080", port: 8080 },
+      { key: "ip:203.0.113.10#8443", port: 8443 },
+    ],
+  );
 });

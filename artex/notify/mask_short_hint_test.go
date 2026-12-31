@@ -10,6 +10,7 @@ import (
 // echoed all but one to five of its characters — and a reader could not tell the
 // hint from the secret.
 func TestMaskedValueGivesNoHintUntilTheTailIsASmallShare(t *testing.T) {
+	t.Parallel()
 	for _, secret := range []string{
 		"abcdefg",     // 7: six of seven characters echoed
 		"abcdefgh",    // 8

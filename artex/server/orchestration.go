@@ -7,9 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/netip"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -34,6 +40,20 @@ func jsonResult(v any) (actool.Result, error) {
 // and Call its corresponding tool), reusing exactly the same logic; control tools (spawn/pause) call Manager/Engine directly.
 // Like the traffic tools, they are seeded into the tools table and bound per agent (visible only to agents they are bound to).
 
+// Read the current setting at assembly time. A catalog binding alone is
+// insufficient to advertise the external service.
+func (s *Server) dnslogToolEnabled() bool {
+	readCfg := s.dnslogCfgFn
+	if readCfg == nil {
+		if s.m == nil || s.m.pg == nil {
+			return false
+		}
+		readCfg = s.dnslogConfig
+	}
+	cfg, err := readCfg()
+	return err == nil && cfg.Enabled
+}
+
 // hostTools is the runtime host-tool provider fed to ToolAugment: traffic tools
 // (gated by capture) + cross-task orchestration tools + user-defined custom tools.
 // The second return is the names of custom tools flagged `deferred` (schema
@@ -43,9 +63,11 @@ func jsonResult(v any) (actool.Result, error) {
 //nolint:unused // used as the hostTools provider in wireAgentAugment
 func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
-	tools = append(tools, s.dnslogTool())
+	if s.dnslogToolEnabled() {
+		tools = append(tools, s.dnslogTool())
+	}
 	if s.m != nil && s.m.oob != nil && s.m.oob.store != nil {
-		tools = append(tools, s.oobProbeTool())
+		tools = append(tools, s.oobProbeTool(), s.oobCheckTool())
 	}
 	tools = append(tools, s.signupTools(ctx)...)
 	tools = append(tools, s.sessionTools(ctx)...)
@@ -158,20 +180,85 @@ func wrTool(name, desc string, schema map[string]any, run func(context.Context, 
 	})
 }
 
-// delegateToTask resolves the `task_id` in the input, builds a ToolSet bound to
-// that task's store, strips task_id, and calls the chosen per-task tool — so the
-// cross-task read reuses the exact in-task logic against another task.
-func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick func(*agent.ToolSet) actool.CoreTool) (actool.Result, error) {
+// taskAccessAllowedByCaller enforces server-owned caller task scope on
+// delegateToTask so triggered or task-scoped agents (such as the built-in
+// reporter) cannot open another engagement's graph, findings, evidence, or
+// worker traces by passing an arbitrary task_id.
+func (s *Server) taskAccessAllowedByCaller(ctx context.Context, rawTaskID string, write bool) error {
+	targetIDText := strings.TrimSpace(rawTaskID)
+	callerIDs := findingCallerTaskIDs(ctx)
+	if len(callerIDs) == 0 {
+		ri := agent.RunInfoFrom(ctx)
+		// Global cross-task delegation is permitted only for a manual
+		// (non-triggered) conversation with the built-in "auto" orchestrator.
+		// Triggered runs with empty sourceTaskIDs (e.g. scheduled triggers),
+		// "reporter", and unknown callers all fail closed.
+		if ri.AgentKey == "auto" && !ri.Triggered {
+			return nil
+		}
+		return fmt.Errorf("the current task cannot access task %s", targetIDText)
+	}
+	targetID, err := strconv.ParseInt(targetIDText, 10, 64)
+	if err != nil || targetID <= 0 {
+		return fmt.Errorf("the current task cannot access task %s", targetIDText)
+	}
+	inherited := false
+	for _, callerID := range callerIDs {
+		if callerID == targetID {
+			return nil
+		}
+		if s.m == nil {
+			continue
+		}
+		callerTask := s.m.ResolveTask(strconv.FormatInt(callerID, 10))
+		if callerTask == nil {
+			continue
+		}
+		_, in, allowed := findingProvenanceInTask(callerTask, &targetID)
+		if !allowed {
+			continue
+		}
+		if !in {
+			return nil
+		}
+		inherited = true
+	}
+	if inherited {
+		if write {
+			return fmt.Errorf("task %s is a read-only source task; modify the current task instead", targetIDText)
+		}
+		return nil
+	}
+	return fmt.Errorf("the current task cannot access task %s", targetIDText)
+}
+
+// delegateToTask resolves the `task_id` in the input, enforces caller task
+// scope, builds a ToolSet bound to that task's store, strips task_id, and calls
+// the chosen per-task tool — so the cross-task read/write reuses the exact
+// in-task logic against the permitted task.
+func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, write bool, pick func(*agent.ToolSet) actool.CoreTool) (actool.Result, error) {
 	var head struct {
 		TaskID string `json:"task_id"`
 	}
 	_ = json.Unmarshal(in, &head)
-	if strings.TrimSpace(head.TaskID) == "" {
+	taskID := strings.TrimSpace(head.TaskID)
+	if taskID == "" {
 		return actool.Errorf("task_id is required"), nil
 	}
-	t, ok := s.m.Task(head.TaskID)
+	if err := s.taskAccessAllowedByCaller(ctx, taskID, write); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
+	if s.m == nil {
+		return actool.Errorf("task not found: " + head.TaskID), nil
+	}
+	t, ok := s.m.Task(taskID)
 	if !ok {
 		return actool.Errorf("task not found: " + head.TaskID), nil
+	}
+	if t.ID != taskID {
+		if err := s.taskAccessAllowedByCaller(ctx, t.ID, write); err != nil {
+			return actool.Errorf(err.Error()), nil
+		}
 	}
 	var m map[string]json.RawMessage
 	_ = json.Unmarshal(in, &m)
@@ -200,11 +287,11 @@ func (s *Server) buildDomainReg() map[string]actool.CoreTool {
 	ts := agent.NewToolSet(nil, "")
 	sg := ts.SetGoalsTool()
 	reg["set_goals"] = wrTool("set_goals", sg.Description(), sg.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetGoalsTool)
+		return s.delegateToTask(ctx, in, true, (*agent.ToolSet).SetGoalsTool)
 	})
 	sc := ts.SetConstraintsTool()
 	reg["set_constraints"] = wrTool("set_constraints", sc.Description(), sc.InputSchema(), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-		return s.delegateToTask(ctx, in, (*agent.ToolSet).SetConstraintsTool)
+		return s.delegateToTask(ctx, in, true, (*agent.ToolSet).SetConstraintsTool)
 	})
 	return reg
 }
@@ -274,6 +361,398 @@ func (s *Server) toolListLLMProfiles() actool.CoreTool {
 			}
 			return jsonResult(map[string]any{"profiles": out, "engine": s.globalEngineLLM()})
 		})
+}
+
+// isRFC2606ExampleDomain reports whether host is one of the RFC 2606 Section 3
+// reserved documentation domains (example.com, example.org, example.net) or a
+// subdomain of one.
+func isRFC2606ExampleDomain(host string) bool {
+	h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(host), "."), "*.")
+	switch h {
+	case "example.com", "example.org", "example.net":
+		return true
+	}
+	return strings.HasSuffix(h, ".example.com") ||
+		strings.HasSuffix(h, ".example.org") ||
+		strings.HasSuffix(h, ".example.net")
+}
+
+// spawnScriptFileExtensions are common script/document extensions that also
+// happen to be ICANN ccTLDs (.py, .sh, .pl, .rs, .md, .so). A bare 2-label
+// token like "harvest.py" in a command example must not be mistaken for a real
+// target host unless that host is explicitly in the caller's approved scope.
+var spawnScriptFileExtensions = map[string]bool{
+	"py": true,
+	"sh": true,
+	"pl": true,
+	"rs": true,
+	"md": true,
+	"so": true,
+}
+
+func looksLikeBareScriptFilename(host, portStr string) bool {
+	if portStr != "" || strings.Count(host, ".") != 1 {
+		return false
+	}
+	_, ext, ok := strings.Cut(host, ".")
+	return ok && spawnScriptFileExtensions[ext]
+}
+
+func hostCoveredByScopeDomains(host string, scopeDomains []string) bool {
+	h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(host), "."), "*.")
+	if h == "" {
+		return false
+	}
+	for _, entry := range scopeDomains {
+		if exact, ok := strings.CutPrefix(entry, "="); ok {
+			exact, _ = splitWireDomainPort(exact)
+			if h == db.DomainKey(exact) {
+				return true
+			}
+			continue
+		}
+		bare, _ := splitWireDomainPort(entry)
+		d := db.DomainKey(bare)
+		if d != "" && (h == d || strings.HasSuffix(h, "."+d)) {
+			return true
+		}
+	}
+	return false
+}
+
+func hostCoveredByApprovedTaskScopes(host string, scopes []db.TaskScope) bool {
+	h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(host), "."), "*.")
+	if h == "" {
+		return false
+	}
+	for _, sc := range scopes {
+		if !sc.ApprovedByOperator {
+			continue
+		}
+		d := db.DomainKey(sc.Domain)
+		if d == "" {
+			d = db.DomainKey(sc.Value)
+		}
+		if d == "" {
+			continue
+		}
+		switch sc.Kind {
+		case "exact_host":
+			if h == d {
+				return true
+			}
+		case "domain", "root_domain", "subdomain":
+			if h == d || strings.HasSuffix(h, "."+d) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var (
+	// reSpawnTaskURL matches http/https URLs case-insensitively and stops at
+	// comma/semicolon list delimiters or angle/backtick wrappers so adjacent
+	// URLs like "https://example.com,https://example.org" are parsed separately.
+	reSpawnTaskURL         = regexp.MustCompile("(?i)https?://[^\\s'\",;<>`]+")
+	reSpawnTaskBracketIPv6 = regexp.MustCompile(`\[([0-9a-fA-F:.]+(?:%[A-Za-z0-9._-]+)?)\](?::(\d{1,5}))?`)
+)
+
+func parseSpawnTaskIPv6Token(tok string) (string, bool) {
+	if !strings.Contains(tok, ":") {
+		return "", false
+	}
+	s := strings.TrimRight(tok, ".!?。，、；：！？")
+	if s == "" {
+		return "", false
+	}
+	tryParse := func(candidate string) (string, bool) {
+		if strings.Contains(candidate, "/") {
+			if pfx, err := netip.ParsePrefix(candidate); err == nil && pfx.Addr().Is6() && !pfx.Addr().IsUnspecified() {
+				return pfx.Addr().WithZone("").String(), true
+			}
+			return "", false
+		}
+		if addr, err := netip.ParseAddr(candidate); err == nil && addr.Is6() && !addr.IsUnspecified() {
+			return addr.WithZone("").String(), true
+		}
+		return "", false
+	}
+	if ip, ok := tryParse(s); ok {
+		return ip, true
+	}
+	if strings.HasSuffix(s, ":") && !strings.HasSuffix(s, "::") {
+		if ip, ok := tryParse(strings.TrimSuffix(s, ":")); ok {
+			return ip, true
+		}
+	}
+	return "", false
+}
+
+func isSpawnTaskIPv6Delim(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '\'', '"', '`', '=', '@':
+		return true
+	}
+	return false
+}
+
+func isASCIIHostLabelChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+func singleLabelScopeHosts(scopeDomains []string, scopes []db.TaskScope) map[string]bool {
+	var hosts map[string]bool
+	add := func(raw string) {
+		h := strings.TrimPrefix(strings.TrimSpace(raw), "=")
+		h = strings.TrimPrefix(strings.TrimRight(db.DomainKey(h), "."), "*.")
+		if h == "" || strings.ContainsAny(h, ".:/") {
+			return
+		}
+		if hosts == nil {
+			hosts = make(map[string]bool)
+		}
+		hosts[h] = true
+	}
+	for _, entry := range scopeDomains {
+		add(entry)
+	}
+	for _, sc := range scopes {
+		if !sc.ApprovedByOperator {
+			continue
+		}
+		switch sc.Kind {
+		case "exact_host", "domain", "root_domain", "subdomain":
+			if sc.Domain != "" {
+				add(sc.Domain)
+			} else {
+				add(sc.Value)
+			}
+		}
+	}
+	return hosts
+}
+
+// extractSpawnTaskHostTargets extracts candidate target hosts from spawn_task's
+// description/goal text, separating RFC 2606 example domains from real targets.
+// Email addresses (user@example.com) and bare script filenames not covered by
+// caller scope are ignored.
+func extractSpawnTaskHostTargets(inCallerScope func(string) bool, singleLabelHosts map[string]bool, texts ...string) (exampleHosts, nonExampleHosts []string) {
+	seenExample := map[string]bool{}
+	seenOther := map[string]bool{}
+	addHost := func(raw string, isIP bool) {
+		h := strings.TrimPrefix(strings.TrimRight(db.DomainKey(raw), "."), "*.")
+		if h == "" {
+			return
+		}
+		if !isIP && isRFC2606ExampleDomain(h) {
+			if !seenExample[h] {
+				seenExample[h] = true
+				exampleHosts = append(exampleHosts, h)
+			}
+			return
+		}
+		if !seenOther[h] {
+			seenOther[h] = true
+			nonExampleHosts = append(nonExampleHosts, h)
+		}
+	}
+
+	for _, text := range texts {
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		urlRanges := reSpawnTaskURL.FindAllStringIndex(text, -1)
+		overlapsURL := func(start, end int) bool {
+			for _, r := range urlRanges {
+				if start < r[1] && end > r[0] {
+					return true
+				}
+			}
+			return false
+		}
+		for _, r := range urlRanges {
+			m := trimURLTail(text[r[0]:r[1]])
+			u, err := url.Parse(m)
+			if err != nil || u.Host == "" {
+				continue
+			}
+			host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+			if host == "" {
+				continue
+			}
+			_, ipErr := netip.ParseAddr(host)
+			addHost(host, ipErr == nil || net.ParseIP(host) != nil)
+		}
+		for _, idx := range reIPPort.FindAllStringSubmatchIndex(maskIPv4PrefixedHosts(text), -1) {
+			if overlapsURL(idx[0], idx[1]) {
+				continue
+			}
+			host := text[idx[2]:idx[3]]
+			if net.ParseIP(host) != nil {
+				addHost(host, true)
+			}
+		}
+		for _, idx := range reSpawnTaskBracketIPv6.FindAllStringSubmatchIndex(text, -1) {
+			if overlapsURL(idx[0], idx[1]) {
+				continue
+			}
+			if addr, err := netip.ParseAddr(text[idx[2]:idx[3]]); err == nil && addr.Is6() && !addr.IsUnspecified() {
+				addHost(addr.WithZone("").String(), true)
+			}
+		}
+		for i := 0; i < len(text); {
+			r, size := utf8.DecodeRuneInString(text[i:])
+			if isSpawnTaskIPv6Delim(r) {
+				i += size
+				continue
+			}
+			start := i
+			for i < len(text) {
+				r, size = utf8.DecodeRuneInString(text[i:])
+				if isSpawnTaskIPv6Delim(r) {
+					break
+				}
+				i += size
+			}
+			end := i
+			if overlapsURL(start, end) {
+				continue
+			}
+			if ip, ok := parseSpawnTaskIPv6Token(text[start:end]); ok {
+				addHost(ip, true)
+			}
+		}
+		for _, idx := range reDomain.FindAllStringSubmatchIndex(text, -1) {
+			if overlapsURL(idx[0], idx[1]) {
+				continue
+			}
+			hostStart, hostEnd := idx[2], idx[3]
+			before := text[:hostStart]
+			if strings.HasSuffix(before, "@") || (strings.HasSuffix(before, ".") && !strings.HasSuffix(before, "*.")) {
+				continue
+			}
+			host := db.DomainKey(text[hostStart:hostEnd])
+			portStr := ""
+			if idx[4] >= 0 && idx[5] >= 0 {
+				portStr = text[idx[4]:idx[5]]
+			}
+			if isExcludedDomainCandidate(text, hostStart, hostEnd, host, portStr, nil, false) {
+				continue
+			}
+			if !isRFC2606ExampleDomain(host) && looksLikeBareScriptFilename(host, portStr) && (inCallerScope == nil || !inCallerScope(host)) {
+				continue
+			}
+			addHost(host, false)
+		}
+		if len(singleLabelHosts) > 0 {
+			for i := 0; i < len(text); {
+				if !isASCIIHostLabelChar(text[i]) {
+					i++
+					continue
+				}
+				start := i
+				for i < len(text) && isASCIIHostLabelChar(text[i]) {
+					i++
+				}
+				end := i
+				if overlapsURL(start, end) {
+					continue
+				}
+				tok := strings.ToLower(text[start:end])
+				if !singleLabelHosts[tok] {
+					continue
+				}
+				if start > 0 {
+					prevByte := text[start-1]
+					if prevByte == '.' || prevByte == '@' || prevByte == '/' || prevByte == '\\' {
+						continue
+					}
+					if prevRune, _ := utf8.DecodeLastRuneInString(text[:start]); unicode.IsLetter(prevRune) || unicode.IsDigit(prevRune) {
+						continue
+					}
+				}
+				if end < len(text) {
+					nextByte := text[end]
+					if nextByte == '@' {
+						continue
+					}
+					if nextByte == '.' && end+1 < len(text) {
+						nextAfterDot, _ := utf8.DecodeRuneInString(text[end+1:])
+						if nextAfterDot == '-' || nextAfterDot == '_' || unicode.IsLetter(nextAfterDot) || unicode.IsDigit(nextAfterDot) {
+							continue
+						}
+					}
+					if nextRune, _ := utf8.DecodeRuneInString(text[end:]); unicode.IsLetter(nextRune) || unicode.IsDigit(nextRune) {
+						continue
+					}
+				}
+				addHost(tok, false)
+			}
+		}
+	}
+	return exampleHosts, nonExampleHosts
+}
+
+func checkSpawnTaskPlaceholderScope(description, goal string, scopeDomains, scopeCIDRs []string, scopes []db.TaskScope) error {
+	hasCallerScope := len(scopeDomains) > 0 || len(scopeCIDRs) > 0
+	if !hasCallerScope {
+		for _, sc := range scopes {
+			if sc.ApprovedByOperator {
+				hasCallerScope = true
+				break
+			}
+		}
+	}
+	if !hasCallerScope {
+		return nil
+	}
+	inCallerScope := func(host string) bool {
+		return hostCoveredByScopeDomains(host, scopeDomains) || hostCoveredByApprovedTaskScopes(host, scopes)
+	}
+	singleLabelHosts := singleLabelScopeHosts(scopeDomains, scopes)
+	exampleHosts, nonExampleHosts := extractSpawnTaskHostTargets(inCallerScope, singleLabelHosts, description, goal)
+	if len(exampleHosts) == 0 || len(nonExampleHosts) > 0 {
+		return nil
+	}
+	var unapproved []string
+	for _, host := range exampleHosts {
+		if inCallerScope(host) {
+			continue
+		}
+		unapproved = append(unapproved, host)
+	}
+	if len(unapproved) == 0 {
+		return nil
+	}
+	return fmt.Errorf("refusing to spawn task targeting RFC 2606 placeholder domain(s) %v: not in the calling task's authorized scope; substitute the real in-scope target instead of documentation/example placeholders", unapproved)
+}
+
+func (s *Server) checkSpawnTaskPlaceholderDomain(ctx context.Context, callerID int64, description, goal string) error {
+	if callerID <= 0 || s == nil || s.m == nil || s.m.PG() == nil {
+		return nil
+	}
+	// Fast path: avoid DB lookups when the description/goal contains no RFC 2606
+	// example domain at all.
+	if ex, _ := extractSpawnTaskHostTargets(nil, nil, description, goal); len(ex) == 0 {
+		return nil
+	}
+	info, err := taskSandboxRunInfoCheckedContext(ctx, s.m.PG(), s.m.dir, strconv.FormatInt(callerID, 10))
+	if err != nil {
+		return fmt.Errorf("refusing to spawn task targeting RFC 2606 placeholder domain: unable to verify calling task scope: %w", err)
+	}
+	var scopes []db.TaskScope
+	if as := s.m.Assets(); as != nil {
+		rows, scopeErr := as.ListTaskScopeWithSources(callerID)
+		if scopeErr != nil {
+			return fmt.Errorf("refusing to spawn task targeting RFC 2606 placeholder domain: unable to verify calling task scope: %w", scopeErr)
+		}
+		scopes = rows
+	}
+	return checkSpawnTaskPlaceholderScope(description, goal, info.ScopeDomains, info.ScopeCIDRs, scopes)
 }
 
 func (s *Server) toolSpawnTask() actool.CoreTool {
@@ -382,6 +861,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					}
 				}
 			}
+			if callerID > 0 {
+				if err := s.checkSpawnTaskPlaceholderDomain(ctx, callerID, a.Description, a.Goal); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+			}
 			by := s.spawnStarter(ctx)
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
@@ -439,7 +923,7 @@ func (s *Server) toolGetTaskGraph() actool.CoreTool {
 	return roTool("get_task_graph", "Read the exploration-graph overview of the given task (same as graph_overview: asset counts / frontier / findings / coverage etc.), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).GraphOverviewTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).GraphOverviewTool)
 		})
 }
 
@@ -447,7 +931,7 @@ func (s *Server) toolListTaskFindings() actool.CoreTool {
 	return roTool("list_task_findings", "Read the confirmed vulnerabilities of the given task (with flags/PoCs; each carries id/task_id/intent_id/vulnclass/severity/summary/status), selecting the task via task_id.",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).ListFindingsTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).ListFindingsTool)
 		})
 }
 
@@ -462,7 +946,7 @@ func (s *Server) toolAddHint() actool.CoreTool {
 			"asset_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "anchored asset ids (optional, 0/1/many; asset ids within that task)"},
 		}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).AddHintTool)
+			return s.delegateToTask(ctx, in, true, (*agent.ToolSet).AddHintTool)
 		})
 }
 
@@ -475,7 +959,7 @@ func (s *Server) toolGetWorkerTrace() actool.CoreTool {
 			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "optional: step ids to fetch full content for (at most 12 per call; the rest are listed in omitted_step_ids)"},
 		}, "task_id", "intent_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).GetWorkerTraceTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).GetWorkerTraceTool)
 		})
 }
 
@@ -483,7 +967,7 @@ func (s *Server) toolListWorkerTraces() actool.CoreTool {
 	return roTool("list_task_worker_traces", "List which works (intents) have run in the given task + each one's step count, to find which works are worth reviewing (then use get_task_worker_trace).",
 		objSchema(map[string]any{"task_id": strParam("task id")}, "task_id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).ListWorkerTracesTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).ListWorkerTracesTool)
 		})
 }
 
@@ -491,7 +975,7 @@ func (s *Server) toolSearchWorkerTraces() actool.CoreTool {
 	return roTool("search_task_worker_traces", "Search the execution traces of all works in the given task by keyword (returns matching step summaries + intent_id).",
 		objSchema(map[string]any{"task_id": strParam("task id"), "q": strParam("search keyword")}, "task_id", "q"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).SearchWorkerTracesTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).SearchWorkerTracesTool)
 		})
 }
 
@@ -503,7 +987,7 @@ func (s *Server) toolGetTaskNodeDetail() actool.CoreTool {
 			"id":      map[string]any{"type": "integer", "description": "exploration-graph node id (not an asset id)"},
 		}, "task_id", "id"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
-			return s.delegateToTask(ctx, in, (*agent.ToolSet).NodeDetailTool)
+			return s.delegateToTask(ctx, in, false, (*agent.ToolSet).NodeDetailTool)
 		})
 }
 
@@ -646,6 +1130,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
 	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
+	s.seedTaskCredentialDomainFilter() // add optional domain filter + updated legacy credential tool descriptions (one-time)
 	s.healToolSchemaRequired()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
@@ -1208,6 +1693,79 @@ func (s *Server) healListTaskCredentialsSchema() {
 	if _, err := s.m.pg.Exec(`UPDATE tools SET schema = schema - 'required', updated_at=now() WHERE key='list_task_credentials' AND schema->'required' = '[""]'::jsonb`); err != nil {
 		log.Printf("[tools] heal list_task_credentials schema failed: %v", err)
 	}
+}
+
+const (
+	oldListTaskCredentialsDescription = "List this task's test accounts: user-declared accounts (e.g. program-provided aliases; a user-declared entry with an empty password means: register an account on that domain with a strong password, then record it via save_task_credential) plus accounts recorded by earlier runs. Check this BEFORE registering a new account, and use matching entries for authenticated testing."
+	oldSaveTaskCredentialDescription  = "Record (or update) a test account for this task's target. ALWAYS call this immediately after registering an account on the target, with the exact username and password you chose, so the account is not lost. Also use it to update a known account whose password changed. Same (domain, username) is overwritten in place, not duplicated.\nReturns: {id, domain, username, source}."
+)
+
+// seedTaskCredentialDomainFilter upgrades already-seeded task-credential tool
+// rows ONCE (guarded by a settings flag) so existing installations expose the
+// optional domain property on list_task_credentials and receive the updated
+// descriptions when the stored description still matches the unchanged legacy
+// default. Operator edits, bindings, and enabled flags are preserved.
+func (s *Server) seedTaskCredentialDomainFilter() {
+	const flag = "task_credential_domain_filter_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	var listSeed, saveSeed *agent.ToolSeed
+	for _, sd := range agent.BuiltinToolSeeds() {
+		seed := sd
+		switch seed.Key {
+		case "list_task_credentials":
+			listSeed = &seed
+		case "save_task_credential":
+			saveSeed = &seed
+		}
+	}
+	if listSeed != nil {
+		row, err := s.m.pg.GetTool("list_task_credentials")
+		if err != nil {
+			log.Printf("[tools] load list_task_credentials: %v", err)
+			return
+		}
+		if row != nil && row.System {
+			var schema map[string]any
+			if err := json.Unmarshal(row.Schema, &schema); err != nil || schema == nil {
+				log.Printf("[tools] invalid schema for list_task_credentials: %v", err)
+				return
+			}
+			props := objectProperty(schema, "properties")
+			if _, exists := props["domain"]; !exists {
+				if seedProps, ok := listSeed.Schema["properties"].(map[string]any); ok {
+					if domProp, ok := seedProps["domain"]; ok {
+						props["domain"] = domProp
+					}
+				}
+				raw, err := json.Marshal(schema)
+				if err != nil {
+					log.Printf("[tools] marshal list_task_credentials schema: %v", err)
+					return
+				}
+				res, err := s.m.pg.Exec(`UPDATE tools SET schema=$2::jsonb, updated_at=now() WHERE key=$1 AND system AND schema=$3::jsonb`, "list_task_credentials", string(raw), string(row.Schema))
+				if err != nil {
+					log.Printf("[tools] upgrade list_task_credentials schema: %v", err)
+					return
+				}
+				if n, _ := res.RowsAffected(); n != 1 {
+					return // preserve concurrent operator edit; retry next startup
+				}
+			}
+			if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1, updated_at=now() WHERE key='list_task_credentials' AND system AND description=$2`, listSeed.Desc, oldListTaskCredentialsDescription); err != nil {
+				log.Printf("[tools] upgrade list_task_credentials description: %v", err)
+				return
+			}
+		}
+	}
+	if saveSeed != nil {
+		if _, err := s.m.pg.Exec(`UPDATE tools SET description=$1, updated_at=now() WHERE key='save_task_credential' AND system AND description=$2`, saveSeed.Desc, oldSaveTaskCredentialDescription); err != nil {
+			log.Printf("[tools] upgrade save_task_credential description: %v", err)
+			return
+		}
+	}
+	_ = s.m.pg.SetSetting(flag, "true")
 }
 
 // One malformed tool can invalidate a whole model request. Repair old rows

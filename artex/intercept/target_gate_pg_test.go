@@ -535,7 +535,7 @@ func TestRetestReachesWhatItsHuntReaches(t *testing.T) {
 	asks("a chat that retests nothing", scopeOf(chat.ID), "https://shop.example.com/")
 	// Behind the scope guard, which decides on a command in the hunt's scope. Without a
 	// hunt it would refuse the command for good, so the command asks.
-	curl := toolInput(t, map[string]string{"command": `curl https://shop.example.com/api/orders/1 -H 'Origin: https://other.example.net'`})
+	curl := commandCall(t, map[string]string{"command": `curl https://shop.example.com/api/orders/1 -H 'Origin: https://other.example.net'`})
 	commandAsks := func(what string, scope TargetScope, want int) {
 		t.Helper()
 		ic.SetNetworkGuarded(func() bool { return true })

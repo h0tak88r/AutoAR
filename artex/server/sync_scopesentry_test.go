@@ -2,10 +2,12 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -15,6 +17,7 @@ import (
 )
 
 func TestSelectMCPByName(t *testing.T) {
+	t.Parallel()
 	emptyEnv := json.RawMessage(`{"X-API-Key":""}`)
 	keyEnv := json.RawMessage(`{"X-API-Key":"ssk_test_token"}`)
 
@@ -62,7 +65,91 @@ func TestSelectMCPByName(t *testing.T) {
 	})
 }
 
+func TestSyncSSDatasourceDestinationGuard(t *testing.T) {
+	pg := openToolsPG(t)
+	// Shadow both tables so creation and discovery leave the seeded row alone.
+	pg.SetMaxOpenConns(1)
+	if _, err := pg.Exec(`CREATE TEMP TABLE mcp_servers (LIKE mcp_servers INCLUDING ALL);
+		CREATE TEMP TABLE mcp_tools_cache (LIKE mcp_tools_cache INCLUDING ALL)`); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{m: &Manager{pg: pg}}
+	const (
+		stored = `{"X-API-Key":"test-old","X-Extra":"test-extra"}`
+		fresh  = `{"X-API-Key":"test-new"}`
+		empty  = `{"X-API-Key":""}`
+	)
+	for _, tc := range []struct {
+		name, env, body   string
+		wantStatus        int
+		wantPath, wantEnv string
+	}{
+		{"path change without key", stored, `{"url":"BASE/new"}`, 400, "", ""},
+		{"origin change without key", stored, `{"url":"OTHER/old"}`, 400, "", ""},
+		{"blank key with other stored header", `{"Authorization":"test-header"}`, `{"url":"BASE/new","api_key":"  "}`, 400, "", ""},
+		{"same URL keeps headers", stored, `{"url":"  BASE/old  "}`, 200, "/old", stored},
+		{"omitted URL keeps headers", stored, `{}`, 200, "/old", stored},
+		{"new key replaces headers", stored, `{"url":"BASE/new","api_key":"test-new"}`, 200, "/new", fresh},
+		{"empty stored key", empty, `{"url":"BASE/new"}`, 200, "/new", empty},
+		{"create", "", `{"url":"BASE/new","api_key":"test-new"}`, 200, "/new", fresh},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := pg.Exec(`TRUNCATE pg_temp.mcp_servers, pg_temp.mcp_tools_cache`); err != nil {
+				t.Fatal(err)
+			}
+			mcp := newGatedMCP(t, "list_projects_data")
+			wantEnv := jsonStrMap(json.RawMessage(tc.wantEnv))
+			wantKey := wantEnv["X-API-Key"]
+			mcp.set(func(_ string, r *http.Request) int {
+				if wantKey == "" {
+					t.Error("unexpected discovery request")
+				} else if r.URL.Path != tc.wantPath || r.Header.Get("X-API-Key") != wantKey || r.Header.Get("X-Extra") != wantEnv["X-Extra"] {
+					t.Error("discovery used the wrong destination or headers")
+				}
+				return 0
+			})
+			var before *db.MCPServer
+			if tc.env != "" {
+				env := json.RawMessage(tc.env)
+				_, err := pg.SaveMCP(&db.MCPServer{Name: scopeSentryMCPName, Transport: "http",
+					URL: mcp.url + "/old", Env: env, Enabled: envHasValue(env)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				before = listMCPByName(t, pg, scopeSentryMCPName)
+			}
+			rec := httptest.NewRecorder()
+			body := strings.ReplaceAll(tc.body, "BASE", mcp.url)
+			if strings.Contains(body, "OTHER") {
+				destination := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					t.Error("rejected destination received a request")
+				}))
+				t.Cleanup(destination.Close)
+				body = strings.ReplaceAll(body, "OTHER", destination.URL)
+			}
+			s.syncSSDatasource(rec, httptest.NewRequest(http.MethodPost, "/api/sync/scopesentry/datasource", strings.NewReader(body)))
+			if rec.Code != tc.wantStatus {
+				t.Errorf("HTTP %d, want %d", rec.Code, tc.wantStatus)
+			}
+			after := listMCPByName(t, pg, scopeSentryMCPName)
+			if tc.wantStatus == http.StatusBadRequest {
+				if !reflect.DeepEqual(before, after) {
+					t.Error("rejected update changed the stored data source")
+				}
+				return
+			}
+			if after.URL != mcp.url+tc.wantPath || after.Enabled != (wantKey != "") || !reflect.DeepEqual(jsonStrMap(after.Env), wantEnv) {
+				t.Error("unexpected stored URL, enabled state or headers")
+			}
+			if after.Enabled && len(after.Tools) == 0 {
+				t.Error("expected tool discovery")
+			}
+		})
+	}
+}
+
 func TestMCPGateKeyAndScopeSentrySkillAlignment(t *testing.T) {
+	t.Parallel()
 	if mcpGateKey("ScopeSentry") != mcpGateKey("scopesentry") {
 		t.Fatalf("expected case-insensitive mcpGateKey match, got %q vs %q", mcpGateKey("ScopeSentry"), mcpGateKey("scopesentry"))
 	}
@@ -83,10 +170,15 @@ func TestMCPGateKeyAndScopeSentrySkillAlignment(t *testing.T) {
 	}
 }
 
-// runScopeSentryProjectSync syncs one project with the given targets from a fake
-// ScopeSentry server and returns the reported warnings and errors, and the
-// scope rules the company has afterwards, separated by commas.
-func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, errs []string, stored string) {
+type ssSyncResult struct {
+	Synced   map[string]int `json:"synced"`
+	Warnings []string       `json:"warnings"`
+	Errors   []string       `json:"errors"`
+}
+
+// runScopeSentrySync runs one sync request against a fake ScopeSentry server.
+// answer returns the text of a tool call; an error fails that call.
+func runScopeSentrySync(t *testing.T, request string, answer func(tool string, page int) (string, error)) (*Manager, ssSyncResult) {
 	t.Helper()
 	skipWithoutDSN(t)
 	t.Setenv(mcphttp.AllowLocalTargetsEnv, "1")
@@ -96,13 +188,15 @@ func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, 
 	}
 	t.Cleanup(func() { m.Close() })
 
-	project, _ := json.Marshal(map[string]string{"name": company, "target": target})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     int    `json:"id"`
 			Method string `json:"method"`
 			Params struct {
-				Name string `json:"name"`
+				Name      string `json:"name"`
+				Arguments struct {
+					PageIndex int `json:"pageIndex"`
+				} `json:"arguments"`
 			} `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -111,11 +205,11 @@ func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, 
 		case "initialize":
 			result = map[string]any{"protocolVersion": "2025-11-25"}
 		case "tools/call":
-			text := `{"list":[]}`
-			if req.Params.Name == "get_project" {
-				text = string(project)
+			text, err := answer(req.Params.Name, req.Params.Arguments.PageIndex)
+			if err != nil {
+				text = err.Error()
 			}
-			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}
+			result = map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}, "isError": err != nil}
 		default:
 			return
 		}
@@ -144,22 +238,36 @@ func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, 
 		} else {
 			_, _ = m.pg.SaveMCP(&before)
 		}
-		_, _ = m.pg.Exec(`DELETE FROM companies WHERE name=$1`, company)
 	})
 
 	rec := httptest.NewRecorder()
 	s.syncSSRun(rec, httptest.NewRequest(http.MethodPost, "/api/sync/scopesentry/sync",
-		strings.NewReader(`{"dimension":"project","targets":["p1"],"asset_types":["subdomain"],"create_company":true}`)))
+		strings.NewReader(request)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
-	var out struct {
-		Warnings []string `json:"warnings"`
-		Errors   []string `json:"errors"`
-	}
+	var out ssSyncResult
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
+	return m, out
+}
+
+// runScopeSentryProjectSync syncs one project with the given targets from a fake
+// ScopeSentry server and returns the reported warnings and errors, and the
+// scope rules the company has afterwards, separated by commas.
+func runScopeSentryProjectSync(t *testing.T, company, target string) (warnings, errs []string, stored string) {
+	t.Helper()
+	project, _ := json.Marshal(map[string]string{"name": company, "target": target})
+	m, out := runScopeSentrySync(t,
+		`{"dimension":"project","targets":["p1"],"asset_types":["subdomain"],"create_company":true}`,
+		func(tool string, _ int) (string, error) {
+			if tool == "get_project" {
+				return string(project), nil
+			}
+			return `{"list":[]}`, nil
+		})
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM companies WHERE name=$1`, company) })
 	if err := m.pg.QueryRow(`SELECT COALESCE(string_agg(COALESCE(s.domain, s.net::text, s.value), ',' ORDER BY s.id), '')
 FROM company_scope s JOIN companies c ON c.id=s.company_id
 WHERE c.name=$1`, company).Scan(&stored); err != nil {
@@ -203,5 +311,35 @@ func TestSyncSSRunReportsFailedProjectScope(t *testing.T) {
 	}
 	if len(warnings) != 0 || stored != "" {
 		t.Errorf("warnings %v and stored scope %q, want none", warnings, stored)
+	}
+}
+
+// A page that fails late, for example because the ten minutes of the request are
+// over, must not cost the pages that did arrive: they are stored, and the error
+// says that the rest is missing.
+func TestSyncSSRunKeepsPagesBeforeAFailedOne(t *testing.T) {
+	const suffix = ".partial-pages.example"
+	m, out := runScopeSentrySync(t,
+		`{"dimension":"task","targets":["nightly"],"asset_types":["subdomain"],"page_size":2}`,
+		func(_ string, page int) (string, error) {
+			if page > 2 {
+				return "", errors.New("backend timeout")
+			}
+			return fmt.Sprintf(`{"list":[{"host":"p%d-a%s","type":"A"},{"host":"p%d-b%s","type":"A"}]}`, page, suffix, page, suffix), nil
+		})
+	t.Cleanup(func() {
+		// The first subdomain also creates the asset of its root domain.
+		_, _ = m.pg.Exec(`DELETE FROM assets WHERE domain LIKE '%' || $1 OR domain = ltrim($1, '.')`, suffix)
+	})
+
+	var stored int
+	if err := m.pg.QueryRow(`SELECT count(*) FROM assets WHERE type='subdomain' AND domain LIKE '%' || $1`, suffix).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 4 || out.Synced["subdomain"] != 4 {
+		t.Errorf("stored %d subdomains and reported %v, want the 4 from the first two pages", stored, out.Synced)
+	}
+	if len(out.Errors) != 1 || !strings.Contains(out.Errors[0], "backend timeout") || !strings.Contains(out.Errors[0], "after 4 entries") {
+		t.Errorf("errors %q, want one with the cause and the number of entries fetched before it", out.Errors)
 	}
 }

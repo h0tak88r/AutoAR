@@ -8,7 +8,7 @@ import (
 
 func TestTaskContextScopeQueryBranches(t *testing.T) {
 	// Coverage counts every matching row, including unrelated rows in the same CIDR.
-	_, d := openScratch(t, "scope_rewrite")
+	d := openScratchMigratedDB(t, "scope_rewrite")
 	assets := d.Assets()
 	task, err := d.CreateTask("scope rewrite", "scope rewrite goal", nil, 0, 0)
 	if err != nil {
@@ -128,7 +128,7 @@ func TestTaskContextScopeQueryBranches(t *testing.T) {
 }
 
 func TestTaskContextNetworkAndICPScope(t *testing.T) {
-	_, d := openScratch(t, "context_network_icp")
+	d := openScratchMigratedDB(t, "context_network_icp")
 	task, err := d.CreateTask("scope", "goal", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)

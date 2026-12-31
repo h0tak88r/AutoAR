@@ -41,6 +41,7 @@ const teamsGoodHost = "https://default0123abcd.d1.environment.api.powerplatform.
 const teamsGoodPath = "/powerautomate/automations/direct/workflows/0123abcd/triggers/manual/paths/invoke"
 
 func TestTeamsValidate(t *testing.T) {
+	t.Parallel()
 	ok := []string{
 		teamsGoodHost + ":443" + teamsGoodPath + teamsTestQuery,
 		teamsGoodHost + teamsGoodPath + teamsTestQuery,
@@ -80,6 +81,7 @@ func TestTeamsValidate(t *testing.T) {
 }
 
 func TestTeamsValidateRequiresTheWebhookShape(t *testing.T) {
+	t.Parallel()
 	bad := []string{
 		teamsGoodHost + ":8443" + teamsGoodPath + teamsTestQuery,      // port other than 443
 		teamsGoodHost + teamsGoodPath + "?api-version=1&sv=1.0&sp=x",  // no sig
@@ -101,6 +103,7 @@ func TestTeamsValidateRequiresTheWebhookShape(t *testing.T) {
 }
 
 func TestTeamsValidateRejectsLegacyURLs(t *testing.T) {
+	t.Parallel()
 	legacy := []string{
 		"https://prod-01.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?api-version=2016-06-01&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=XXXX",
 		"https://contoso.webhook.office.com/webhookb2/a@b/IncomingWebhook/c/XXXX",
@@ -121,6 +124,7 @@ func TestTeamsValidateRejectsLegacyURLs(t *testing.T) {
 }
 
 func TestTeamsDeclaresWebhookAsSecretAndDestination(t *testing.T) {
+	t.Parallel()
 	c := teamsChannel{}
 	if got := c.SecretKeys(); len(got) != 1 || got[0] != "webhook" {
 		t.Fatalf("SecretKeys = %v, want [webhook]", got)
@@ -253,6 +257,7 @@ func TestTeamsSendsCardPayload(t *testing.T) {
 }
 
 func TestTeamsKeepsUntrustedTextPlain(t *testing.T) {
+	t.Parallel()
 	name := "[click](https://evil.example) **bold** <at>Admin</at>"
 	summary := "_x_ [y](https://evil.example/z)"
 	m := Message{Items: []Item{{Severity: "high", Name: name, Summary: summary,
@@ -285,6 +290,7 @@ func TestTeamsKeepsUntrustedTextPlain(t *testing.T) {
 }
 
 func TestTeamsKeepsUntrustedFieldsOnOneLine(t *testing.T) {
+	t.Parallel()
 	single := Message{Items: []Item{{Severity: "high", Name: "t\nitle", VulnClass: "c\nType: x", Assets: []string{"h\nq"}}}}
 	digest := batchMsg(1)
 	digest.Items[0].Name = "a\n2. Critical · fake"
@@ -299,6 +305,7 @@ func TestTeamsKeepsUntrustedFieldsOnOneLine(t *testing.T) {
 }
 
 func TestTeamsDigestPacksWithinLimit(t *testing.T) {
+	t.Parallel()
 	m := batchMsg(300)
 	for i := range m.Items {
 		m.Items[i].Name = "vuln🙂\"\\" + itoa(i)
@@ -334,6 +341,7 @@ func TestTeamsDigestPacksWithinLimit(t *testing.T) {
 }
 
 func TestTeamsOmitsButtonWithoutURL(t *testing.T) {
+	t.Parallel()
 	single := singleMsg()
 	single.Items[0].DetailURL = ""
 	digest := batchMsg(2)
@@ -373,6 +381,7 @@ func TestTeamsErrorClassification(t *testing.T) {
 }
 
 func TestTeamsSingleMessageStaysWithinLimit(t *testing.T) {
+	t.Parallel()
 	// Limits of 0 mean "no limit", so the size guard is the only cap. Every
 	// character below grows to six bytes in JSON (\u003c), the worst case.
 	m := singleMsg()
@@ -391,6 +400,7 @@ func TestTeamsSingleMessageStaysWithinLimit(t *testing.T) {
 }
 
 func TestTeamsSingleMessageCutsALongTitle(t *testing.T) {
+	t.Parallel()
 	// Finding names come from targets and model output; a pathological one
 	// must be cut like any other field, not push the card past 28 KB.
 	m := singleMsg()
@@ -405,6 +415,7 @@ func TestTeamsSingleMessageCutsALongTitle(t *testing.T) {
 }
 
 func TestTeamsDigestCutsOversizedFirstItem(t *testing.T) {
+	t.Parallel()
 	// Even when the very first digest entry exceeds the 24 KB budget on its
 	// own, the digest keeps that entry (kept == 1) and teamsShrink trims it
 	// under Teams' 28 KB limit while keeping valid UTF-8 and the footer button.
@@ -438,6 +449,7 @@ func TestTeamsTransportErrorRedactsSecret(t *testing.T) {
 }
 
 func TestTeamsOmitsWhitespaceOnlyVulnClass(t *testing.T) {
+	t.Parallel()
 	m := singleMsg()
 	m.Items[0].VulnClass = "  \n\t  "
 	card, _, _ := teamsRoundTrip(t, m)

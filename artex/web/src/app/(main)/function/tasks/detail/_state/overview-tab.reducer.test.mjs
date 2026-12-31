@@ -58,3 +58,16 @@ test("opening a new waiver cell clears any prior frontierWaive error and closing
   assert.equal(closed.frontierWaive.cell, null);
   assert.equal(closed.frontierWaive.reason, "");
 });
+
+test("scope form tracks optional port, clears it for non-port kinds, and resets on add", () => {
+  const withPort = reduce([
+    { type: "scopeFormChanged", patch: { kind: "subdomain", value: "api.example.com", port: "8443" } },
+  ]);
+  assert.deepEqual(withPort.scope.form, { kind: "subdomain", value: "api.example.com", port: "8443" });
+
+  const switchedToCompany = reduce([{ type: "scopeFormChanged", patch: { kind: "company" } }], withPort);
+  assert.equal(switchedToCompany.scope.form.port, "");
+
+  const added = reduce([{ type: "scopeAdded" }], withPort);
+  assert.deepEqual(added.scope.form, { kind: "subdomain", value: "", port: "" });
+});

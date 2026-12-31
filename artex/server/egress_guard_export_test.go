@@ -47,6 +47,7 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 
 	opDom := "op-" + sfx + ".test"
 	ruleDom := "rule-" + sfx + ".test"
+	exactDom := "exact-" + sfx + ".test"
 	otherDom := "other-" + sfx + ".test"
 	agentDom := "agent-" + sfx + ".test"
 	autoDom := "auto-" + sfx + ".test"
@@ -83,9 +84,12 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 		{"deny", denyDom, true},
 		{"allow", offDom, false},
 	} {
-		if _, err := as.CreateTaskInterceptRule(a, r.action, "exact_domain", r.pattern, "test", r.enabled); err != nil {
+		if _, err := as.CreateTaskInterceptRule(a, r.action, "domain_suffix", r.pattern, "test", r.enabled); err != nil {
 			t.Fatalf("CreateTaskInterceptRule %s %s: %v", r.action, r.pattern, err)
 		}
+	}
+	if _, err := as.CreateTaskInterceptRule(a, "allow", "exact_domain", exactDom, "test", true); err != nil {
+		t.Fatalf("CreateTaskInterceptRule exact_domain: %v", err)
 	}
 	// A second task: the overlay has one allowlist, so the export is the union.
 	if _, err := as.AddOperatorScope(b, "subdomain", otherDom, "operator"); err != nil {
@@ -110,8 +114,8 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 	if len(got.TaskIDs) != 2 {
 		t.Fatalf("TaskIDs = %v, want the two tasks once each", got.TaskIDs)
 	}
-	if len(got.Skipped) != 1 || !strings.Contains(got.Skipped[0], "2001:db8::7/128") || !strings.Contains(got.Skipped[0], "IPv6") {
-		t.Fatalf("Skipped = %v, want the IPv6 entry", got.Skipped)
+	if len(got.Skipped) != 2 {
+		t.Fatalf("Skipped = %v, want the IPv6 and exact host entries", got.Skipped)
 	}
 
 	// No second derivation: every exported entry is one the proxy policy of one
@@ -151,6 +155,7 @@ func TestEgressGuardExportMatchesSandboxPolicy(t *testing.T) {
 		"domain " + opDom + "\n",
 		"cidr 198.51.100.0/24\n",
 		"# skipped \"2001:db8::7/128\": IPv6, egress-guard is IPv4-only\n",
+		"# skipped \"" + exactDom + "\": exact host; the overlay only matches suffixes\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("rendered export lacks %q:\n%s", want, out)
@@ -292,7 +297,7 @@ func TestEgressGuardExportFailsClosed(t *testing.T) {
 	t.Run("pattern that is not a hostname", func(t *testing.T) {
 		odd := newEgressGuardExportTask(t, pg, "egress-export-odd-"+sfx)
 		pattern := "x-" + sfx + ".test/artex_allow\nipset=/"
-		if _, err := pg.Exec(`INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note) VALUES ($1,true,'allow','exact_domain',$2,'test')`, odd, pattern); err != nil {
+		if _, err := pg.Exec(`INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note) VALUES ($1,true,'allow','domain_suffix',$2,'test')`, odd, pattern); err != nil {
 			t.Fatalf("insert rule: %v", err)
 		}
 		if _, err := as.AddOperatorScope(odd, "subdomain", okDom, "operator"); err != nil {

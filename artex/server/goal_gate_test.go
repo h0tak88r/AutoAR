@@ -7,6 +7,7 @@ import (
 )
 
 func TestGoalGateCheck(t *testing.T) {
+	t.Parallel()
 	good := map[string]string{
 		"url target":         "Audit " + strings.Repeat("x ", 60) + " at https://example.com/app every module for injection issues and record one finding per issue with evidence.",
 		"bare domain":        strings.Repeat("probe ", 25) + "the api at target.example.org for unauthenticated data exposure, one record proof, then stop.",
@@ -41,6 +42,7 @@ func TestGoalGateCheck(t *testing.T) {
 // measured in characters: a goal written in a non-Latin script reaches 80 bytes
 // well before 80 characters and would otherwise clear the floor early.
 func TestGoalGateCheckCountsCharactersNotBytes(t *testing.T) {
+	t.Parallel()
 	goal := "检查 https://example.com 的接口安全性并给出报告" + strings.Repeat("测", 16)
 	if runes := utf8.RuneCountInString(goal); runes >= goalMinLen {
 		t.Fatalf("test goal must be shorter than %d characters, got %d", goalMinLen, runes)

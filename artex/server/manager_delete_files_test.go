@@ -48,6 +48,7 @@ func TestSeedAssociatesTargetAssetWithTask(t *testing.T) {
 }
 
 func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 
 	removed := []struct {
@@ -96,6 +97,7 @@ func TestDeleteTaskFilesRemovesOnlyOwnedWorkspaceAndTranscripts(t *testing.T) {
 }
 
 func TestDeleteTaskFilesReportsTranscriptOnlyDeletion(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	path := filepath.Join("transcripts", "exp44-main.jsonl")
 	createDeleteFixture(t, dataDir, path, false)
@@ -111,6 +113,7 @@ func TestDeleteTaskFilesReportsTranscriptOnlyDeletion(t *testing.T) {
 }
 
 func TestDeleteTaskFilesMissingTargetsIsIdempotent(t *testing.T) {
+	t.Parallel()
 	deleted, err := deleteTaskFiles(t.TempDir(), "77", 12)
 	if err != nil {
 		t.Fatalf("delete missing task files: %v", err)
@@ -124,6 +127,7 @@ func TestDeleteTaskFilesMissingTargetsIsIdempotent(t *testing.T) {
 // has no workspace left, and not the spills of another task or of a chat session. A
 // rollback puts the directory back.
 func TestDeleteTaskFilesRemovesSpillDir(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	spill := agent.TaskSpillDir(dataDir, "77")
 	if spill != filepath.Join(dataDir, "spill", "tasks", "77") {
@@ -173,6 +177,7 @@ func TestDeleteTaskFilesRemovesSpillDir(t *testing.T) {
 }
 
 func TestStageTaskFilesRollbackRestoresWorkspaceAndTranscripts(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	paths := []string{
 		filepath.Join("tasks", "77", "notes.txt"),
@@ -215,6 +220,7 @@ func TestStageTaskFilesRollbackRestoresWorkspaceAndTranscripts(t *testing.T) {
 }
 
 func TestStageTaskFilesRollbackReportsRestoreFailure(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	workspace := filepath.Join(dataDir, "tasks", "77")
 	createDeleteFixture(t, dataDir, filepath.Join("tasks", "77"), true)

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,27 +67,95 @@ func LogSandboxOffBanner() {
 	log.Print("[sandbox] " + bar)
 }
 
-// checkSandboxReady verifies artex-runner is reachable and connected to Docker
-// before starting a task in ARTEX_SANDBOX=required mode, and that the scope guard
-// is up where it is needed.
-func (s *Server) checkSandboxReady(ctx context.Context) error {
-	if problem := s.guardProblem(); problem != "" {
-		return errors.New("cannot start task: " + problem)
+// A single health response governs both standard and heavy starts in one
+// scheduling pass. A legacy runner can accept only standard tasks.
+type sandboxReadiness struct {
+	required bool
+	health   sandbox.HealthResponse
+	err      error
+}
+
+func probeSandbox(ctx context.Context, mode string, client SandboxClient) sandboxReadiness {
+	if mode != sandbox.ModeRequired {
+		return sandboxReadiness{}
 	}
-	if s.sandboxMode != sandbox.ModeRequired {
-		return nil
-	}
-	if s.sandboxClient == nil {
-		return fmt.Errorf("%w: ARTEX_SANDBOX=required but no runner client is configured (set ARTEX_RUNNER_URL and ARTEX_RUNNER_TOKEN)", sandbox.ErrRunnerUnavailable)
+	r := sandboxReadiness{required: true}
+	if client == nil {
+		r.err = fmt.Errorf("%w: ARTEX_SANDBOX=required but no runner client is configured (set ARTEX_RUNNER_URL and ARTEX_RUNNER_TOKEN)", sandbox.ErrRunnerUnavailable)
+		return r
 	}
 	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	h, err := s.sandboxClient.Health(hctx)
-	if err != nil {
-		return fmt.Errorf("cannot start task: sandbox runner unavailable (%w)", err)
+	h, err := client.Health(hctx)
+	switch {
+	case err != nil:
+		r.err = fmt.Errorf("cannot start task: sandbox runner unavailable (%w)", err)
+	case !h.OK || !h.Docker:
+		r.err = fmt.Errorf("cannot start task: %w (health ok=%v docker=%v)", sandbox.ErrDockerUnavailable, h.OK, h.Docker)
+	default:
+		r.health = h
 	}
-	if !h.OK || !h.Docker {
-		return fmt.Errorf("cannot start task: %w (health ok=%v docker=%v)", sandbox.ErrDockerUnavailable, h.OK, h.Docker)
+	return r
+}
+
+func (r sandboxReadiness) check(profile string) error {
+	if r.err != nil || profile != db.WorkerMemoryProfileHeavy {
+		return r.err
+	}
+	if !r.required {
+		return fmt.Errorf("worker_memory_profile=heavy requires ARTEX_SANDBOX=required")
+	}
+	p := r.health.WorkerMemoryProfiles
+	if p == nil || !p.HeavyEnabled || p.StandardMiB <= 0 || p.HeavyMiB <= p.StandardMiB ||
+		p.HeavyMiB < sandbox.MinWorkerMemoryMiB || p.HeavyMiB > sandbox.MaxWorkerMemoryMiB {
+		return fmt.Errorf("heavy worker memory profile is not enabled on the sandbox runner (set %s)", sandbox.EnvWorkerHeavyMemoryMiB)
+	}
+	return nil
+}
+
+func (s *Server) checkSandboxReady(ctx context.Context) error {
+	return s.checkSandboxWorkerMemoryProfile(ctx, db.WorkerMemoryProfileStandard)
+}
+
+func (s *Server) checkSandboxWorkerMemoryProfile(ctx context.Context, profile string) error {
+	if problem := s.guardProblem(); problem != "" {
+		return errors.New("cannot start task: " + problem)
+	}
+	return probeSandbox(ctx, s.sandboxMode, s.sandboxClient).check(profile)
+}
+
+// workerMemoryProfilesResponse reports what the sandbox runner currently accepts
+// so the new-task form only offers an enabled heavy profile.
+type workerMemoryProfilesResponse struct {
+	StandardMiB     int64 `json:"standard_mib,omitempty"`
+	HeavyMiB        int64 `json:"heavy_mib,omitempty"`
+	HeavyAvailable  bool  `json:"heavy_available"`
+	SandboxRequired bool  `json:"sandbox_required"`
+}
+
+func (s *Server) getWorkerMemoryProfiles(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	rdy := probeSandbox(ctx, s.sandboxMode, s.sandboxClient)
+	out := workerMemoryProfilesResponse{SandboxRequired: rdy.required}
+	if p := rdy.health.WorkerMemoryProfiles; p != nil {
+		out.StandardMiB, out.HeavyMiB = p.StandardMiB, p.HeavyMiB
+		out.HeavyAvailable = rdy.check(db.WorkerMemoryProfileHeavy) == nil
+	}
+	writeJSON(w, 200, out)
+}
+
+// A runner rebuilding its inventory can return 404 for a live worker.
+// Both Kill and Delete need proof of absence before freeing a heavy slot.
+func confirmMissingSandbox(ctx context.Context, m *Manager, client SandboxClient, taskID string) error {
+	if m == nil || m.HeavyConcurrencyLimit() == 0 || !m.ResolveTask(taskID).isHeavy() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	h, err := client.Health(ctx)
+	if err != nil || !h.OK || !h.Docker || !completeSandboxInventory(h) || slices.Contains(h.TaskIDs, taskID) {
+		return errSandboxCleanupPending
 	}
 	return nil
 }
@@ -103,7 +173,13 @@ func (s *Server) releaseTaskSandbox(ctx context.Context, taskID string) error {
 	// Kubernetes cleanup waits for both worker and proxy Pod deletion.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if _, err := s.sandboxClient.Delete(ctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+	resp, err := s.sandboxClient.Delete(ctx, taskID)
+	if errors.Is(err, sandbox.ErrNotFound) {
+		err = confirmMissingSandbox(ctx, s.m, s.sandboxClient, taskID)
+	} else if err == nil && !resp.Deleted {
+		err = errSandboxCleanupPending
+	}
+	if err != nil {
 		return fmt.Errorf("release task %s sandbox: %w", taskID, err)
 	}
 	return nil
@@ -119,7 +195,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -136,7 +212,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +232,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		// Declarations must not ask an operator to approve an explicitly blocked
 		// destination even when runtime target-gate enforcement is disabled.
-		rules, _, err := pg.Assets().HuntRules(tid)
+		rules, _, err := pg.Assets().HuntRulesContext(ctx, tid)
 		return rules, err
 	}
 	return info
@@ -169,18 +245,28 @@ type taskRules struct{ allow, block []db.AssetInterceptRule }
 // The returned scope is the same either way; a caller that persists the scope
 // (the egress-guard export) uses the error to refuse a partial result.
 func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
-	info, _, err := readTaskScope(pg, dataDir, taskID, true)
+	return taskSandboxRunInfoCheckedContext(context.Background(), pg, dataDir, taskID)
+}
+
+func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+	info, _, err := readTaskScope(ctx, pg, dataDir, taskID, true)
 	return info, err
 }
 
 // readTaskScope reads the scope of a task and its block and allow rules. With
 // openAllowed an allow rule opens its host like an approved scope row does. Without
 // it only what a person approved counts, so not what Turbo did for them.
-func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.SandboxRunInfo, taskRules, error) {
+func readTaskScope(ctx context.Context, pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.SandboxRunInfo, taskRules, error) {
 	var rules taskRules
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return info, rules, err
 	}
 	if pg == nil {
 		return info, rules, errors.New("no database")
@@ -192,39 +278,40 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	var errs []error
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}
-	addDom := func(d string) {
+	addDom := func(d string, port int) {
 		d = strings.ToLower(strings.TrimSpace(d))
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
-		// The "=" marker is produced only for an exact_host row. A suffix
+		// Only addExact produces the "=" marker for exact hosts. A suffix
 		// value that starts with it is dropped, so it cannot be read as an
 		// exact grant. A suffix that merely contains "=" stays here: the
 		// overlay still rejects it when it is not a hostname.
 		if d == "" || strings.HasPrefix(d, "=") {
 			return
 		}
-		if !seenDom[d] {
-			seenDom[d] = true
-			info.ScopeDomains = append(info.ScopeDomains, d)
+		wire := db.FormatScopeDomainWire(d, false, port)
+		if !seenDom[wire] {
+			seenDom[wire] = true
+			info.ScopeDomains = append(info.ScopeDomains, wire)
 		}
 	}
-	addCIDR := func(c string) {
-		c = strings.TrimSpace(c)
-		if c != "" && !seenCIDR[c] {
-			seenCIDR[c] = true
-			info.ScopeCIDRs = append(info.ScopeCIDRs, c)
+	addCIDR := func(c string, port int) {
+		wire := db.FormatScopeCIDRWire(c, port)
+		if wire != "" && !seenCIDR[wire] {
+			seenCIDR[wire] = true
+			info.ScopeCIDRs = append(info.ScopeCIDRs, wire)
 		}
 	}
 	// addExact records one hostname. The leading "=" tells the egress policy
 	// to match that name only. A value that is not a single host is dropped,
 	// so a target approval cannot widen into a suffix.
-	addExact := func(d string) {
+	addExact := func(d string, port int) {
 		d = strings.ToLower(strings.TrimSpace(d))
 		d = strings.TrimSuffix(d, ".")
 		if d == "" || strings.ContainsAny(d, "*= \t") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
 			return
 		}
-		marked := "=" + d
+		marked := db.FormatScopeDomainWire(d, true, port)
 		if !seenDom[marked] {
 			seenDom[marked] = true
 			info.ScopeDomains = append(info.ScopeDomains, marked)
@@ -236,9 +323,9 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 		if !r.Enabled {
 			return
 		}
-		// Apply the same validation as the write path to older stored rules.
+		// A stored rule may be older than the checks of the write path.
 		req := assetInterceptRuleReq{Kind: r.Kind, Pattern: r.Pattern}
-		if err := validateAssetInterceptRuleReq(&req); err != nil {
+		if err := validateStoredBlockRule(&req); err != nil {
 			errs = append(errs, fmt.Errorf("deny rule %d: %w", r.ID, err))
 			return
 		}
@@ -261,12 +348,13 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
-	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false AND ($2 OR source='manual' OR opened_at_start IS TRUE)`, tid, openAllowed); err == nil {
+	if rows, err := pg.QueryContext(ctx, `SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0), COALESCE(port,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false AND ($2 OR source='manual' OR opened_at_start IS TRUE)`, tid, openAllowed); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var kind, dom, netStr, val string
 			var compID int64
-			if err := rows.Scan(&kind, &dom, &netStr, &val, &compID); err != nil {
+			var port int
+			if err := rows.Scan(&kind, &dom, &netStr, &val, &compID, &port); err != nil {
 				errs = append(errs, fmt.Errorf("task_scope: %w", err))
 			} else {
 				switch kind {
@@ -277,21 +365,21 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 					}
 				case "domain", "root_domain", "subdomain":
 					if dom != "" {
-						addDom(dom)
+						addDom(dom, port)
 					} else {
-						addDom(val)
+						addDom(val, port)
 					}
 				case "exact_host":
 					if dom != "" {
-						addExact(dom)
+						addExact(dom, port)
 					} else {
-						addExact(val)
+						addExact(val, port)
 					}
 				case "cidr", "ip", "ip_range":
 					if netStr != "" {
-						addCIDR(netStr)
+						addCIDR(netStr, port)
 					} else {
-						addCIDR(val)
+						addCIDR(val, port)
 					}
 				}
 			}
@@ -302,37 +390,50 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	} else {
 		errs = append(errs, fmt.Errorf("task_scope: %w", err))
 	}
+	if err := ctx.Err(); err != nil {
+		errs = append(errs, err)
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		return info, rules, errors.Join(errs...)
+	}
 	// Company grants are frozen at operator-approval time in task_scope_egress.
 	// Reading live company_scope/assets here let the planner's add_company_scope
 	// widen an approved task's egress without a new operator decision.
 	for _, cid := range companyIDs {
-		entries, err := pg.CompanyEgressForTask(tid, cid)
+		entries, err := pg.CompanyEgressForTaskContext(ctx, tid, cid)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("task_scope_egress: %w", err))
+			if ctx.Err() != nil {
+				info.ScopeDomains = nil
+				info.ScopeCIDRs = nil
+				return info, rules, errors.Join(errs...)
+			}
 			continue
 		}
 		for _, e := range entries {
 			switch e.Kind {
 			case "domain":
-				addDom(e.Value)
+				addDom(e.Value, e.Port)
 			case "cidr":
-				addCIDR(e.Value)
+				addCIDR(e.Value, e.Port)
 			}
 		}
 	}
 	// Read both actions in one query so a concurrent edit cannot split the
 	// task's allow and block decisions across two different snapshots.
-	if block, allow, err := pg.Assets().TaskInterceptRulesSplit(tid); err == nil {
+	if block, allow, err := pg.Assets().TaskInterceptRulesSplitContext(ctx, tid); err == nil {
 		rules.allow, rules.block = allow, block
 		for _, r := range allow {
 			if !r.Enabled || !openAllowed {
 				continue
 			}
 			switch r.Kind {
-			case "exact_domain", "domain_suffix":
-				addDom(r.Pattern)
+			case "exact_domain":
+				addExact(r.Pattern, 0)
+			case "domain_suffix":
+				addDom(r.Pattern, 0)
 			case "cidr", "exact_ip":
-				addCIDR(r.Pattern)
+				addCIDR(r.Pattern, 0)
 			}
 		}
 		for _, r := range block {
@@ -341,10 +442,16 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
+	if err := ctx.Err(); err != nil {
+		errs = append(errs, err)
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		return info, rules, errors.Join(errs...)
+	}
 	// Global asset rules are blocks by definition. Task-level block rules must
 	// reach the same egress policy as the target gate; otherwise worker sockets
 	// can bypass an operator's deny rule (#802).
-	if global, err := pg.ListAssetInterceptRules(); err == nil {
+	if global, err := pg.ListAssetInterceptRulesContext(ctx); err == nil {
 		global = db.SpareScope(global, rules.allow)
 		rules.block = append(rules.block[:len(rules.block):len(rules.block)], global...)
 		for _, r := range global {

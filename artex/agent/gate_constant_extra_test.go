@@ -7,6 +7,7 @@ import (
 )
 
 func TestGateConstantBashWriteOutParserAndTransientZero(t *testing.T) {
+	t.Parallel()
 	// Without -w context, "403" / "403:31" stay non-HTTP status=0; "000" is always transient.
 	st, _, _, hasHTTP, tr := parseToolHTTPResponse("403")
 	if st != 0 || hasHTTP || tr {
@@ -66,6 +67,7 @@ func TestGateConstantBashWriteOutParserAndTransientZero(t *testing.T) {
 }
 
 func TestGateConstantMultiURLLoopAndExplicitForms(t *testing.T) {
+	t.Parallel()
 	// 1. Shell loop form must expand $p into concrete paths instead of host="host$p", path="/".
 	loopCmd := `{"command":"for p in /configuration /configuration/index; do curl -sk -o /dev/null -w '%{http_code}:%{size_download}\n' https://host$p; done"}`
 	targets := extractProbeTargets("Bash", loopCmd)
@@ -191,6 +193,7 @@ func TestGateConstantParaphraseAndRouteBlockScope(t *testing.T) {
 
 // An IPv6 host is written in brackets, and the closing one is part of the URL.
 func TestGateConstantIPv6Host(t *testing.T) {
+	t.Parallel()
 	const route = "http://[2001:db8::1]:8080/api/v1/upload"
 	det := newGateConstantDetector(GateConstantHooks{})
 	var rec *GateConstantRecord
@@ -219,6 +222,7 @@ func TestGateConstantIPv6Host(t *testing.T) {
 }
 
 func TestProbeURLStopsAtClosingBracket(t *testing.T) {
+	t.Parallel()
 	for text, want := range map[string]string{
 		"http://[2001:db8::1]":              "http://[2001:db8::1]",
 		"[report](http://[2001:db8::1]/a)":  "http://[2001:db8::1]/a",

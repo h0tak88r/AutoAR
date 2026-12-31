@@ -6,6 +6,7 @@ import (
 )
 
 func TestContainerWorkdirAllowsDoubleDotPrefixedName(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "task")
 	if got := containerWorkdir(root, filepath.Join(root, "..foo")); got != "/workspace/..foo" {
 		t.Fatalf("..foo workdir = %q, want /workspace/..foo", got)

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"net/netip"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -213,6 +213,11 @@ func ValidateExecRequest(req *ExecRequest) error {
 			return fmt.Errorf("%w: argv[%d] contains NUL byte", ErrBadRequest, i)
 		}
 	}
+	profile, err := NormalizeWorkerMemoryProfile(string(req.WorkerMemoryProfile))
+	if err != nil {
+		return err
+	}
+	req.WorkerMemoryProfile = profile
 	if req.TimeoutMS < 0 || req.TimeoutMS > MaxTimeoutMS {
 		return fmt.Errorf("%w: timeout_ms must be between 0 and %d", ErrBadRequest, MaxTimeoutMS)
 	}
@@ -282,6 +287,13 @@ func ValidateExecRequest(req *ExecRequest) error {
 	if err := validateCapture(req.Capture); err != nil {
 		return err
 	}
+	if req.Tunnels != nil {
+		tunnels, err := ValidateTunnels(*req.Tunnels)
+		if err != nil {
+			return err
+		}
+		req.Tunnels = &tunnels
+	}
 	return ValidateEnv(req.Env)
 }
 
@@ -313,20 +325,36 @@ func joinedLen(entries []string) int {
 }
 
 func canonScopeDomain(d string) (string, bool) {
-	if len(d) == 0 || len(d) > 254 {
+	if len(d) == 0 || len(d) > 260 {
 		return d, false
 	}
 	s := d
+	exact := false
 	// "=" marks one exact host. The marker stays in the returned value so the
 	// egress policy does not treat the name as a suffix.
 	if strings.HasPrefix(s, "=") {
+		exact = true
 		s = s[1:]
-		if s == "" || len(s) > 253 || strings.Contains(s, "=") || strings.HasPrefix(s, "*.") {
+		if s == "" || strings.Contains(s, "=") || strings.HasPrefix(s, "*.") {
 			return d, false
 		}
-	} else if len(d) > 253 {
+	}
+	port := 0
+	if idx := strings.IndexByte(s, ':'); idx >= 0 {
+		if strings.IndexByte(s[idx+1:], ':') >= 0 {
+			return d, false
+		}
+		p, err := parseScopePort(s[idx+1:])
+		if err != nil {
+			return d, false
+		}
+		port = p
+		s = s[:idx]
+	}
+	if len(s) == 0 || len(s) > 253 {
 		return d, false
 	}
+	hostPart := s
 	if strings.HasPrefix(s, "*.") {
 		s = s[2:]
 	}
@@ -339,13 +367,23 @@ func canonScopeDomain(d string) (string, bool) {
 	if len(s) == 0 {
 		return d, false
 	}
+	formatOut := func() string {
+		if port == 0 {
+			return d
+		}
+		out := hostPart + ":" + strconv.Itoa(port)
+		if exact {
+			out = "=" + out
+		}
+		return out
+	}
 	labelLen := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= 0x80 {
-			// s has no "=" marker. The regex rejects the marker, so the check
-			// uses the hostname and the returned value keeps the marker.
-			return d, scopeDomainRE.MatchString(s)
+			// s has no "=" marker or ":port" suffix. The regex rejects both, so
+			// the check uses the hostname and the returned value keeps them.
+			return formatOut(), scopeDomainRE.MatchString(s)
 		}
 		if c == '.' {
 			if labelLen == 0 {
@@ -359,28 +397,31 @@ func canonScopeDomain(d string) (string, bool) {
 		}
 		labelLen++
 	}
-	return d, labelLen > 0
+	return formatOut(), labelLen > 0
 }
 
-// canonScopeCIDR returns a prefix or address in canonical form. An address with
-// a zone is refused (the zone may hold any text, commas included), and an
-// IPv4-mapped IPv6 entry becomes the IPv4 range it maps.
+// canonScopeCIDR returns a prefix or address (with optional :port) in
+// canonical form. Whitespace or an IPv6 zone is refused, IPv4-mapped IPv6
+// entries become the IPv4 range they map, and port-qualified entries use the
+// canonical wire spelling ("10.0.0.2/32:19321", "[2001:db8::1]/128:8443").
 func canonScopeCIDR(c string) (string, bool) {
-	if strings.IndexByte(c, '/') >= 0 {
-		p, err := netip.ParsePrefix(c)
-		if err != nil {
-			return "", false
-		}
-		if p.Addr().Is4In6() && p.Bits() >= 96 {
-			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
-		}
-		return p.Masked().String(), true
-	}
-	a, err := netip.ParseAddr(c)
-	if err != nil || a.Zone() != "" {
+	if c == "" || strings.TrimSpace(c) != c {
 		return "", false
 	}
-	return a.Unmap().String(), true
+	pfx, port, wasBareIP, err := parseScopeCIDREntry(c)
+	if err != nil {
+		return "", false
+	}
+	if port == 0 {
+		if wasBareIP {
+			return pfx.Addr().String(), true
+		}
+		return pfx.String(), true
+	}
+	if pfx.Addr().Is6() {
+		return fmt.Sprintf("[%s]/%d:%d", pfx.Addr().String(), pfx.Bits(), port), true
+	}
+	return fmt.Sprintf("%s:%d", pfx.String(), port), true
 }
 
 // validateCapture accepts a capture CA made only of CA certificates, so the

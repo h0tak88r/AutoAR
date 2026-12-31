@@ -28,9 +28,9 @@ cat > "$tmp/artex" <<'FAKE'
 cd "$(dirname "$0")" || exit 1
 n=$(($(cat runs 2>/dev/null || echo 0) + 1))
 echo "$n" > runs
-echo "$$" > "pid.$n"
 [ "$n" -le "$(cat crashes)" ] && exit 1
 trap 'echo "run $n got SIGTERM" >> events; exit 0' TERM
+echo "$$" > "pid.$n.tmp" && mv "pid.$n.tmp" "pid.$n"
 while :; do sleep 0.1; done
 FAKE
 chmod +x "$tmp/artex"

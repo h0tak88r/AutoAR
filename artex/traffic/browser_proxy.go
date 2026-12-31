@@ -3,6 +3,9 @@ package traffic
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,21 +25,31 @@ const (
 )
 
 // BrowserProxyConfig configures one task-scoped loopback proxy transport for a
-// headless browser. Every connection is pinned to Traffic with TaskID and the
-// supplied policy dial, so Chromium's navigation, fetch/XHR and WebSocket
-// connections are checked and recorded under that task without exposing the
-// recording proxy or its credentials to the page.
+// headless browser. When Traffic is set, every connection is pinned to Traffic
+// with TaskID and the supplied policy dial so Chromium's navigation, fetch/XHR
+// and WebSocket connections are checked and recorded under that task without
+// exposing the recording proxy or its credentials to the page. When Traffic is
+// nil and Dial is set, BrowserProxy runs in policy-only (non-recording) mode,
+// checking every CONNECT tunnel and plain-HTTP request directly through Dial.
 type BrowserProxyConfig struct {
 	Traffic *Traffic
 	TaskID  string
-	// Dial is the upstream decision for every target the recording proxy opens
-	// for this browser. Nil opens the validated target through the recording
-	// proxy's normal upstream (global egress proxy when configured).
+	// Dial is the upstream decision for every target opened for this browser.
+	// When Traffic is set and Dial is nil, the recording proxy opens the target
+	// through its normal upstream (global egress proxy when configured). When
+	// Traffic is nil, Dial is required.
 	Dial PinDial
+	// UpstreamOpen opens the policy-approved address in policy-only mode
+	// (Traffic == nil). Nil dials directly with net.Dialer.
+	UpstreamOpen DialFunc
 	// NoiseFilter reports Chromium-internal background requests that must not
 	// reach the recording proxy, egress denials or passive signals. Nil uses
 	// IsChromiumBackgroundNoise.
 	NoiseFilter func(host, path string) bool
+	// NoiseFilterContext is the context-aware form of NoiseFilter. When set, it
+	// takes precedence over NoiseFilter and receives a context canceled when
+	// the proxy closes or the policy deadline expires.
+	NoiseFilterContext func(ctx context.Context, host, path string) bool
 	// AllowUnauthenticated permits a bare loopback client with no
 	// Proxy-Authorization when it targets this task-dedicated listener. This is
 	// required only for direct Chromium launches (Chromium rejects proxy URL
@@ -48,14 +62,19 @@ type BrowserProxyConfig struct {
 // Playwright MCP's --proxy-server, whose credentials travel in the URL userinfo
 // (Playwright handles proxy authentication; direct Chromium does not).
 type BrowserProxy struct {
-	t           *Traffic
-	taskID      string
-	dial        PinDial
-	ln          net.Listener
-	url         string
-	authURL     string
-	noise       func(host, path string) bool
-	allowUnauth bool
+	t             *Traffic
+	taskID        string
+	dial          PinDial
+	upstreamOpen  DialFunc
+	localAuthPass string
+	ln            net.Listener
+	url           string
+	authURL       string
+	noise         func(ctx context.Context, host, path string) bool
+	allowUnauth   bool
+
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	mu     sync.Mutex
 	conns  map[net.Conn]struct{}
@@ -67,8 +86,8 @@ type BrowserProxy struct {
 
 // StartBrowserProxy binds a loopback listener for one task's browser session.
 func StartBrowserProxy(cfg BrowserProxyConfig) (*BrowserProxy, error) {
-	if cfg.Traffic == nil {
-		return nil, errors.New("browser proxy requires a traffic recorder")
+	if cfg.Traffic == nil && cfg.Dial == nil {
+		return nil, errors.New("browser proxy requires a traffic recorder or policy dial")
 	}
 	taskID := strings.TrimSpace(cfg.TaskID)
 	if taskID == "" || taskID == "0" || !validCaptureTaskID(taskID) {
@@ -79,18 +98,63 @@ func StartBrowserProxy(cfg BrowserProxyConfig) (*BrowserProxy, error) {
 		return nil, fmt.Errorf("browser proxy listen: %w", err)
 	}
 	base := "http://" + ln.Addr().String()
-	noise := cfg.NoiseFilter
-	if noise == nil {
-		noise = IsChromiumBackgroundNoise
+	var authURL, localAuthPass string
+	if cfg.Traffic != nil {
+		authURL = cfg.Traffic.TaskProxyURL(base, taskID, false)
+	} else {
+		var secret [32]byte
+		if _, err := rand.Read(secret[:]); err != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf("browser proxy auth secret: %w", err)
+		}
+		localAuthPass = taskID + "." + hex.EncodeToString(secret[:])
+		u, err := url.Parse(base)
+		if err != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf("browser proxy auth url: %w", err)
+		}
+		u.User = url.UserPassword(TaskMarkerUser, localAuthPass)
+		authURL = u.String()
 	}
+	var noise func(ctx context.Context, host, path string) bool
+	switch {
+	case cfg.NoiseFilterContext != nil:
+		noise = cfg.NoiseFilterContext
+	case cfg.NoiseFilter != nil:
+		fn := cfg.NoiseFilter
+		noise = func(_ context.Context, host, path string) bool {
+			return fn(host, path)
+		}
+	default:
+		noise = func(_ context.Context, host, path string) bool {
+			return IsChromiumBackgroundNoise(host, path)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	b := &BrowserProxy{
-		t: cfg.Traffic, taskID: taskID, dial: cfg.Dial,
-		ln: ln, url: base, authURL: cfg.Traffic.TaskProxyURL(base, taskID, false), noise: noise,
-		allowUnauth: cfg.AllowUnauthenticated,
-		conns:       map[net.Conn]struct{}{}, done: make(chan struct{}),
+		t:             cfg.Traffic,
+		taskID:        taskID,
+		dial:          cfg.Dial,
+		upstreamOpen:  cfg.UpstreamOpen,
+		localAuthPass: localAuthPass,
+		ln:            ln,
+		url:           base,
+		authURL:       authURL,
+		noise:         noise,
+		allowUnauth:   cfg.AllowUnauthenticated,
+		ctx:           ctx,
+		cancel:        cancel,
+		conns:         map[net.Conn]struct{}{},
+		done:          make(chan struct{}),
 	}
 	go b.acceptLoop()
 	return b, nil
+}
+
+// Recording reports whether this proxy routes through a Traffic recorder
+// (true) or enforces policy directly without traffic recording (false).
+func (b *BrowserProxy) Recording() bool {
+	return b != nil && b.t != nil
 }
 
 // URL returns the bare loopback proxy URL for direct Chromium launches (which
@@ -128,6 +192,9 @@ func (b *BrowserProxy) Close() error {
 	}
 	var err error
 	b.once.Do(func() {
+		if b.cancel != nil {
+			b.cancel()
+		}
 		err = b.ln.Close()
 		b.mu.Lock()
 		b.closed = true
@@ -179,10 +246,27 @@ func (b *BrowserProxy) untrack(conn net.Conn) {
 }
 
 type browserProxyRequest struct {
-	host string
-	path string
-	head []byte
-	auth string
+	method     string
+	scheme     string
+	host       string
+	port       int
+	path       string
+	head       []byte
+	originHead []byte
+	auth       string
+	hasAuth    bool
+}
+
+func (b *BrowserProxy) verifyAuth(header string) bool {
+	if b.t != nil {
+		taskID, _ := b.t.verifyTaskAttribution(header)
+		return taskID != "" && taskID == b.taskID
+	}
+	user, pass, ok := basicCredentials(header)
+	if !ok || user != TaskMarkerUser || b.localAuthPass == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(pass), []byte(b.localAuthPass)) == 1
 }
 
 func (b *BrowserProxy) handle(client net.Conn) {
@@ -194,9 +278,8 @@ func (b *BrowserProxy) handle(client net.Conn) {
 		return
 	}
 	_ = client.SetReadDeadline(time.Time{})
-	if req.auth != "" {
-		taskID, _ := b.t.verifyTaskAttribution(req.auth)
-		if taskID == "" || taskID != b.taskID {
+	if req.hasAuth {
+		if !b.verifyAuth(req.auth) {
 			writeBrowserProxyStatus(client, 407, "Proxy Authentication Required")
 			return
 		}
@@ -204,8 +287,15 @@ func (b *BrowserProxy) handle(client net.Conn) {
 		writeBrowserProxyStatus(client, 407, "Proxy Authentication Required")
 		return
 	}
-	if b.noise(req.host, req.path) {
+	noiseCtx, cancelNoise := context.WithTimeout(b.ctx, browserProxyDialTimeout)
+	isNoise := b.noise(noiseCtx, req.host, req.path)
+	cancelNoise()
+	if isNoise {
 		writeBrowserProxyStatus(client, 403, "Forbidden")
+		return
+	}
+	if b.t == nil {
+		b.handlePolicyOnly(client, br, req)
 		return
 	}
 	upstream, err := b.openPinned()
@@ -222,6 +312,66 @@ func (b *BrowserProxy) handle(client net.Conn) {
 	if _, err := upstream.Write(req.head); err != nil {
 		return
 	}
+	b.relay(client, br, upstream)
+}
+
+func (b *BrowserProxy) handlePolicyOnly(client net.Conn, br *bufio.Reader, req *browserProxyRequest) {
+	if req.method != "CONNECT" && req.scheme == "https" {
+		writeBrowserProxyStatus(client, 400, "Bad Request")
+		return
+	}
+	upstream, denied, err := b.openPolicyOnly(req.host, req.port)
+	if err != nil {
+		if denied {
+			writeBrowserProxyStatus(client, 403, "Forbidden")
+		} else {
+			writeBrowserProxyStatus(client, 502, "Bad Gateway")
+		}
+		return
+	}
+	if !b.track(upstream) {
+		_ = upstream.Close()
+		return
+	}
+	defer b.untrack(upstream)
+	defer upstream.Close()
+	if req.method == "CONNECT" {
+		if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return
+		}
+	} else {
+		if _, err := upstream.Write(req.originHead); err != nil {
+			return
+		}
+	}
+	b.relay(client, br, upstream)
+}
+
+func (b *BrowserProxy) openPolicyOnly(host string, port int) (conn net.Conn, denied bool, err error) {
+	baseOpen := b.upstreamOpen
+	if baseOpen == nil {
+		d := &net.Dialer{Timeout: browserProxyDialTimeout}
+		baseOpen = d.DialContext
+	}
+	var openCalled atomic.Bool
+	open := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		openCalled.Store(true)
+		return baseOpen(ctx, network, addr)
+	}
+	dialCtx, cancel := context.WithTimeout(b.ctx, browserProxyDialTimeout)
+	defer cancel()
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	conn, err = b.dial(dialCtx, "tcp", target, open)
+	if err != nil {
+		return nil, !openCalled.Load(), err
+	}
+	if conn == nil {
+		return nil, true, errors.New("browser proxy policy dial returned nil connection")
+	}
+	return conn, false, nil
+}
+
+func (b *BrowserProxy) relay(client net.Conn, br *bufio.Reader, upstream net.Conn) {
 	// Relay the rest of the client stream (request body, tunnel bytes,
 	// WebSocket frames) and the proxy/upstream stream unchanged. Closing both
 	// sides when either copy ends prevents a half-closed client from holding a
@@ -246,7 +396,7 @@ func (b *BrowserProxy) openPinned() (net.Conn, error) {
 	if u, err := url.Parse(b.t.ProxyAddr()); err == nil && u.Host != "" {
 		addr = u.Host
 	}
-	conn, err := (&net.Dialer{Timeout: browserProxyDialTimeout}).DialContext(context.Background(), "tcp", addr)
+	conn, err := (&net.Dialer{Timeout: browserProxyDialTimeout}).DialContext(b.ctx, "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("recording proxy dial: %w", err)
 	}
@@ -256,12 +406,13 @@ func (b *BrowserProxy) openPinned() (net.Conn, error) {
 			return open(ctx, network, target)
 		}
 	}
-	release, err := b.t.PinUpstream(context.Background(), conn.LocalAddr(), b.taskID, dial)
+	release, err := b.t.PinUpstream(b.ctx, conn.LocalAddr(), b.taskID, dial)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("pin recording proxy connection: %w", err)
 	}
-	return &browserPinnedConn{Conn: conn, release: release}, nil
+	pinned := &browserPinnedConn{Conn: conn, release: release}
+	return pinned, nil
 }
 
 type browserPinnedConn struct {
@@ -279,13 +430,28 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 	var rawLines []string
 	total := 0
 	for {
-		line, err := br.ReadString('\n')
-		if err != nil {
-			return nil, fmt.Errorf("read proxy request head: %w", err)
-		}
-		total += len(line)
-		if total > browserProxyMaxHead {
-			return nil, errors.New("proxy request head too large")
+		var lineBuf []byte
+		var line string
+		for {
+			chunk, err := br.ReadSlice('\n')
+			total += len(chunk)
+			if total > browserProxyMaxHead {
+				return nil, errors.New("proxy request head too large")
+			}
+			if err == bufio.ErrBufferFull {
+				lineBuf = append(lineBuf, chunk...)
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read proxy request head: %w", err)
+			}
+			if len(lineBuf) > 0 {
+				lineBuf = append(lineBuf, chunk...)
+				line = string(lineBuf)
+			} else {
+				line = string(chunk)
+			}
+			break
 		}
 		rawLines = append(rawLines, line)
 		if strings.TrimRight(line, "\r\n") == "" {
@@ -297,16 +463,18 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 	}
 	first := strings.TrimRight(rawLines[0], "\r\n")
 	fields := strings.Fields(first)
-	if len(fields) < 3 {
+	if len(fields) != 3 || !strings.HasPrefix(strings.ToUpper(fields[2]), "HTTP/") {
 		return nil, errors.New("malformed proxy request line")
 	}
 	method := strings.ToUpper(fields[0])
-	var target string
-	target = fields[1]
+	target := fields[1]
+	version := fields[2]
 	var hostHeader string
 	var auth string
-	var kept []string
-	kept = append(kept, rawLines[0])
+	var sawHost bool
+	var sawAuth bool
+	hostLineIdx := -1
+	var headerLines []string
 	blank := "\r\n"
 	upgrade := false
 	connectionUpgrade := false
@@ -321,7 +489,9 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 		}
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "upgrade":
-			upgrade = true
+			if strings.TrimSpace(value) != "" {
+				upgrade = true
+			}
 		case "connection":
 			for _, token := range strings.Split(value, ",") {
 				if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
@@ -331,7 +501,6 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 		}
 	}
 	upgradeRequested := upgrade && connectionUpgrade
-	upgrade = false
 	for _, raw := range rawLines[1:] {
 		trimmed := strings.TrimRight(raw, "\r\n")
 		if trimmed == "" {
@@ -346,75 +515,147 @@ func readBrowserProxyRequest(br *bufio.Reader) (*browserProxyRequest, error) {
 		value = strings.TrimSpace(value)
 		switch lower {
 		case "proxy-authorization":
+			if sawAuth {
+				return nil, errors.New("duplicate proxy authorization header")
+			}
+			sawAuth = true
 			auth = value
 			// Never forward the internal task token to the recorder or target.
 			continue
 		case "host":
+			if sawHost {
+				return nil, errors.New("duplicate host header")
+			}
+			sawHost = true
 			hostHeader = value
+			if method != "CONNECT" {
+				hostLineIdx = len(headerLines)
+			}
 		case "proxy-connection":
 			continue
+		case "keep-alive":
+			if method != "CONNECT" {
+				continue
+			}
 		case "connection":
-			if method != "CONNECT" && !upgradeRequested {
+			if method != "CONNECT" {
+				// Stripped here and re-emitted below as a single canonical
+				// Connection: Upgrade (when a real upgrade handshake was
+				// requested) or Connection: close (otherwise).
 				continue
 			}
 		case "upgrade":
-			upgrade = true
+			if method != "CONNECT" && !upgradeRequested {
+				// Drop bare Upgrade headers without Connection: upgrade so they
+				// cannot suppress Connection: close or confuse upstream servers.
+				continue
+			}
 		}
-		kept = append(kept, raw)
+		headerLines = append(headerLines, raw)
 	}
-	var forward strings.Builder
-	for _, line := range kept {
-		forward.WriteString(line)
-	}
-	if method != "CONNECT" && !upgrade {
-		// One proxy request per connection keeps a reused plain HTTP proxy
-		// connection from carrying Proxy-Authorization on later requests; the
-		// next Chromium request opens a fresh connection whose head is stripped.
-		forward.WriteString("Connection: close\r\n")
-	}
-	forward.WriteString(blank)
-	host, _, path, err := browserProxyTarget(method, target, hostHeader)
+	scheme, host, port, path, urlHost, absoluteForm, err := browserProxyTarget(method, target, hostHeader)
 	if err != nil {
 		return nil, err
 	}
-	return &browserProxyRequest{host: host, path: path, head: []byte(forward.String()), auth: auth}, nil
+	var forward strings.Builder
+	forward.WriteString(rawLines[0])
+	for _, line := range headerLines {
+		forward.WriteString(line)
+	}
+	if method != "CONNECT" {
+		if upgradeRequested {
+			forward.WriteString("Connection: Upgrade\r\n")
+		} else {
+			// One proxy request per connection keeps a reused plain HTTP proxy
+			// connection from carrying Proxy-Authorization or bypassing per-request
+			// inspection; the next Chromium request opens a fresh connection.
+			forward.WriteString("Connection: close\r\n")
+		}
+	}
+	forward.WriteString(blank)
+
+	var originHead []byte
+	if method != "CONNECT" {
+		var origin strings.Builder
+		origin.WriteString(method)
+		origin.WriteByte(' ')
+		origin.WriteString(path)
+		origin.WriteByte(' ')
+		origin.WriteString(version)
+		origin.WriteString("\r\n")
+		if absoluteForm {
+			origin.WriteString("Host: ")
+			origin.WriteString(urlHost)
+			origin.WriteString("\r\n")
+		}
+		for i, line := range headerLines {
+			if absoluteForm && i == hostLineIdx {
+				continue
+			}
+			origin.WriteString(line)
+		}
+		if upgradeRequested {
+			origin.WriteString("Connection: Upgrade\r\n")
+		} else {
+			origin.WriteString("Connection: close\r\n")
+		}
+		origin.WriteString(blank)
+		originHead = []byte(origin.String())
+	}
+
+	req := &browserProxyRequest{
+		method:     method,
+		scheme:     scheme,
+		host:       host,
+		port:       port,
+		path:       path,
+		head:       []byte(forward.String()),
+		originHead: originHead,
+		auth:       auth,
+		hasAuth:    sawAuth,
+	}
+	return req, nil
 }
 
-func browserProxyTarget(method, target, hostHeader string) (host string, port int, path string, err error) {
+func browserProxyTarget(method, target, hostHeader string) (scheme, host string, port int, path, urlHost string, absoluteForm bool, err error) {
 	if method == "CONNECT" {
 		host, port, err = splitBrowserTarget(target, 443)
 		if err != nil {
-			return "", 0, "", err
+			return "", "", 0, "", "", false, err
 		}
-		return host, port, "", nil
+		return "", host, port, "", "", false, nil
 	}
-	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
+	if target == "*" || strings.HasPrefix(target, "/") {
+		host, port, err = splitBrowserTarget(hostHeader, 80)
+		if err != nil {
+			return "", "", 0, "", "", false, err
+		}
+		return "http", host, port, target, hostHeader, false, nil
+	}
+	lowTarget := strings.ToLower(target)
+	if strings.HasPrefix(lowTarget, "http://") || strings.HasPrefix(lowTarget, "https://") {
 		u, perr := url.Parse(target)
 		if perr != nil || u.Hostname() == "" {
-			return "", 0, "", errors.New("invalid proxy request URL")
+			return "", "", 0, "", "", false, errors.New("invalid proxy request URL")
 		}
+		scheme = strings.ToLower(u.Scheme)
 		port = 80
-		if strings.EqualFold(u.Scheme, "https") {
+		if scheme == "https" {
 			port = 443
 		}
 		if p := u.Port(); p != "" {
 			n, perr := strconv.Atoi(p)
 			if perr != nil || n < 1 || n > 65535 {
-				return "", 0, "", errors.New("invalid proxy request port")
+				return "", "", 0, "", "", false, errors.New("invalid proxy request port")
 			}
 			port = n
 		}
-		return u.Hostname(), port, u.RequestURI(), nil
+		return scheme, u.Hostname(), port, u.RequestURI(), u.Host, true, nil
 	}
-	host, port, err = splitBrowserTarget(hostHeader, 80)
-	if err != nil {
-		return "", 0, "", err
+	if strings.Contains(target, "://") || strings.Contains(target, ":") {
+		return "", "", 0, "", "", false, errors.New("unsupported proxy request scheme")
 	}
-	path = target
-	if !strings.HasPrefix(path, "/") {
-		path = "/"
-	}
-	return host, port, path, nil
+	return "", "", 0, "", "", false, errors.New("invalid proxy request target")
 }
 
 func splitBrowserTarget(raw string, defaultPort int) (string, int, error) {
@@ -424,7 +665,7 @@ func splitBrowserTarget(raw string, defaultPort int) (string, int, error) {
 	}
 	host, portStr, err := net.SplitHostPort(raw)
 	if err != nil {
-		if strings.Contains(raw, ":") && !strings.HasPrefix(raw, "[") {
+		if strings.Contains(raw, ":") && !(strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]")) {
 			return "", 0, fmt.Errorf("invalid proxy target %q", raw)
 		}
 		host, portStr = strings.Trim(raw, "[]"), strconv.Itoa(defaultPort)

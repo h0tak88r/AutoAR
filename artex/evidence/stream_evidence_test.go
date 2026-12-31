@@ -215,6 +215,7 @@ func TestOpenStreamBindsWhatItHoldsSoFar(t *testing.T) {
 // The recorded response head is kept as it is, whatever it declares: the
 // messages were read as text from the wire.
 func TestStreamSnapshotKeepsTheRecordedHead(t *testing.T) {
+	t.Parallel()
 	s := captureStore(t)
 	head := sseRespHead + "Content-Encoding: none\n"
 	seedStream(t, s, 0, "sse", "text/event-stream", head, "", true, streamFrame{direction: "s2c", event: "message", payload: "plain text"})
@@ -228,6 +229,7 @@ func TestStreamSnapshotKeepsTheRecordedHead(t *testing.T) {
 }
 
 func TestStreamWithALostMessageBlobIsNotBound(t *testing.T) {
+	t.Parallel()
 	s := captureStore(t)
 	sum := sha256.Sum256([]byte("whole message"))
 	hash := hex.EncodeToString(sum[:])
@@ -258,6 +260,7 @@ func TestStreamWithALostMessageBlobIsNotBound(t *testing.T) {
 // and bound again holds one binding. The ids are those of the code before
 // messages were part of snapshots.
 func TestSnapshotsWithoutMessagesAreUnchanged(t *testing.T) {
+	t.Parallel()
 	s := captureStore(t)
 	seedExchange(t, s, 0, "http", []byte("ordinary body"), false)
 	if _, err := s.Traffic.DB().Exec(`UPDATE exchanges SET ts=1700000000 WHERE id='http'`); err != nil {

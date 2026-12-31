@@ -149,7 +149,7 @@ func (t *Traffic) replayRecorded(scheme, host string) bool {
 	if scheme != "https" {
 		return true
 	}
-	return !t.tunneling(hostOnly(host))
+	return !t.tunneling(host) && !t.tunneling(hostOnly(host))
 }
 
 func replayInvalid(format string, args ...any) error {
@@ -311,11 +311,12 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 }
 
 // replayClient builds a one-shot client that goes through the local proxy and
-// trusts its CA. The system roots stay trusted too, so a passthrough host (whose
-// real certificate reaches the client) still verifies. With dial the connection
-// is pinned to it.
+// trusts its CA. It authenticates with the internal loopback panel credential
+// so replays succeed when recording proxy auth is enforced. The system roots
+// stay trusted too, so an explicitly bypassed passthrough host still verifies.
+// With dial the connection is pinned to it.
 func (t *Traffic) replayClient(dial PinDial) (*http.Client, func(), error) {
-	proxyURL, err := url.Parse(t.ProxyAddr())
+	proxyURL, err := url.Parse(t.PanelProxyURL())
 	if err != nil {
 		return nil, nil, fmt.Errorf("proxy address: %w", err)
 	}

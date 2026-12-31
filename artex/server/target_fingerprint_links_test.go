@@ -7,6 +7,7 @@ import (
 )
 
 func TestScanFingerprintLinksAlternateHost(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		rootHost string
@@ -249,6 +250,7 @@ func TestScanFingerprintLinksAlternateHost(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			links, host := scanFingerprintLinks(tc.body, tc.rootHost, "")
 			if host != tc.wantHost {
 				t.Errorf("alternate host = %q, want %q", host, tc.wantHost)

@@ -9,6 +9,7 @@ import (
 // over maxBbotLineBytes without losing the lines around it. A line exactly at
 // the cap, with or without its newline, is kept.
 func TestReadBbotJSONLLineCap(t *testing.T) {
+	t.Parallel()
 	res, err := readBbotJSONL(strings.NewReader(bbotFixture))
 	if err != nil || res.Oversized != 0 || res.Skipped != 0 || len(res.InScope) != 2 || len(res.Intel) != 1 {
 		t.Fatalf("valid file: %d in scope, %d intel, %d skipped, %d oversized, err %v; want 2, 1, 0, 0, nil",

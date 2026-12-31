@@ -8,6 +8,7 @@ import (
 )
 
 func TestBuildFrontierSummaryStalledKeepsCompletion(t *testing.T) {
+	t.Parallel()
 	stamp := time.Now()
 	cells := []FrontierCell{
 		{Surface: "https://api.example.test/v1", RiskArea: "route_discovery", State: FrontierStateUntested, StagnationCount: 2, LastStagnationExchangeID: "1700000000-0001", LastStagnationAt: &stamp},
@@ -84,6 +85,7 @@ func TestMarkFrontierStalledPG(t *testing.T) {
 }
 
 func TestFrontierCellMatchesStallByHostAndPath(t *testing.T) {
+	t.Parallel()
 	host := "api.example.test:8443"
 	hostOnly := "api.example.test"
 	if !frontierCellMatchesStall("https://api.example.test/", host, hostOnly, "/") {

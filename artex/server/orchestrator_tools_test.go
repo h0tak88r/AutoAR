@@ -167,7 +167,8 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 	}
 
 	// 4. Auto's delegated set_goals and set_constraints operate on task_id
-	resolvedAuto, _, cleanup := agent.AugmentTools(ctx, "auto", nil)
+	autoCtx := agent.WithRunInfo(ctx, agent.RunInfo{AgentKey: "auto"})
+	resolvedAuto, _, cleanup := agent.AugmentTools(autoCtx, "auto", nil)
 	defer cleanup()
 	byName := map[string]actool.CoreTool{}
 	for _, tl := range resolvedAuto {
@@ -177,7 +178,7 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 	if sg == nil {
 		t.Fatal("auto resolved tools missing set_goals")
 	}
-	res, err := sg.Call(ctx, json.RawMessage(`{"task_id":"`+task.ID+`","text":"Confirm auth bypass on /admin"}`), nil)
+	res, err := sg.Call(autoCtx, json.RawMessage(`{"task_id":"`+task.ID+`","text":"Confirm auth bypass on /admin"}`), nil)
 	if err != nil || res.IsError {
 		t.Fatalf("auto set_goals failed: err=%v out=%s", err, res.Flatten())
 	}
@@ -190,7 +191,7 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 	if sc == nil {
 		t.Fatal("auto resolved tools missing set_constraints")
 	}
-	res, err = sc.Call(ctx, json.RawMessage(`{"task_id":"`+task.ID+`","text":"passive recon only","type":"deny"}`), nil)
+	res, err = sc.Call(autoCtx, json.RawMessage(`{"task_id":"`+task.ID+`","text":"passive recon only","type":"deny"}`), nil)
 	if err != nil || res.IsError {
 		t.Fatalf("auto set_constraints failed: err=%v out=%s", err, res.Flatten())
 	}

@@ -106,6 +106,7 @@ func TestHuntDeletesNothingOfAStranger(t *testing.T) {
 	secure := httptest.NewTLSServer(app)
 	defer secure.Close()
 	tr, _, proxyURL := startProxy(t)
+	proxyURL = tr.PanelProxyURL()
 	var refused []string
 	var mu sync.Mutex
 	tr.SetDeleteHooks(DeleteHooks{

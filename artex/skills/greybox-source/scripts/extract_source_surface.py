@@ -139,8 +139,16 @@ RE_JAVA_METHOD = re.compile(
 )
 
 RE_PHP_ROUTE = re.compile(
-    r"\bRoute::(get|post|put|delete|patch|any|match)\s*\(\s*[\"']([^\"']+)[\"']([^;\n]*)"
+    r"\bRoute::(get|post|put|delete|patch|any)\s*\(\s*[\"']([^\"']+)[\"']([^;\n]*)"
 )
+
+# Route::match(['get', 'post'], '/path', ...): the methods come first.
+RE_PHP_MATCH_ROUTE = re.compile(
+    r"\bRoute::match\s*\(\s*(\[[^\]]*\]|array\s*\([^)]*\)|[\"'][^\"']*[\"'])\s*,"
+    r"\s*[\"']([^\"']+)[\"']([^;\n]*)"
+)
+# A comment, or a quoted string with the => that makes it an array key.
+RE_PHP_METHOD_TOKEN = re.compile(r"/\*.*?(?:\*/|$)|[\"']([^\"']*)[\"'](\s*=>)?")
 
 # Param and auth patterns
 RE_PARAM_BRACES = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?][^}]*)?\}")
@@ -149,6 +157,10 @@ RE_PARAM_ANGLE = re.compile(r"<(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_
 RE_PARAM_BRACKETS = re.compile(
     r"\[\.\.\.([A-Za-z_][A-Za-z0-9_]*)\]|\[([A-Za-z_][A-Za-z0-9_]*)\]"
 )
+# Optional parameters: {id?} in Laravel and ASP.NET, :id? in Express.
+RE_OPTIONAL_BRACES = re.compile(r"\{([^{}?]+)\?\}")
+# The colon must start a segment: the ? in /urn:note?/x is a query.
+RE_OPTIONAL_COLON = re.compile(r"((?:^|/):[A-Za-z_][A-Za-z0-9_]*(?:\([^()]*\))?)\?(?=/|$)")
 RE_PARAM_NAMED = re.compile(r"\(\?P<([A-Za-z_][A-Za-z0-9_]*)>")
 
 RE_AUTH_PROTECTED = re.compile(
@@ -404,6 +416,9 @@ def normalize_route_path(raw: str) -> str:
     p = raw.strip()
     if not p:
         return "/"
+    # The ? of an optional parameter does not start a query string.
+    p = RE_OPTIONAL_BRACES.sub(r"{\1}", p)
+    p = RE_OPTIONAL_COLON.sub(r"\1", p)
     for sep in ("?", "#"):
         idx = p.find(sep)
         if idx >= 0:
@@ -922,17 +937,28 @@ def extract_routes(lang: str, rel_path: str, lines: list[str]) -> list[dict[str,
             tr = line.strip()
             if tr.startswith(("//", "#")):
                 continue
+            methods: list[str] = []
             m = RE_PHP_ROUTE.search(line)
             if m:
+                methods = [m.group(1)]
+            else:
+                m = RE_PHP_MATCH_ROUTE.search(line)
+                if m:  # no literal method: a constant or a variable
+                    tokens = RE_PHP_METHOD_TOKEN.findall(m.group(1))
+                    methods = [word for word, key in tokens if word and not key] or ["any"]
+            if m:
                 rpath = normalize_route_path(m.group(2))
+                handler = last_handler_arg(m.group(3) or "")
+                auth_hint = classify_auth(rpath, php_auth_ctx(lines, i))
+            for method in methods:
                 routes.append(
                     {
-                        "method": normalize_method(m.group(1)),
+                        "method": normalize_method(method),
                         "path": rpath,
                         "file": rel_path,
                         "line": i + 1,
-                        "handler": last_handler_arg(m.group(3) or ""),
-                        "auth_hint": classify_auth(rpath, php_auth_ctx(lines, i)),
+                        "handler": handler,
+                        "auth_hint": auth_hint,
                     }
                 )
     return routes

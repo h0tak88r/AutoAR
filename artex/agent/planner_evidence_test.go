@@ -12,6 +12,7 @@ import (
 )
 
 func TestTriggerNodeIDs(t *testing.T) {
+	t.Parallel()
 	findings := map[string]int64{"SQLi on /search": 50, "IDOR on /orders": 51}
 	facts := map[int64][]int64{10: {20, 21, 22}, 11: {30}, 12: nil, 13: {40, 41, 42, 43, 44, 45}}
 	finding := func(summary string) (int64, error) { return findings[summary], nil }
@@ -58,6 +59,7 @@ func evidenceNode(id int64, detail string) *db.Node {
 // The nodes come whole, within the byte bound together, and inside the data
 // frame of the message.
 func TestRenderTriggerNodes(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	if got := renderTriggerNodes(nil, env); got != "" {
 		t.Fatalf("no nodes gave %q", got)
@@ -91,6 +93,7 @@ func TestRenderTriggerNodes(t *testing.T) {
 
 // node_detail with ids still returns its first node whatever its size.
 func TestWholeNodesKeepsTheFirst(t *testing.T) {
+	t.Parallel()
 	big := evidenceNode(1, strings.Repeat("x", maxHistoryReadBytes))
 	out, omitted, err := wholeNodes([]*db.Node{big, evidenceNode(2, "small")}, true)
 	if err != nil || len(out) != 1 || !reflect.DeepEqual(omitted, []int64{2}) {
@@ -104,6 +107,7 @@ func TestWholeNodesKeepsTheFirst(t *testing.T) {
 
 // The attached nodes follow the triggers, before the overview.
 func TestTriggerNodesPlaceInTheSituation(t *testing.T) {
+	t.Parallel()
 	evs := []TriggerEvent{{Kind: "finding", IntentID: 7, Detail: "SQLi"}}
 	look := triggerLookup{
 		intentSummary: func(int64) string { return "probe" },

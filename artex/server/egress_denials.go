@@ -36,26 +36,91 @@ func (s *Server) taskEgressDenials(taskID int64) []agent.EgressDeniedHost {
 	var grants []db.ScopeEgress
 	if info, err := taskSandboxRunInfoChecked(s.m.pg, s.m.dir, id); err == nil {
 		for _, d := range info.ScopeDomains {
+			kind := "domain"
 			if host, ok := strings.CutPrefix(d, "="); ok && host != "" {
-				grants = append(grants, db.ScopeEgress{Kind: "exact_host", Value: host})
-				continue
+				kind = "exact_host"
+				d = host
 			}
-			grants = append(grants, db.ScopeEgress{Kind: "domain", Value: d})
+			host, port := splitWireDomainPort(d)
+			if host != "" {
+				grants = append(grants, db.ScopeEgress{Kind: kind, Value: host, Port: port})
+			}
 		}
 		for _, c := range info.ScopeCIDRs {
-			grants = append(grants, db.ScopeEgress{Kind: "cidr", Value: c})
+			cidr, port := splitWireCIDRPort(c)
+			if cidr != "" {
+				grants = append(grants, db.ScopeEgress{Kind: "cidr", Value: cidr, Port: port})
+			}
 		}
 	}
 	return egressDenials(entries, grants)
 }
 
-// egressDenials reduces the audit entries (oldest first) to the hosts whose
-// last decision is a deny or a resolve_failed and marks the ones the grants cover.
+func splitWireDomainPort(s string) (string, int) {
+	s = strings.TrimSpace(s)
+	if idx := strings.LastIndexByte(s, ':'); idx > 0 {
+		if p, err := strconv.Atoi(s[idx+1:]); err == nil && p > 0 && p <= 65535 {
+			return s[:idx], p
+		}
+	}
+	return s, 0
+}
+
+func splitWireCIDRPort(s string) (string, int) {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "[") {
+		if closeIdx := strings.IndexByte(s, ']'); closeIdx > 1 {
+			inside := s[1:closeIdx]
+			rest := s[closeIdx+1:]
+			if strings.HasPrefix(rest, "/") {
+				after := rest[1:]
+				if colon := strings.IndexByte(after, ':'); colon > 0 {
+					if p, err := strconv.Atoi(after[colon+1:]); err == nil && p > 0 && p <= 65535 {
+						return inside + "/" + after[:colon], p
+					}
+				}
+				return inside + "/" + after, 0
+			}
+			if strings.HasPrefix(rest, ":") {
+				if p, err := strconv.Atoi(rest[1:]); err == nil && p > 0 && p <= 65535 {
+					return inside, p
+				}
+			}
+			return inside, 0
+		}
+	}
+	if slash := strings.IndexByte(s, '/'); slash > 0 {
+		after := s[slash+1:]
+		if colon := strings.IndexByte(after, ':'); colon > 0 {
+			if p, err := strconv.Atoi(after[colon+1:]); err == nil && p > 0 && p <= 65535 {
+				return s[:slash] + "/" + after[:colon], p
+			}
+		}
+		return s, 0
+	}
+	if _, err := netip.ParseAddr(s); err == nil {
+		return s, 0
+	}
+	if idx := strings.LastIndexByte(s, ':'); idx > 0 {
+		if p, err := strconv.Atoi(s[idx+1:]); err == nil && p > 0 && p <= 65535 {
+			return s[:idx], p
+		}
+	}
+	return s, 0
+}
+
+// egressDenials reduces the audit entries (oldest first) to the (host, port)
+// destinations whose last decision is a deny, deny_port, or resolve_failed and
+// marks the ones the grants cover.
 func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []agent.EgressDeniedHost {
+	type destKey struct {
+		host string
+		port int
+	}
 	type last struct {
 		decision, ts string
 	}
-	latest := map[string]last{}
+	latest := map[destKey]last{}
 	for _, e := range entries {
 		// The proxy logs the destination as the worker sent it: a record
 		// whose host is not a host name never reaches the planner.
@@ -63,37 +128,57 @@ func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []
 		if !ok {
 			continue
 		}
-		latest[h] = last{decision: e.Decision, ts: e.TS}
+		port := e.Port
+		if port < 0 || port > 65535 {
+			port = 0
+		}
+		latest[destKey{host: h, port: port}] = last{decision: e.Decision, ts: e.TS}
 	}
 	var out []agent.EgressDeniedHost
-	for h, l := range latest {
+	for k, l := range latest {
 		switch l.decision {
-		case "deny":
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGranted(h, grants)})
+		case "deny", sandbox.EgressDecisionDenyPort:
+			out = append(out, agent.EgressDeniedHost{Host: k.host, Port: k.port, LastDeny: l.ts, Approved: egressGrantedPort(k.host, k.port, grants)})
 		case sandbox.EgressDecisionResolveFailed:
-			out = append(out, agent.EgressDeniedHost{Host: h, LastDeny: l.ts, Approved: egressGranted(h, grants), Unresolved: true})
+			out = append(out, agent.EgressDeniedHost{Host: k.host, Port: k.port, LastDeny: l.ts, Approved: egressGrantedPort(k.host, k.port, grants), Unresolved: true})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].LastDeny != out[j].LastDeny {
 			return out[i].LastDeny > out[j].LastDeny
 		}
-		return out[i].Host < out[j].Host
+		if out[i].Host != out[j].Host {
+			return out[i].Host < out[j].Host
+		}
+		return out[i].Port < out[j].Port
 	})
 	return out
 }
 
-// egressGranted reports whether host falls inside an approved grant: a domain
-// grant covers the domain and its subdomains, a CIDR grant covers literal IPs.
-// An address the proxy never connects to, whatever the scope
-// (sandbox.IsNeverAllowedIP: loopback, link-local, cloud metadata), is never
-// granted: marking it approved would have the planner retry it for ever.
+// egressGranted reports whether host falls inside an approved grant (any port
+// when no target port is specified).
 func egressGranted(host string, grants []db.ScopeEgress) bool {
+	return egressGrantedPort(host, 0, grants)
+}
+
+// egressGrantedPort reports whether (host, port) falls inside an approved
+// grant: a domain grant covers the domain and its subdomains, a CIDR grant
+// covers literal IPs, and a port-restricted grant (Port > 0) matches only that
+// exact port when port > 0. An address the proxy never connects to, whatever
+// the scope (sandbox.IsNeverAllowedIP: loopback, link-local, cloud metadata),
+// is never granted: marking it approved would have the planner retry it for ever.
+func egressGrantedPort(host string, port int, grants []db.ScopeEgress) bool {
 	ip, ipErr := netip.ParseAddr(strings.Trim(host, "[]"))
 	if ipErr == nil && sandbox.IsNeverAllowedIP(ip) {
 		return false
 	}
+	portOK := func(grantPort int) bool {
+		return grantPort == 0 || port == 0 || grantPort == port
+	}
 	for _, g := range grants {
+		if !portOK(g.Port) {
+			continue
+		}
 		switch g.Kind {
 		case "exact_host":
 			d := sandbox.ScopeDomainASCII(strings.TrimSuffix(strings.ToLower(g.Value), "."))

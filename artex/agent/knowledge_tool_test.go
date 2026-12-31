@@ -7,6 +7,7 @@ import (
 )
 
 func TestKnowledgeLookupRunExactID(t *testing.T) {
+	t.Parallel()
 	res, err := knowledgeLookupRun(t.Context(), json.RawMessage(`{"source":"attack","query":"T1190"}`))
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -23,6 +24,7 @@ func TestKnowledgeLookupRunExactID(t *testing.T) {
 }
 
 func TestKnowledgeLookupRunKeyword(t *testing.T) {
+	t.Parallel()
 	res, err := knowledgeLookupRun(t.Context(), json.RawMessage(`{"source":"wstg","query":"default credentials","limit":3}`))
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -36,6 +38,7 @@ func TestKnowledgeLookupRunKeyword(t *testing.T) {
 }
 
 func TestKnowledgeLookupRunLimitIsClamped(t *testing.T) {
+	t.Parallel()
 	res, err := knowledgeLookupRun(t.Context(), json.RawMessage(`{"source":"cwe","query":"data","limit":100}`))
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -59,6 +62,7 @@ func TestKnowledgeLookupRunLimitIsClamped(t *testing.T) {
 }
 
 func TestKnowledgeLookupRunErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, in, want string
 	}{
@@ -80,6 +84,7 @@ func TestKnowledgeLookupRunErrors(t *testing.T) {
 }
 
 func TestKnowledgeLookupToolIsReadOnly(t *testing.T) {
+	t.Parallel()
 	tool := (&ToolSet{}).knowledgeLookup()
 	if tool.Name() != "knowledge_lookup" {
 		t.Fatalf("name = %q", tool.Name())

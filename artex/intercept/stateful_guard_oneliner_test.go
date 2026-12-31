@@ -12,6 +12,7 @@ import (
 // Each command here sends a mutating request, so a read-only classification let
 // it run beside another intent's mutation of the same stateful host.
 func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		command   string
@@ -370,11 +371,16 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 // after the prefix must still classify as the call it belongs to.
 func TestOneLinerScanBlankLinePrefixLinear(t *testing.T) {
 	text := strings.Repeat("\n", 131072) + "curl_setopt\n($c, CURLOPT_POST, true);"
+	idx := newStatementIndex(text)
 	start := time.Now()
-	if !oneLinerNamesMutatingCall(text) {
+	if !oneLinerNamesMutatingCallWithIndex(text, idx) {
 		t.Fatalf("oneLinerNamesMutatingCall(blank-line prefix) = false, want true")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if maxSteps := 2 * len(text); idx.buildSteps > maxSteps || idx.scanSteps > maxSteps {
+		t.Fatalf("oneLinerNamesMutatingCall(blank-line prefix) non-linear scan: buildSteps=%d scanSteps=%d (len=%d, want <= %d)",
+			idx.buildSteps, idx.scanSteps, len(text), maxSteps)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("oneLinerNamesMutatingCall(blank-line prefix) took %v, want linear scan", elapsed)
 	}
 }
@@ -385,11 +391,16 @@ func TestOneLinerScanBlankLinePrefixLinear(t *testing.T) {
 // here is printed documentation, so the scan must also stay a read.
 func TestOneLinerScanRepeatedNotesLinear(t *testing.T) {
 	text := strings.Repeat(`print "Net::HTTP::Post.new(1)";`, 16384)
+	idx := newStatementIndex(text)
 	start := time.Now()
-	if oneLinerNamesMutatingCall(text) {
+	if oneLinerNamesMutatingCallWithIndex(text, idx) {
 		t.Fatalf("oneLinerNamesMutatingCall(repeated notes) = true, want false")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if maxSteps := 2 * len(text); idx.buildSteps > maxSteps || idx.scanSteps > maxSteps {
+		t.Fatalf("oneLinerNamesMutatingCall(repeated notes) non-linear scan: buildSteps=%d scanSteps=%d (len=%d, want <= %d)",
+			idx.buildSteps, idx.scanSteps, len(text), maxSteps)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("oneLinerNamesMutatingCall(repeated notes) took %v, want linear scan", elapsed)
 	}
 }
@@ -401,11 +412,16 @@ func TestOneLinerScanRepeatedNotesLinear(t *testing.T) {
 // is printed documentation, so the scan must stay a read.
 func TestOneLinerScanSingleStatementLinear(t *testing.T) {
 	text := `puts "` + strings.Repeat(`Net::HTTP::Post.new(1); `, 16384) + `"`
+	idx := newStatementIndex(text)
 	start := time.Now()
-	if oneLinerNamesMutatingCall(text) {
+	if oneLinerNamesMutatingCallWithIndex(text, idx) {
 		t.Fatalf("oneLinerNamesMutatingCall(single printed statement) = true, want false")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if maxSteps := 2 * len(text); idx.buildSteps > maxSteps || idx.scanSteps > maxSteps {
+		t.Fatalf("oneLinerNamesMutatingCall(single printed statement) non-linear scan: buildSteps=%d scanSteps=%d (len=%d, want <= %d)",
+			idx.buildSteps, idx.scanSteps, len(text), maxSteps)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("oneLinerNamesMutatingCall(single printed statement) took %v, want linear scan", elapsed)
 	}
 }
@@ -417,11 +433,16 @@ func TestOneLinerScanSingleStatementLinear(t *testing.T) {
 // body text, so the scan must stay a read.
 func TestOneLinerScanPrintedRegexLinear(t *testing.T) {
 	text := `puts /` + strings.Repeat(`Net::HTTP::Post.new(1); `, 16384) + `/`
+	idx := newStatementIndex(text)
 	start := time.Now()
-	if oneLinerNamesMutatingCall(text) {
+	if oneLinerNamesMutatingCallWithIndex(text, idx) {
 		t.Fatalf("oneLinerNamesMutatingCall(printed regex) = true, want false")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if maxSteps := 2 * len(text); idx.buildSteps > maxSteps || idx.scanSteps > maxSteps || idx.interpSteps > maxSteps {
+		t.Fatalf("oneLinerNamesMutatingCall(printed regex) non-linear scan: buildSteps=%d scanSteps=%d interpSteps=%d (len=%d, want <= %d)",
+			idx.buildSteps, idx.scanSteps, idx.interpSteps, len(text), maxSteps)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("oneLinerNamesMutatingCall(printed regex) took %v, want linear scan", elapsed)
 	}
 }
@@ -433,11 +454,16 @@ func TestOneLinerScanPrintedRegexLinear(t *testing.T) {
 // the literal must still classify as the call it is.
 func TestOneLinerScanFailedRegexLinear(t *testing.T) {
 	text := "print q{" + strings.Repeat("/[", 65536) + `}; HTTP::Request->new(POST => "https://target.lab.local/api")`
+	idx := newStatementIndex(text)
 	start := time.Now()
-	if !oneLinerNamesMutatingCall(text) {
+	if !oneLinerNamesMutatingCallWithIndex(text, idx) {
 		t.Fatalf("oneLinerNamesMutatingCall(failed regex prefix) = false, want true")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
+	if maxBuild, maxRegex := 2*len(text), 4*regexStateCount*len(text); idx.buildSteps > maxBuild || idx.regexSteps > maxRegex {
+		t.Fatalf("oneLinerNamesMutatingCall(failed regex prefix) non-linear scan: buildSteps=%d (max %d) regexSteps=%d (max %d)",
+			idx.buildSteps, maxBuild, idx.regexSteps, maxRegex)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("oneLinerNamesMutatingCall(failed regex prefix) took %v, want linear scan", elapsed)
 	}
 }

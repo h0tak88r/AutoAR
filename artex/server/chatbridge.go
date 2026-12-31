@@ -22,10 +22,12 @@ import (
 // or disabling) takes effect without a restart; Reload interrupts a poll that
 // is waiting so the change applies at once instead of after the poll window.
 //
-// Order of work for a batch: commit the cursor, then act. If ARTEX crashes in
-// between, the updates of that batch are lost rather than executed twice. For
-// an operator console that is the safe side: a lost "/pause" is retyped, a
-// replayed one acts on a task the operator may have resumed since.
+// Order of work for a batch: for each update, reload the current bridge row,
+// commit the cursor for that update, then act. Committing right before acting
+// preserves at-most-once execution for updates whose handler already ran (a
+// lost "/pause" is retyped, a replayed one acts on a task the operator may
+// have resumed since), while leaving later updates uncommitted so a transient
+// reload failure retries them instead of dropping the rest of the batch.
 
 const (
 	// chatBridgeIdleWait is how long a disabled or unconfigured bridge sleeps
@@ -58,8 +60,14 @@ type chatBridgeState struct {
 	retry  time.Duration
 }
 
+type chatBridgeStore interface {
+	ChatBridgeByKind(ctx context.Context, kind string) (*db.ChatBridge, error)
+	SetChatBridgeOffset(ctx context.Context, kind string, version, offset int64) (bool, error)
+}
+
 type chatBridgeRunner struct {
-	pg *db.DB
+	pg    *db.DB
+	store chatBridgeStore
 	// transport resolves a kind; tests substitute a fake.
 	transport func(kind string) (chatbridge.Transport, bool)
 	// handlers builds the command table of a bridge and the handlers of plain
@@ -72,12 +80,30 @@ type chatBridgeRunner struct {
 }
 
 func newChatBridgeRunner(pg *db.DB) *chatBridgeRunner {
+	var store chatBridgeStore
+	if pg != nil {
+		store = pg
+	}
 	return &chatBridgeRunner{
 		pg:        pg,
+		store:     store,
 		transport: chatbridge.Get,
 		handlers:  defaultChatBridgeHandlers,
 		state:     map[string]*chatBridgeState{},
 	}
+}
+
+func (r *chatBridgeRunner) bridgeStore() chatBridgeStore {
+	if r == nil {
+		return nil
+	}
+	if r.store != nil {
+		return r.store
+	}
+	if r.pg != nil {
+		return r.pg
+	}
+	return nil
 }
 
 // chatBridgeHandlerSet is what a bridge's Router dispatches to.
@@ -154,7 +180,7 @@ func (r *chatBridgeRunner) Reload(kind string) {
 
 // Run starts one loop per registered transport and returns when ctx ends.
 func (r *chatBridgeRunner) Run(ctx context.Context) {
-	if r == nil || r.pg == nil {
+	if r == nil || r.bridgeStore() == nil {
 		return
 	}
 	var wg sync.WaitGroup
@@ -196,7 +222,11 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 	if !ok {
 		return chatBridgeIdleWait
 	}
-	b, err := r.pg.ChatBridgeByKind(ctx, kind)
+	store := r.bridgeStore()
+	if store == nil {
+		return chatBridgeIdleWait
+	}
+	b, err := store.ChatBridgeByKind(ctx, kind)
 	if errors.Is(err, db.ErrChatBridgeNotFound) || (err == nil && !b.Enabled) {
 		r.setOff(kind)
 		return chatBridgeIdleWait
@@ -276,31 +306,60 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		return chatBridgeEmptyPollWait
 	}
 
-	next := b.PollOffset
+	committedAny := false
 	for _, u := range updates {
-		if u.ID >= next {
-			next = u.ID + 1
+		// Re-read the bridge before committing and dispatching each update: a
+		// member removed, a chat unlisted, a config rotation, or disabling the
+		// bridge must stop queued messages in the same batch from running with
+		// stale access. Committing per update after reload keeps unprocessed
+		// updates uncommitted if a transient reload error occurs.
+		fresh, err := store.ChatBridgeByKind(ctx, kind)
+		if errors.Is(err, db.ErrChatBridgeNotFound) || (err == nil && !fresh.Enabled) {
+			r.setOff(kind)
+			log.Printf("%s bridge disabled during batch dispatch, stopping", tag)
+			return chatBridgeIdleWait
 		}
-	}
-	wrote, err := r.pg.SetChatBridgeOffset(ctx, kind, b.ConfigVersion, next)
-	if err != nil {
-		// Acting without a committed cursor would repeat the batch on the
-		// next poll. Skip it and try again.
-		return r.fail(kind, fmt.Errorf("save update cursor: %w", err))
-	}
-	if !wrote {
-		// The configuration was saved while this poll ran (a new token, a
-		// new allowlist, or the bridge was disabled). The batch belongs to
-		// the old configuration: drop it and start over from the saved row.
-		log.Printf("%s configuration changed during a poll, %d update(s) dropped", tag, len(updates))
-		return 0
-	}
-	r.mu.Lock()
-	st.status.LastUpdateAt = &now
-	r.mu.Unlock()
+		if err != nil {
+			return r.fail(kind, fmt.Errorf("reload configuration: %w", err))
+		}
+		if !committedAny && fresh.ConfigVersion != b.ConfigVersion {
+			// The configuration was saved while this poll ran (a new token, a
+			// new allowlist, or the bridge was disabled). The batch belongs to
+			// the old configuration: drop it and start over from the saved row.
+			log.Printf("%s configuration changed during a poll, %d update(s) dropped", tag, len(updates))
+			return 0
+		}
+		if configSig(fresh.Config) != sig {
+			log.Printf("%s configuration changed during batch dispatch, stopping", tag)
+			return 0
+		}
+		if u.ID < fresh.PollOffset {
+			continue
+		}
+		version := fresh.ConfigVersion
+		if !committedAny {
+			version = b.ConfigVersion
+		}
+		wrote, err := store.SetChatBridgeOffset(ctx, kind, version, u.ID+1)
+		if err != nil {
+			// Acting without a committed cursor would repeat this update on
+			// the next poll. Leave it uncommitted and retry after backoff.
+			return r.fail(kind, fmt.Errorf("save update cursor: %w", err))
+		}
+		if !wrote {
+			if !committedAny {
+				log.Printf("%s configuration changed during a poll, %d update(s) dropped", tag, len(updates))
+			} else {
+				log.Printf("%s configuration changed during batch dispatch, stopping", tag)
+			}
+			return 0
+		}
+		committedAny = true
+		r.mu.Lock()
+		st.status.LastUpdateAt = &now
+		r.mu.Unlock()
 
-	acc := chatbridge.Access{Chats: b.AllowedChats, Users: b.AllowedUsers}
-	for _, u := range updates {
+		acc := chatbridge.Access{Chats: fresh.AllowedChats, Users: fresh.AllowedUsers}
 		if u.CallbackID != "" {
 			r.handleCallback(ctx, tr, cfg, router, acc, kind, u)
 			continue
@@ -319,11 +378,36 @@ func (r *chatBridgeRunner) step(ctx context.Context, kind string) time.Duration 
 		if reply == "" {
 			continue
 		}
+		// Re-check before sending the reply in case the bridge was disabled,
+		// reconfigured, or the sender lost access while the command ran.
+		freshAfter, err := store.ChatBridgeByKind(ctx, kind)
+		if errors.Is(err, db.ErrChatBridgeNotFound) || (err == nil && !freshAfter.Enabled) {
+			r.setOff(kind)
+			log.Printf("%s bridge disabled before sending reply, stopping", tag)
+			return chatBridgeIdleWait
+		}
+		if err != nil {
+			return r.fail(kind, fmt.Errorf("reload configuration: %w", err))
+		}
+		if configSig(freshAfter.Config) != sig {
+			log.Printf("%s configuration changed before sending reply, stopping", tag)
+			return 0
+		}
+		if decision == chatbridge.DecisionHandled {
+			reqCheck := chatbridge.Request{ChatID: u.ChatID, ChatType: u.ChatType, UserID: u.UserID}
+			if !stillAllowed(freshAfter, reqCheck) {
+				log.Printf("%s suppressed reply to chat %s (user %s): access revoked during dispatch", tag, u.ChatID, u.UserID)
+				continue
+			}
+		}
 		sendCtx, cancelSend := context.WithTimeout(ctx, chatBridgeSendWait)
 		if err := tr.Send(sendCtx, cfg, u.ChatID, reply); err != nil {
 			log.Printf("%s reply to chat %s failed: %v", tag, u.ChatID, err)
 		}
 		cancelSend()
+	}
+	if !committedAny {
+		return chatBridgeEmptyPollWait
 	}
 	return 0
 }
@@ -335,14 +419,15 @@ var errChatBridgeGone = errors.New("the bridge is off or the chat is no longer a
 // for work outside the poll loop. It fails with errChatBridgeGone when the
 // bridge is missing or disabled.
 func (r *chatBridgeRunner) openBridge(ctx context.Context, kind string) (chatbridge.Transport, map[string]any, *db.ChatBridge, error) {
-	if r == nil || r.pg == nil {
+	store := r.bridgeStore()
+	if store == nil {
 		return nil, nil, nil, errChatBridgeGone
 	}
 	tr, ok := r.transport(kind)
 	if !ok {
 		return nil, nil, nil, errChatBridgeGone
 	}
-	b, err := r.pg.ChatBridgeByKind(ctx, kind)
+	b, err := store.ChatBridgeByKind(ctx, kind)
 	if errors.Is(err, db.ErrChatBridgeNotFound) {
 		return nil, nil, nil, errChatBridgeGone
 	}

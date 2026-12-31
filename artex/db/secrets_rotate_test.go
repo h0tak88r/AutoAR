@@ -22,11 +22,7 @@ func TestRotateSecretKeyAtomicallyReencryptsAndInvalidatesSessions(t *testing.T)
 		trafficTraceKey.Store(prevTrace)
 	})
 
-	d, err := Open(scratchDSN(t, "rotate_secrets"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	d := openScratchMigratedDB(t, "rotate_secrets")
 
 	keyDir := t.TempDir()
 	keyA := make([]byte, 32)

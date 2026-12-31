@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DownloadIcon,
   EyeIcon,
@@ -21,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -30,6 +31,8 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
+import { refreshQueries } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import { canChangeFile } from "@/lib/roles";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -66,11 +69,14 @@ export default function WorkspacePage() {
     ...initialWorkspacePageState,
     path: initialPath,
   }));
-  // Hide old rows immediately when browser navigation changes the URL.
-  const directory = state.path === path ? state.directory : null;
-  const entries = directory?.status === "ready" ? directory.entries : [];
-  const loading = !directory || directory.status === "loading";
-  const refresh = () => dispatch({ type: "refreshDirectory", path });
+  const queryClient = useQueryClient();
+  const listQuery = useQuery({
+    queryKey: queryKeys.workspaceList(path),
+    queryFn: ({ signal }) => api.workspaceList(path, signal),
+  });
+  const entries = (!listQuery.isError && listQuery.data?.entries) || [];
+  const loading = listQuery.isFetching;
+  const refresh = () => void refreshQueries(queryClient, { queryKey: queryKeys.workspaceList(path) });
   const { editor: edit, mkdir } = state;
   const uploadRef = React.useRef<HTMLInputElement>(null);
   const pendingRead = React.useRef<AbortController | null>(null);
@@ -79,21 +85,6 @@ export default function WorkspacePage() {
     dispatch({ type: "pathChanged", path });
     return () => pendingRead.current?.abort();
   }, [path]);
-
-  React.useEffect(() => {
-    if (directory?.status !== "loading") return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    api
-      .workspaceList(path, signal)
-      .then(({ entries }) => {
-        if (!signal.aborted) dispatch({ type: "directoryLoaded", request: directory, entries });
-      })
-      .catch((err) => {
-        if (!signal.aborted) dispatch({ type: "directoryFailed", request: directory, error: (err as Error).message });
-      });
-    return () => controller.abort();
-  }, [directory, path]);
 
   const hasPendingChanges = Boolean(edit?.dirty || edit?.saving);
   React.useEffect(() => {
@@ -273,10 +264,10 @@ export default function WorkspacePage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {directory?.status === "failed" ? (
+              {listQuery.isError ? (
                 <TableRow>
                   <TableCell colSpan={4} className="py-10 text-center text-sm">
-                    <p role="alert">{t("Failed to read directory: {error}", { error: directory.error })}</p>
+                    <p role="alert">{t("Failed to read directory: {error}", { error: listQuery.error.message })}</p>
                     <Button className="mt-2" size="sm" variant="outline" onClick={refresh}>
                       {t("Retry")}
                     </Button>
@@ -332,6 +323,7 @@ export default function WorkspacePage() {
                           size="icon"
                           className="text-destructive size-7"
                           title={t("Delete")}
+                          disabled={loading}
                           onClick={() => del(e)}
                         >
                           <Trash2Icon className="size-3.5" />
@@ -358,7 +350,7 @@ export default function WorkspacePage() {
                     {edit.file.path}
                   </span>
                 </SheetTitle>
-                <span className="text-muted-foreground text-xs">{formatBytes(edit.file.size)}</span>
+                <SheetDescription className="text-xs">{formatBytes(edit.file.size)}</SheetDescription>
               </SheetHeader>
 
               {view === "image" && (
@@ -400,6 +392,7 @@ export default function WorkspacePage() {
                     </TabsContent>
                     <TabsContent value="edit" className="min-h-0 p-3">
                       <Textarea
+                        aria-label={edit.file.path}
                         value={edit.content}
                         onChange={(ev) => dispatch({ type: "editorContentChanged", content: ev.target.value })}
                         spellCheck={false}
@@ -429,12 +422,13 @@ export default function WorkspacePage() {
 
       {/* New folder */}
       <Dialog open={mkdir.open} onOpenChange={(open) => dispatch({ type: "mkdirOpenChanged", open })}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-sm" aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>{t("New folder")}</DialogTitle>
           </DialogHeader>
           <Input
             autoFocus
+            aria-label={t("Folder name")}
             value={mkdir.name}
             onChange={(e) => dispatch({ type: "mkdirNameChanged", name: e.target.value })}
             onKeyDown={(e) => e.key === "Enter" && doMkdir()}

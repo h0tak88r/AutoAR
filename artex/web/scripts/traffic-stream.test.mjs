@@ -46,7 +46,7 @@ function loadModule(file) {
 
 const { createTrafficStreamPager } = loadModule(path.join(web, "src/lib/traffic-stream.ts"));
 const { api } = loadModule(path.join(web, "src/lib/api.ts"));
-const { trafficStreamMessages } = loadModule(path.join(web, "src/lib/mock/data.ts"));
+const { traffic: mockTraffic, trafficStreamMessages } = loadModule(path.join(web, "src/lib/mock/data.ts"));
 const plain = (value) => JSON.parse(JSON.stringify(value));
 // Await an event-loop turn so promises crossing the vm context also settle.
 const flush = () => setImmediate();
@@ -69,6 +69,25 @@ function pendingPager() {
   );
   return { pager, calls, state: () => state };
 }
+
+test("traffic list applies the exact task ID before pagination and leaves global count intact", async () => {
+  const expected = mockTraffic.exchanges.filter((exchange) => exchange.task_id === "42");
+  assert.ok(expected.length > 2);
+  const first = await api.traffic(0, 2, "", "", "", { taskId: "42" });
+  const second = await api.traffic(1, 2, "", "", "", { taskId: "42" });
+  assert.equal(first.count, mockTraffic.count);
+  assert.equal(first.total, expected.length);
+  assert.equal(second.total, expected.length);
+  assert.deepEqual(plain(first.exchanges), plain(expected.slice(0, 2)));
+  assert.deepEqual(plain(second.exchanges), plain(expected.slice(2, 4)));
+
+  const unmatched = await api.traffic(0, 2, "", "", "", { taskId: "4" });
+  assert.equal(unmatched.total, 0);
+  assert.deepEqual(plain(unmatched.exchanges), []);
+  const cleared = await api.traffic(0, 100, "", "", "", { taskId: "" });
+  assert.equal(cleared.total, mockTraffic.total);
+  assert.deepEqual(plain(cleared.exchanges), plain(mockTraffic.exchanges));
+});
 
 test("API pages the selected direction and keeps original seqs and the limit warning", async () => {
   const all = await api.trafficStream("x-ws");

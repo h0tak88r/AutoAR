@@ -22,6 +22,8 @@ provider is optional and must be added separately. Pick one path per task: for
 a native binary, either Ghidra directly or REA with its Ghidra provider works;
 for an APK/IPA with native code, REA can cover the managed and JavaScript side
 and hand the native part to its Ghidra provider.
+Hash, protections, imports and embedded addresses of such a file need neither: the
+built-in `ingest_binary_surface` reads them, see [`binary-surface.md`](binary-surface.md).
 If Ghidra is not configured, the `ghidra` skill points to `rea` when that skill
 is present; if REA is not configured, Ghidra still covers native binaries.
 

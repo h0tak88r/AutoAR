@@ -18,6 +18,7 @@ import (
 )
 
 func TestGetTrafficRewrittenFlagAndFilter(t *testing.T) {
+	t.Parallel()
 	tr, err := traffic.Open(t.TempDir(), ":0")
 	if err != nil {
 		t.Fatal(err)

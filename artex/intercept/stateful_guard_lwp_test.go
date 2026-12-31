@@ -10,6 +10,7 @@ import (
 // definition, and lwp-request takes it from -m/--method, so none of them ever
 // reached the curl-style -X/--request flag and all were classified read-only.
 func TestClassifyHTTPActionPerlLWPMutations(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		command   string

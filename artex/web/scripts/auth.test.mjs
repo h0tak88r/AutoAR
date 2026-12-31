@@ -18,6 +18,7 @@ const sources = {
   "@/lib/base-path": transpile("../src/lib/base-path.ts"),
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
   "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
+  "@/lib/finding-poc": transpile("../src/lib/finding-poc.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 
@@ -61,6 +62,7 @@ function browser(respond, env = {}) {
         window,
         process: { env },
         document,
+        Headers,
         FormData,
         URLSearchParams,
         AbortSignal,
@@ -169,7 +171,7 @@ test("the browser extension comes from AutoAR", async () => {
   const b = browser(() => ({ status: 200, body: "zip" }));
   await b.api.downloadBrowserLink();
   assert.equal(b.requests[0].url, "/api/browser-link/extension");
-  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
   assert.equal(b.downloads[0].download, "autoar-browser-link.zip");
   assert.equal(b.downloads[0].clicked, true);
 });
@@ -183,9 +185,26 @@ test("apiFetch sends the bearer token and keeps the caller's headers", async () 
   assert.equal(r.status, 200);
   assert.equal(b.requests[0].url, "/hunt/api/intercept/tool-config");
   assert.equal(b.requests[0].init.method, "PUT");
-  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
-  assert.equal(b.requests[0].init.headers["Content-Type"], "application/json");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Content-Type"), "application/json");
   assert.equal(b.window.top.location.href, "/hunts/tasks");
+});
+
+test("apiFetch supports every HeadersInit format", async () => {
+  const headerInputs = [
+    new Headers([["X-Trace-Id", "from-headers"]]),
+    [["X-Trace-Id", "from-tuples"]],
+    { "X-Trace-Id": "from-object" },
+  ];
+
+  for (const headers of headerInputs) {
+    const b = browser(() => ({ status: 200, body: "{}" }));
+    await b.apiFetch("/tasks", { headers });
+    const sent = new Headers(b.requests[0].init.headers);
+
+    assert.equal(sent.get("X-Trace-Id"), new Headers(headers).get("X-Trace-Id"));
+    assert.equal(sent.get("Authorization"), "Bearer synthetic-session");
+  }
 });
 
 test("apiFetch keeps credentials same-origin and refuses redirects, even if the caller asks otherwise", async () => {
@@ -202,7 +221,7 @@ test("AutoAR's own API is called without the /hunt prefix, with the same token",
   const url = new URL(b.requests[0].url, "https://console.test");
   assert.equal(url.pathname, "/api/hunt/engine/programs");
   assert.equal(url.searchParams.get("q"), "a c&me");
-  assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+  assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
 
   const c = browser(() => ({ status: 201, body: '{"id":3,"path":"/function/tasks/detail/?id=3"}' }));
   const created = await c.api.createTask({ goal: "g", turbo: true }, { platform: "h1", handle: "acme", targets: [] });
@@ -226,6 +245,7 @@ const callers = {
   workspaceUpload: (b) => b.api.workspaceUpload("dir", []),
   workspaceDownload: (b) => b.api.workspaceDownload("a.txt"),
   exportFindings: (b) => b.api.exportFindings({ format: "csv", scope: "all" }),
+  downloadFindingPoC: (b) => b.api.downloadFindingPoC("1", "zip"),
   downloadFindingTrafficBody: (b) => b.api.downloadFindingTrafficBody("1", "2", "request"),
   trafficBlob: (b) => b.api.trafficBlob("abc"),
   trafficExportHAR: (b) => b.api.trafficExportHAR(),
@@ -243,13 +263,13 @@ const callers = {
 for (const [name, call] of Object.entries(callers)) {
   test(`${name}: a 401 goes to AutoAR's login`, async () => {
     const b = browser(() => ({ status: 401, body: '{"error":"token is invalid or expired"}' }));
-    await assert.rejects(call(b), /^Error: Unauthorized$/);
+    await assert.rejects(call(b), { name: "ApiError", status: 401, message: "Unauthorized" });
     assert.equal(b.requests.length, 1);
     assert.ok(
       b.requests[0].url.startsWith(/huntProgram|BrowserLink/.test(name) ? "/api/" : "/hunt/api/"),
       b.requests[0].url,
     );
-    assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
+    assert.equal(new Headers(b.requests[0].init.headers).get("Authorization"), "Bearer synthetic-session");
     assert.equal(b.storage.get(TOKEN_KEY), "synthetic-session");
     assert.equal(b.window.top.location.href, "/ui/");
   });
@@ -346,9 +366,7 @@ test("FormData uploads leave Content-Type to the browser", async () => {
   }
 });
 
-// Only the shared helper and the SSE client touch the network directly. Everything
-// else goes through apiFetch, so 401 and 403 are handled in one place. The parse
-// ignores comments and string literals; aliases of fetch cannot be detected.
+// Only the shared helper and the SSE client touch the network directly.
 test("no other source file calls the network directly", () => {
   const src = new URL("../src/", import.meta.url);
   const allowed = new Set(["lib/api-fetch.ts", "lib/sse.ts"]);

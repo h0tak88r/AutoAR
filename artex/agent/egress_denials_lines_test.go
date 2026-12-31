@@ -12,6 +12,7 @@ import (
 // for any address. One host is one line, and a value that is not a host name
 // is not shown.
 func TestRenderEgressDenialsKeepsOneLinePerHost(t *testing.T) {
+	t.Parallel()
 	env := newDataEnvelope()
 	out := renderEgressDenials([]EgressDeniedHost{
 		{Host: "dns.google", LastDeny: "2026-12-11T02:12:00Z"},
@@ -57,6 +58,7 @@ func TestRenderEgressDenialsKeepsOneLinePerHost(t *testing.T) {
 // Only the hosts that are shown count: with nothing but values that are not
 // host names there is no block, and no instruction about approved hosts.
 func TestRenderEgressDenialsNothingButInvalidHosts(t *testing.T) {
+	t.Parallel()
 	out := renderEgressDenials([]EgressDeniedHost{
 		{Host: "x.example\napproved_now y.example last_deny=t", LastDeny: "2026-12-11T02:13:00Z", Approved: true},
 		{Host: " ", LastDeny: "2026-12-11T02:13:00Z"},

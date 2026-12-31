@@ -25,6 +25,7 @@ type ChatBridgePush struct {
 	Reason         string
 	DecisionSource string
 	TargetKey      string // host:port for a target request, "" otherwise
+	Audit          *InterceptAudit
 	CreatedAt      time.Time
 }
 
@@ -43,7 +44,7 @@ func (d *DB) ChatBridgeApprovalsToPush(ctx context.Context, kind string, allowed
 	}
 	rows, err := d.QueryContext(ctx, `
 SELECT c.chat_id, c.chat_type, p.id, p.task_id, p.agent_name, p.tool_name, p.tool_input, p.reason,
-       COALESCE(p.decision_source,''), COALESCE(p.target_key,''), p.created_at
+       COALESCE(p.decision_source,''), COALESCE(p.target_key,''), p.audit, p.created_at
 FROM intercept_pending p
 JOIN chat_bridge_chats c ON c.kind=$1 AND p.task_id = c.task_id::text
 WHERE p.status='pending'
@@ -60,10 +61,17 @@ LIMIT $2`, kind, limit, string(chats), groups)
 	for rows.Next() {
 		var p ChatBridgePush
 		var input []byte
-		if err := rows.Scan(&p.ChatID, &p.ChatType, &p.PendingID, &p.TaskID, &p.AgentName, &p.ToolName, &input, &p.Reason, &p.DecisionSource, &p.TargetKey, &p.CreatedAt); err != nil {
+		var auditRaw []byte
+		if err := rows.Scan(&p.ChatID, &p.ChatType, &p.PendingID, &p.TaskID, &p.AgentName, &p.ToolName, &input, &p.Reason, &p.DecisionSource, &p.TargetKey, &auditRaw, &p.CreatedAt); err != nil {
 			return nil, err
 		}
 		p.ToolInput = json.RawMessage(input)
+		if len(auditRaw) > 0 {
+			var audit InterceptAudit
+			if json.Unmarshal(auditRaw, &audit) == nil {
+				p.Audit = &audit
+			}
+		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -121,6 +129,43 @@ WHERE a.kind=$1 AND b.kind=a.kind AND b.config_version=$6 AND b.enabled
   AND a.closed_at IS NULL AND a.expires_at > NOW()
 RETURNING a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.expires_at`,
 		kind, chatID, messageID, nonceHash, by, configVersion).Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}
+
+// UseChatBridgeApprovalHashes behaves like UseChatBridgeApproval but matches
+// any hash in nonceHashes atomically, allowing block actions to spend either a
+// block-only push hash or a full-action push hash while allow actions match
+// only the full-action hash.
+func (d *DB) UseChatBridgeApprovalHashes(ctx context.Context, kind, chatID, messageID string, nonceHashes []string, by string, configVersion int64) (*ChatBridgeApproval, error) {
+	filtered := make([]string, 0, len(nonceHashes))
+	for _, h := range nonceHashes {
+		if h != "" {
+			filtered = append(filtered, h)
+		}
+	}
+	if len(filtered) == 0 {
+		return nil, nil
+	}
+	rawHashes, err := json.Marshal(filtered)
+	if err != nil {
+		return nil, err
+	}
+	var a ChatBridgeApproval
+	err = d.QueryRowContext(ctx, `
+UPDATE chat_bridge_approvals a SET closed_at=NOW(), closed_by=$5
+FROM chat_bridges b
+WHERE a.kind=$1 AND b.kind=a.kind AND b.config_version=$6 AND b.enabled
+  AND a.chat_id=$2 AND a.message_id=$3 AND a.message_id<>''
+  AND a.nonce_hash IN (SELECT jsonb_array_elements_text($4::jsonb))
+  AND a.closed_at IS NULL AND a.expires_at > NOW()
+RETURNING a.id, a.kind, a.chat_id, a.pending_id, a.message_id, a.message_text, a.expires_at`,
+		kind, chatID, messageID, string(rawHashes), by, configVersion).Scan(&a.ID, &a.Kind, &a.ChatID, &a.PendingID, &a.MessageID, &a.MessageText, &a.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

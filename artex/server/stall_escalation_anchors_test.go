@@ -83,6 +83,7 @@ func (r *hostStallsRows) Next(dest []driver.Value) error {
 }
 
 func TestHostStallsIsolatesAnchorOnlyIntents(t *testing.T) {
+	t.Parallel()
 	runFor := func(assetID int, ended [][]driver.Value) (int, string) {
 		t.Helper()
 		d := &db.DB{DB: sql.OpenDB(&hostStallsConnector{ended: ended})}

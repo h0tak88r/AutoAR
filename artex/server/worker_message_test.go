@@ -13,6 +13,7 @@ import (
 // action. Guard that ControlWork only knows pause|cancel so a reintroduced
 // "intervene" caller fails loudly instead of silently no-op'ing.
 func TestControlWorkRejectsRemovedInterveneAction(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	err := e.ControlWork(context.Background(), 1, "intervene")
 	if err == nil || !containsUnsupported(err) {
@@ -24,6 +25,7 @@ func TestControlWorkRejectsRemovedInterveneAction(t *testing.T) {
 // a silent success — the same guard the message handler relies on when a run has
 // already finished between the UI read and the request.
 func TestControlWorkConflictsWhenNoWorkRegistered(t *testing.T) {
+	t.Parallel()
 	e := NewEngine(nil)
 	err := e.ControlWork(context.Background(), 42, "pause")
 	if !errors.Is(err, errWorkControlConflict) {
@@ -34,6 +36,7 @@ func TestControlWorkConflictsWhenNoWorkRegistered(t *testing.T) {
 // validWorkerMessageRequestID gates the idempotency token; keep its charset stable
 // so a client-generated UUID is always accepted and injection-y ids are rejected.
 func TestValidWorkerMessageRequestID(t *testing.T) {
+	t.Parallel()
 	ok := []string{"worker-message-abc123", "a.b:c_d-1", "550e8400-e29b-41d4-a716-446655440000"}
 	for _, id := range ok {
 		if !validWorkerMessageRequestID(id) {

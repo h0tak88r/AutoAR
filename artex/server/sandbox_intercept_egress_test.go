@@ -27,7 +27,8 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 	t.Cleanup(func() { _ = pg.Close() })
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
-	allowedDom := "allow-" + suffix + ".test"
+	exactDom := "exact-" + suffix + ".test"
+	suffixDom := "suffix-" + suffix + ".test"
 	rule := func(action, kind, pattern string, enabled bool) db.TaskInterceptRuleInput {
 		return db.TaskInterceptRuleInput{Action: action, Kind: kind, Pattern: pattern, Enabled: enabled}
 	}
@@ -35,7 +36,8 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 		InterceptRules: []db.TaskInterceptRuleInput{
 			rule("allow", "exact_ip", "10.20.30.40", true),
 			rule("allow", "cidr", "198.51.100.0/24", true),
-			rule("allow", "exact_domain", allowedDom, true),
+			rule("allow", "exact_domain", exactDom, true),
+			rule("allow", "domain_suffix", suffixDom, true),
 			rule("allow", "exact_ip", "10.20.30.41", false), // disabled
 			rule("block", "exact_ip", "10.20.30.42", true),  // a block rule grants nothing
 		},
@@ -45,7 +47,8 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = pg.DeleteTask(task.ID) })
 
-	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10))
+	dir := t.TempDir()
+	info := taskSandboxRunInfo(pg, dir, strconv.FormatInt(task.ID, 10))
 	for _, want := range []string{"10.20.30.40", "198.51.100.0/24"} {
 		if !scopeHas(info.ScopeCIDRs, want) {
 			t.Fatalf("allow rule %s missing from ScopeCIDRs=%v", want, info.ScopeCIDRs)
@@ -56,16 +59,32 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 			t.Fatalf("%s reached ScopeCIDRs=%v", unwanted, info.ScopeCIDRs)
 		}
 	}
-	if !scopeHas(info.ScopeDomains, allowedDom) {
-		t.Fatalf("allow rule %s missing from ScopeDomains=%v", allowedDom, info.ScopeDomains)
-	}
 
-	// The egress policy reads the bare address as a host prefix: the private
-	// address the operator allowed is reachable, its neighbour is not.
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
 		t.Fatalf("NewEgressPolicy: %v", err)
 	}
+	t.Run("exact domain and suffix", func(t *testing.T) {
+		s := &Server{m: &Manager{pg: pg, dir: dir, tasks: map[string]*Task{info.TaskID: {}}}}
+		resp := decodeTaskEgress(t, callTaskEgress(s, info.TaskID))
+		if resp.ScopeError != "" || len(resp.Domains) != 2 || !scopeHas(resp.Domains, "="+exactDom) || !scopeHas(resp.Domains, suffixDom) {
+			t.Errorf("GET egress: domains=%v, scope_error=%q, want [=%s %s]", resp.Domains, resp.ScopeError, exactDom, suffixDom)
+		}
+		for host, want := range map[string]bool{
+			exactDom:                    true,
+			"child." + exactDom:         false,
+			suffixDom:                   true,
+			"child." + suffixDom:        true,
+			"nested.child." + suffixDom: true,
+		} {
+			if got := pol.AllowsDomainPort(host, 443); got != want {
+				t.Errorf("AllowsDomainPort(%q, 443) = %v, want %v", host, got, want)
+			}
+		}
+	})
+
+	// The egress policy reads the bare address as a host prefix: the private
+	// address the operator allowed is reachable, its neighbour is not.
 	ctx := t.Context()
 	if err := pol.CheckURL(ctx, "http://10.20.30.40/"); err != nil {
 		t.Fatalf("allowed address refused: %v", err)

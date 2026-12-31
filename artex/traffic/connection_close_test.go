@@ -47,6 +47,7 @@ func TestAnswerOfATargetThatClosesArrives(t *testing.T) {
 		}
 	}()
 	tr, _, proxyURL := startProxy(t)
+	proxyURL = tr.PanelProxyURL()
 	for name, header := range map[string]string{"asked": "close", "kept": "", "hop-by-hop": "X-Forwarded-For"} {
 		req, _ := http.NewRequest("GET", "https://"+strings.Replace(ln.Addr().String(), "127.0.0.1", "localhost", 1)+"/", nil)
 		req.Header.Set("X-Case", name)

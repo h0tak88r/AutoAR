@@ -9,6 +9,7 @@ import (
 )
 
 func TestChatRetestWorkspace(t *testing.T) {
+	t.Parallel()
 	for _, sandboxed := range []bool{false, true} {
 		name := "ordinary"
 		if sandboxed {
@@ -43,6 +44,7 @@ func TestChatRetestWorkspace(t *testing.T) {
 }
 
 func TestChatRejectsMismatchedRetestWorkspace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, agent, session, task, dir string }{
 		{"another_conversation", db.FindingRetestAgentKey, "conv-1499", "retest-1500", "tasks/retest-1500"},
 		{"another_directory", db.FindingRetestAgentKey, "conv-1499", "retest-1499", "tasks/retest-1500"},

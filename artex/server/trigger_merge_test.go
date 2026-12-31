@@ -23,6 +23,7 @@ func sameTaskFires(n int) []triggeredRun {
 }
 
 func TestMergeAllRunsWritesTaskGoalOnce(t *testing.T) {
+	t.Parallel()
 	out := mergeAllRuns(sameTaskFires(39))
 	if got := strings.Count(out.message, longGoal); got != 1 {
 		t.Fatalf("same-task goal should appear exactly once in a merged-all run, got %d", got)
@@ -40,6 +41,7 @@ func TestMergeAllRunsWritesTaskGoalOnce(t *testing.T) {
 }
 
 func TestMergeAllRunsGroupsInterleavedTasks(t *testing.T) {
+	t.Parallel()
 	// Fires from two tasks arriving interleaved (A,B,A,B) must still carry each
 	// task's context exactly once — grouping, not per-event repetition.
 	mk := func(id int64, goal string) triggeredRun {
@@ -61,6 +63,7 @@ func TestMergeAllRunsGroupsInterleavedTasks(t *testing.T) {
 }
 
 func TestMergeTriggeredRunsWritesTaskGoalOnce(t *testing.T) {
+	t.Parallel()
 	out := mergeTriggeredRuns(sameTaskFires(5))
 	if got := strings.Count(out.message, longGoal); got != 1 {
 		t.Fatalf("same-task goal should appear exactly once in a by-task merge, got %d", got)
@@ -68,6 +71,7 @@ func TestMergeTriggeredRunsWritesTaskGoalOnce(t *testing.T) {
 }
 
 func TestFinalTriggerMessageSingleFirePrependsHeaderOnce(t *testing.T) {
+	t.Parallel()
 	item := sameTaskFires(1)[0]
 	msg := finalTriggerMessage(item)
 	if got := strings.Count(msg, longGoal); got != 1 {
@@ -79,6 +83,7 @@ func TestFinalTriggerMessageSingleFirePrependsHeaderOnce(t *testing.T) {
 }
 
 func TestTaskContextHeaderEmptyForIntervalFire(t *testing.T) {
+	t.Parallel()
 	if h := taskContextHeader(0, "", ""); h != "" {
 		t.Fatalf("interval/none trigger (no task) must produce no header, got %q", h)
 	}
@@ -90,6 +95,7 @@ func TestTaskContextHeaderEmptyForIntervalFire(t *testing.T) {
 }
 
 func TestTaskContextHeaderTruncatesLongGoal(t *testing.T) {
+	t.Parallel()
 	huge := strings.Repeat("x", 5000)
 	h := taskContextHeader(72, "d", huge)
 	if len([]rune(h)) > 800 { // 200 desc + 500 goal + truncation marker/decoration, far below 5000

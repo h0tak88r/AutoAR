@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 const compressedPage = "<html><body>Welcome admin. root:x:0:0:root:/root:/bin/bash</body></html>"
@@ -24,6 +25,7 @@ const compressedPage = "<html><body>Welcome admin. root:x:0:0:root:/root:/bin/ba
 // is sent by default and the proxy keeps the body as it crossed the wire. Body
 // search and fact evidence must still see its text.
 func TestCompressedResponseIsSearchable(t *testing.T) {
+	t.Parallel()
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
@@ -36,8 +38,8 @@ func TestCompressedResponseIsSearchable(t *testing.T) {
 		gz.Close()
 	}))
 	defer target.Close()
-	tr, _, proxyURL := startProxy(t)
-	pu, _ := url.Parse(proxyURL)
+	tr, _, _ := startProxy(t)
+	pu, _ := url.Parse(tr.PanelProxyURL())
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
 	resp, err := client.Get(target.URL + "/passwd")
 	if err != nil {
@@ -70,18 +72,25 @@ func TestCompressedResponseIsSearchable(t *testing.T) {
 }
 
 func TestCompressedBodyIndexEncodings(t *testing.T) {
-	var br, zl bytes.Buffer
+	t.Parallel()
+	var br, zl, zs bytes.Buffer
 	bw := brotli.NewWriter(&br)
 	io.WriteString(bw, compressedPage)
 	bw.Close()
 	zw := zlib.NewWriter(&zl)
 	io.WriteString(zw, compressedPage)
 	zw.Close()
+	zsw, err := zstd.NewWriter(&zs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(zsw, compressedPage)
+	zsw.Close()
 
 	for _, tc := range []struct {
 		enc  string
 		body []byte
-	}{{"br", br.Bytes()}, {"deflate", zl.Bytes()}} {
+	}{{"br", br.Bytes()}, {"deflate", zl.Bytes()}, {"zstd", zs.Bytes()}} {
 		t.Run(tc.enc, func(t *testing.T) {
 			tr, _ := openTraffic(t)
 			f := newFlow("api.example.com", "GET", "/"+tc.enc, nil, tc.body)
@@ -92,6 +101,13 @@ func TestCompressedBodyIndexEncodings(t *testing.T) {
 			if err != nil || len(hits) != 1 {
 				t.Fatalf("body search for text of a %s response: %d rows, err=%v; want 1", tc.enc, len(hits), err)
 			}
+			got, err := identityResponseBody(bytes.NewReader(tc.body), tc.enc)
+			if err != nil || string(got) != compressedPage {
+				t.Fatalf("identityResponseBody of a %s response = %q, %v", tc.enc, got, err)
+			}
+			if got := decodeSignalReaderPrefix(bytes.NewReader(tc.body), tc.enc, 1<<20); string(got) != compressedPage {
+				t.Fatalf("decodeSignalReaderPrefix of a %s response = %q", tc.enc, got)
+			}
 		})
 	}
 }
@@ -99,6 +115,7 @@ func TestCompressedBodyIndexEncodings(t *testing.T) {
 // TestDecodeBodyIsBounded keeps a compression bomb from a target from being
 // expanded beyond the index limit.
 func TestDecodeBodyIsBounded(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	gz.Write(make([]byte, 4*maxIndexBody))
@@ -112,6 +129,7 @@ func TestDecodeBodyIsBounded(t *testing.T) {
 // TestTruncatedCompressedBodyIsIndexed covers a capture cut short mid-stream:
 // the text decoded before the cut is still indexed.
 func TestTruncatedCompressedBodyIsIndexed(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	io.WriteString(gz, compressedPage)
@@ -135,6 +153,7 @@ func TestTruncatedCompressedBodyIsIndexed(t *testing.T) {
 // TestIndexBodySkipsBinaryContentType keeps an encoded body with a binary
 // content type out of the index without decoding it.
 func TestIndexBodySkipsBinaryContentType(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	io.WriteString(gz, compressedPage)
@@ -148,6 +167,7 @@ func TestIndexBodySkipsBinaryContentType(t *testing.T) {
 // TestTrafficGetShowsDecodedResponse keeps traffic_get readable for a capture
 // that body search found through its decoded text.
 func TestTrafficGetShowsDecodedResponse(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	io.WriteString(gz, compressedPage)
@@ -173,6 +193,7 @@ func TestTrafficGetShowsDecodedResponse(t *testing.T) {
 
 // A gzip body with a bad checksum still yields the text that decoded.
 func TestDecodeBodyKeepsTextOnBadGzipChecksum(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	io.WriteString(gz, compressedPage)
@@ -188,6 +209,7 @@ func TestDecodeBodyKeepsTextOnBadGzipChecksum(t *testing.T) {
 // decodedResponse reads only the response side, so a spilled request body is
 // never loaded, and its loss does not hide the decoded response.
 func TestDecodedResponseSkipsRequestBlob(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	io.WriteString(gz, compressedPage)
@@ -219,6 +241,7 @@ func TestDecodedResponseSkipsRequestBlob(t *testing.T) {
 }
 
 func TestDecodedResponseSkipsUnencoded(t *testing.T) {
+	t.Parallel()
 	tr, _ := openTraffic(t)
 	f := newFlow("api.example.com", "GET", "/plain", nil, []byte(compressedPage))
 	f.Response.Header.Set("Content-Type", "text/html")
@@ -231,6 +254,7 @@ func TestDecodedResponseSkipsUnencoded(t *testing.T) {
 // A compressed PDF often has no NUL in its first 512 bytes, so the content
 // type, not the NUL check, has to keep traffic_get from showing it as text.
 func TestTrafficGetKeepsCompressedPDFEncoded(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	io.WriteString(gz, "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
@@ -252,6 +276,7 @@ func TestTrafficGetKeepsCompressedPDFEncoded(t *testing.T) {
 }
 
 func TestDecodeBodyFullMultipleContentEncodingLines(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	_, _ = io.WriteString(gz, compressedPage)
@@ -289,6 +314,7 @@ func TestDecodeBodyFullMultipleContentEncodingLines(t *testing.T) {
 }
 
 func TestDecodedResponseFullReadsAllContentEncodingLines(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	_, _ = io.WriteString(gz, compressedPage)

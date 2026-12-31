@@ -657,6 +657,7 @@ func TestReportPlanningWaitHintRequiresInvalidPrerequisite(t *testing.T) {
 }
 
 func TestReportPlanningWaitDescriptionUpgradePreservesCustom(t *testing.T) {
+	t.Parallel()
 	base := NewToolSet(nil, "planner").reportPlanningWait()
 	legacy := DecorateTool(base, legacyReportPlanningWaitDescription, nil)
 	if !strings.Contains(legacy.Description(), "wait_candidates") {

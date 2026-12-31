@@ -9,6 +9,7 @@ import (
 // mongodb://:secret@host and amqp://:secret@host are the standard forms for a
 // password-only connection, and every one of them used to pass through whole.
 func TestRedactSecretsCoversPasswordOnlyURLCredentials(t *testing.T) {
+	t.Parallel()
 	const secret = "s3cr3tValue9"
 	for _, in := range []string{
 		"redis://:" + secret + "@cache.local:6379/0",
@@ -37,6 +38,7 @@ func TestRedactSecretsCoversPasswordOnlyURLCredentials(t *testing.T) {
 // A signature authorizes a request on its own, and the assignment vocabulary
 // never recognized it, so a signed URL kept its signature in facts and prompts.
 func TestRedactSecretsCoversSignatureParameters(t *testing.T) {
+	t.Parallel()
 	const secret = "AbCdEf0123456789"
 	for _, in := range []string{
 		"GET /blob?sv=2024-01-01&sig=" + secret + "&sr=b",

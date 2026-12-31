@@ -41,6 +41,7 @@ const (
 	SinkOpenRedirect    = "open_redirect"
 	SinkXSS             = "xss"
 	SinkHardcodedSecret = "hardcoded_secret"
+	SinkMemorySafety    = "memory_safety" // unbounded copies, format strings, unsafe blocks
 )
 
 // Default safety caps for static extraction and parsing.
@@ -93,7 +94,9 @@ type Surface struct {
 	Languages []string      `json:"languages,omitempty"`
 	Routes    []SourceRoute `json:"routes,omitempty"`
 	Sinks     []SourceSink  `json:"sinks,omitempty"`
-	Stats     ExtractStats  `json:"stats"`
+	// Entrypoints is filled for the languages of moreLanguages only.
+	Entrypoints []Entrypoint `json:"entrypoints,omitempty"`
+	Stats       ExtractStats `json:"stats"`
 	// Files is the first-party part of the files scanned. Not in the document.
 	Files []SourceFile `json:"-"`
 }
@@ -114,9 +117,10 @@ type SourceRoute struct {
 // routeSeen is what the extractor saw of a route beyond the document. Neither the
 // JSON form nor SurfaceHash holds it.
 type routeSeen struct {
-	at    int  // line of the function that handles it, when its place tells
-	whole bool // declared on the application itself: nothing is mounted in front
-	text  bool // in a comment or a docstring
+	at    int              // line of the function that handles it, when its place tells
+	whole bool             // declared on the application itself: nothing is mounted in front
+	text  bool             // in a comment or a docstring
+	args  map[string]input // arguments of its function that the request fills, besides the parameters of the path
 }
 
 // SourceSink is one statically discovered dangerous sink with bounded,
@@ -150,6 +154,8 @@ type ExtractStats struct {
 	RoutesTruncated  bool `json:"routes_truncated,omitempty"`
 	SinksTruncated   bool `json:"sinks_truncated,omitempty"`
 	FilesTruncated   bool `json:"files_truncated,omitempty"`
+	// EntrypointsTruncated: there were more than maxEntrypoints.
+	EntrypointsTruncated bool `json:"entrypoints_truncated,omitempty"`
 }
 
 var (
@@ -630,7 +636,7 @@ func sanitizeSinkSnippet(kind, raw string, maxRunes int) string {
 func ValidSinkKind(kind string) bool {
 	switch kind {
 	case SinkSQLi, SinkRCE, SinkSSRF, SinkPathTraversal, SinkDeserialization,
-		SinkSSTI, SinkOpenRedirect, SinkXSS, SinkHardcodedSecret:
+		SinkSSTI, SinkOpenRedirect, SinkXSS, SinkHardcodedSecret, SinkMemorySafety:
 		return true
 	default:
 		return false
@@ -659,6 +665,8 @@ func NormalizeSinkKind(raw string) string {
 		return SinkXSS
 	case "hardcoded_secret", "secret", "secrets", "credential":
 		return SinkHardcodedSecret
+	case "memory_safety", "memory_corruption", "buffer_overflow", "format_string":
+		return SinkMemorySafety
 	default:
 		return k
 	}
@@ -691,6 +699,12 @@ func normalizeRoutePath(raw string) string {
 	p := strings.TrimSpace(raw)
 	if p == "" {
 		return "/"
+	}
+	// The ? of an optional parameter does not start a query string.
+	p = reOptionalBraces.ReplaceAllString(p, "{$1}")
+	// A match takes the slash that starts the next one, so /:a?/:b? needs two passes.
+	for range 2 {
+		p = reOptionalColon.ReplaceAllString(p, "$1$2")
 	}
 	// Strip query string or fragment if someone passed a route template with one.
 	if i := strings.IndexAny(p, "?#"); i >= 0 {
@@ -958,9 +972,18 @@ func least(a, b string) string {
 	return a
 }
 
+// sinkKindLess orders the kinds by name, memory safety last: a program in C can have
+// hundreds of these calls, and they take only the places that the others leave.
+func sinkKindLess(a, b string) bool {
+	if (a == SinkMemorySafety) != (b == SinkMemorySafety) {
+		return b == SinkMemorySafety
+	}
+	return a < b
+}
+
 func sinkKeyLess(a, b sinkKey) bool {
 	if a.kind != b.kind {
-		return a.kind < b.kind
+		return sinkKindLess(a.kind, b.kind)
 	}
 	if a.file != b.file {
 		return a.file < b.file
@@ -1087,7 +1110,7 @@ func (c *boundedSinkCollector) finalize() ([]SourceSink, bool) {
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.Kind != b.Kind {
-			return a.Kind < b.Kind
+			return sinkKindLess(a.Kind, b.Kind)
 		}
 		if a.File != b.File {
 			return a.File < b.File
@@ -1133,6 +1156,12 @@ func (s *Surface) normalizeWithCaps(maxRoutes, maxSinks, maxSnippetRunes int) {
 		s.Stats.SinksTruncated = true
 	}
 	s.Sinks = sinks
+
+	entries, entriesTrunc := boundEntrypoints(s.Entrypoints)
+	if entriesTrunc {
+		s.Stats.EntrypointsTruncated = true
+	}
+	s.Entrypoints = entries
 }
 
 // Normalize canonicalizes, redacts, deduplicates, sorts, and bounds the Surface
@@ -1170,8 +1199,9 @@ func writeHashStrings(h hash.Hash, ss []string) {
 }
 
 // SurfaceHash returns a deterministic SHA-256 hex digest of the entire
-// canonicalized retained surface (routes and sinks) using an unambiguous
-// length-prefixed encoding for idempotent re-ingestion.
+// canonicalized retained surface (routes, sinks and entry points) using an
+// unambiguous length-prefixed encoding for idempotent re-ingestion. A surface without
+// entry points has the hash it had before there were any.
 func (s *Surface) SurfaceHash() string {
 	if s == nil {
 		return ""
@@ -1205,6 +1235,16 @@ func (s *Surface) SurfaceHash() string {
 		writeHashInt(h, sk.Line)
 		writeHashString(h, sk.Symbol)
 		writeHashString(h, sk.Snippet)
+	}
+	if len(cp.Entrypoints) > 0 {
+		writeHashInt(h, len(cp.Entrypoints))
+	}
+	for _, e := range cp.Entrypoints {
+		_, _ = h.Write([]byte("E"))
+		writeHashString(h, e.Kind)
+		writeHashString(h, e.Name)
+		writeHashString(h, e.File)
+		writeHashInt(h, e.Line)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

@@ -52,6 +52,7 @@ func shutdownWithOpenStream(t *testing.T, s *Server, stop context.CancelFunc, h 
 // active requests, so a stream that ignores the stop holds it until the
 // deadline and turns a normal stop into a failed one.
 func TestOpenStreamsDoNotBlockShutdown(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, target string
 		h            func(*Server) http.HandlerFunc
@@ -74,6 +75,7 @@ func TestOpenStreamsDoNotBlockShutdown(t *testing.T) {
 // A client that stops reading blocks the handler inside a write, where it cannot see
 // that the server stops.
 func TestStalledStreamDoesNotBlockShutdown(t *testing.T) {
+	t.Parallel()
 	sink := &logSinkT{cap: 64}
 	for range sink.cap {
 		sink.add(LogLine{Text: strings.Repeat("x", 1<<20)}) // more than the socket buffers hold

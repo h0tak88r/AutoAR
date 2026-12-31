@@ -13,6 +13,7 @@ import (
 // to be added to the gate's list of tools without a target. py_exec is the
 // exception: its code connects to the targets it names, so the gate has to read it.
 func TestDomainToolsDeclareNoTarget(t *testing.T) {
+	t.Parallel()
 	seeds := BuiltinToolSeeds()
 	if len(seeds) < 20 {
 		t.Fatalf("only %d domain tools found", len(seeds))

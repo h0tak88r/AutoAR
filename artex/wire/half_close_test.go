@@ -13,6 +13,7 @@ import (
 // A server that watches for the client leaving must still answer. net/http
 // cancels the request context when the client closes its write side.
 func TestPlainHTTPKeepsWriteSideOpen(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():

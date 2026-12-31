@@ -14,6 +14,7 @@ import (
 // can otherwise place a hard link to a protected inode in their own tree;
 // unlike symlinks, canonical path checks cannot detect that alias.
 func TestWorkspaceRejectsHardLinks(t *testing.T) {
+	t.Parallel()
 	workDir := t.TempDir()
 	protectedDir := filepath.Join(workDir, "traffic", "_ca")
 	if err := os.MkdirAll(protectedDir, 0o755); err != nil {

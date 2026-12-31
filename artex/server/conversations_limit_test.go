@@ -3,6 +3,7 @@ package server
 import "testing"
 
 func TestConvMessageLimit(t *testing.T) {
+	t.Parallel()
 	if got := convMessageLimit("", 200, 200); got != 200 {
 		t.Fatalf("default: %d", got)
 	}

@@ -36,11 +36,7 @@ func TestCreateTaskCredentialSealsUnderRotatedKey(t *testing.T) {
 		trafficTraceKey.Store(prevTrace)
 	})
 
-	d, err := Open(scratchDSN(t, "cred_rotate_order"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.Close()
+	d := openScratchMigratedDB(t, "cred_rotate_order")
 
 	keyDir := t.TempDir()
 	keyA := make([]byte, 32)

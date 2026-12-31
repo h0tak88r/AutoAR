@@ -137,6 +137,7 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	}
 	req.Server, req.TimeoutMS = c.name, c.timeout
 	req.ScopeDomains, req.ScopeCIDRs, req.DenyRules = info.ScopeDomains, info.ScopeCIDRs, info.DenyRules
+	req.WorkerMemoryProfile = sandbox.WireWorkerMemoryProfile(info.WorkerMemoryProfile)
 	if c.executor != nil {
 		req.Capture = c.executor.CaptureState()
 	}

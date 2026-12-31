@@ -10,6 +10,7 @@ import (
 )
 
 func TestComputeLLMContextSharesDeterministic(t *testing.T) {
+	t.Parallel()
 	// Call 1: 1000 bytes (400 sys_static, 100 sys_dyn, 200 tools, 200 user [150 tool_result], 100 asst), 1000 input tokens.
 	// Call 2: 2000 bytes (200 sys_static, 0 sys_dyn, 200 tools, 1400 user [1200 tool_result], 200 asst), 3000 input tokens.
 	// Call 3: zero tokens / zero bytes -> ignored safely (no NaN).
@@ -61,6 +62,7 @@ func TestComputeLLMContextSharesDeterministic(t *testing.T) {
 }
 
 func TestLLMContextMigration0009AndSummaryAggregation(t *testing.T) {
+	t.Parallel()
 	dsn := scratchDSN(t, "ctx_mig_0009")
 
 	// 1. Open database with migrations 0001..0008 only (pre-0009 database).

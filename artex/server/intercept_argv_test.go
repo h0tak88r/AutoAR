@@ -7,6 +7,7 @@ import (
 )
 
 func TestValidateArgvRuleReq(t *testing.T) {
+	t.Parallel()
 	base := interceptRuleReq{Name: "r", MatchTarget: "tool_input", MatchType: "argv", Pattern: `["whois"]`, Action: "allow"}
 	if err := validateInterceptRuleReq(base); err != nil {
 		t.Fatalf("valid argv rule refused: %v", err)
@@ -31,6 +32,7 @@ func TestValidateArgvRuleReq(t *testing.T) {
 // The manual rule form refuses an argv allow rule for a denylisted program,
 // with the message of the "always allow" endpoint; deny and ask stay creatable.
 func TestValidateArgvAllowDenylist(t *testing.T) {
+	t.Parallel()
 	for _, pattern := range []string{`["python"]`, `["python3.11"]`, `["/usr/bin/env"]`, `["find"]`, `["docker","run"]`, `["git","push"]`, `["cmake"]`, `["nmap"]`, `["sqlmap"]`, `["sqlite3"]`} {
 		req := interceptRuleReq{Name: "r", MatchTarget: "tool_input", MatchType: "argv", Pattern: pattern, Action: "allow"}
 		tokens, _ := intercept.ParseArgvPattern(pattern)

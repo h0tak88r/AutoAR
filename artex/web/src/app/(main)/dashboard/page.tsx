@@ -174,7 +174,7 @@ export default function DashboardPage() {
           api.stats(),
           admin ? allowedOr(api.settings(), null) : null,
           api.interceptPending(),
-          api.activity(undefined, { limit: 30 }),
+          api.activity(undefined, { latest: true, limit: 30 }),
           api.tokenStats(),
           api.conversationTokens(),
         ]);

@@ -11,6 +11,7 @@ import (
 // The allowlist keeps the named variables and the extra names, and drops
 // everything else, secrets under known and unknown names alike.
 func TestExecutorEnvAllowlist(t *testing.T) {
+	t.Parallel()
 	env := []string{
 		"PATH=/usr/bin", "LANG=C.UTF-8", "LC_ALL=C", "LC_CTYPE=C.UTF-8", "HTTP_PROXY=http://127.0.0.1:8788",
 		"SSL_CERT_FILE=/ca.pem", "PLAYWRIGHT_BROWSERS_PATH=/pw", envExecHome + "=/data/exec-home",
@@ -36,6 +37,7 @@ func TestExecutorEnvAllowlist(t *testing.T) {
 
 // withExecKeep names the configured variables for the shim, only for an executor.
 func TestWithExecKeep(t *testing.T) {
+	t.Parallel()
 	env := map[string]string{"B_TOKEN": "2", "A_TOKEN": "1"}
 	got := withExecKeep(ExecPrivilege{Enabled: true, UID: 10001, GID: 10001}, env)
 	if got[envExecKeep] != "A_TOKEN,B_TOKEN" || got["A_TOKEN"] != "1" || got["B_TOKEN"] != "2" || len(got) != 3 {

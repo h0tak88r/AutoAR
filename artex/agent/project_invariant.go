@@ -31,7 +31,7 @@ const projectInvariantsNote = "project_invariants below are facts recorded about
 func projectInvariantSchema() map[string]any {
 	return map[string]any{
 		"type": "string", "enum": projectInvariantKinds,
-		"description": "Optional: set it when the summary states a rule of the project as a whole that work on other files or endpoints has to know, and put that rule in the summary. role = who exists and what sets them apart; authorization_rule = who may do what; state_transition = which step must come before which; shared_defense = a check or filter several parts rely on. Workers launched later receive these facts. Omit it for anything about one place only.",
+		"description": "Optional: set it when the summary states a project-wide rule that other files or endpoints depend on. role = who exists and what sets them apart; authorization_rule = who may do what; state_transition = which step comes before which; shared_defense = a check or filter several parts rely on. Omit it for a rule of one place only.",
 	}
 }
 
@@ -44,11 +44,11 @@ func checkProjectInvariant(kind string) error {
 }
 
 // ownFactSubtype reports whether the payload is of a subtype that is not an
-// observation of its own, which a project invariant still is.
+// observation of its own, which a project invariant and a functional gadget still are.
 func ownFactSubtype(p map[string]any) bool {
 	subtype, _ := p["subtype"].(string)
 	subtype = strings.TrimSpace(subtype)
-	return subtype != "" && subtype != db.FactSubtypeProjectInvariant
+	return subtype != "" && subtype != db.FactSubtypeProjectInvariant && subtype != db.FactSubtypeFunctionalGadget
 }
 
 type projectInvariant struct {

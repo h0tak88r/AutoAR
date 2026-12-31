@@ -342,6 +342,7 @@ func TestPathAccessPendingRequestIsNotReviewedAgain(t *testing.T) {
 // TestPathAccessDescriptionListsTheAllowlist pins the tool definition the model
 // sees: it says the policy is Landlock and names what is already allowed.
 func TestPathAccessDescriptionListsTheAllowlist(t *testing.T) {
+	t.Parallel()
 	tool := (&ToolSet{}).pathAccess()
 	desc := tool.Description()
 	for _, want := range []string{"Landlock", "Already allowed", "/workspace", "/usr", "/tmp", "Interactive sessions never receive extra grants."} {

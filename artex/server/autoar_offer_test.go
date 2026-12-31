@@ -234,6 +234,9 @@ func TestDeadToolsAreNotHandedOut(t *testing.T) {
 			if _, ok := has["path_access"]; ok != sandboxed {
 				t.Errorf("with the sandbox %v, %s has path_access: %v", sandboxed, key, ok)
 			}
+			if _, ok := has["register_pivot"]; key == "worker" && ok != sandboxed {
+				t.Errorf("with the sandbox %v, the worker has register_pivot: %v", sandboxed, ok)
+			}
 			if _, ok := has["network_access"]; key == "worker" && !ok {
 				t.Error("worker lost network_access")
 			}

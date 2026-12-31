@@ -41,6 +41,7 @@ func chainOf(chains []UnlockedChain, id string) *UnlockedChain {
 // The tables only use known verbs and classes, and each rule has a name of its own
 // that steer_work recognises.
 func TestFindingTablesAreConsistent(t *testing.T) {
+	t.Parallel()
 	classes, rules := map[string]bool{}, map[string]bool{}
 	rule := func(name string) {
 		if rules[name] || slices.Contains(fixedChainRules, name) {
@@ -83,6 +84,7 @@ func TestFindingTablesAreConsistent(t *testing.T) {
 }
 
 func TestFindingPowerOf(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ vc, summary, want string }{
 		{"ssti", "", "ssti"},
 		{"Server-Side Template Injection", "", "ssti"},
@@ -149,6 +151,7 @@ func TestFindingPowerOf(t *testing.T) {
 // Each class without a rule of its own gives one lead, and stops when the power
 // was granted, closed since, is being worked on, or no longer matters.
 func TestFindingClassLeads(t *testing.T) {
+	t.Parallel()
 	const id = "ssti_to_execute_command@" + chainHost
 	ssti := []*db.Node{classFinding(t, 10, "ssti", "in the name field"), classFinding(t, 9, "ssti", "in the title field")}
 	for name, tc := range map[string]struct {
@@ -179,6 +182,7 @@ func TestFindingClassLeads(t *testing.T) {
 }
 
 func TestVerifiedCluesLead(t *testing.T) {
+	t.Parallel()
 	const id = "exposed_source_to_read_source@" + chainHost
 	for name, tc := range map[string]struct {
 		summary string
@@ -206,6 +210,7 @@ func TestVerifiedCluesLead(t *testing.T) {
 }
 
 func TestPathFromAFindingWithoutGrant(t *testing.T) {
+	t.Parallel()
 	admin := grantOf(t, 30, "required", "act_as_admin", chainHost)
 	sqli := classFinding(t, 10, "sqli", "in search")
 	perceive := func(facts, findings []*db.Node) []UnlockedChain {
@@ -274,6 +279,7 @@ func TestPathFromAFindingWithoutGrant(t *testing.T) {
 }
 
 func TestFindingPairs(t *testing.T) {
+	t.Parallel()
 	pair := func(classA, classB string) []*db.Node {
 		return []*db.Node{classFinding(t, 11, classB, "second"), classFinding(t, 10, classA, "first")}
 	}
@@ -337,6 +343,7 @@ func TestFindingPairs(t *testing.T) {
 }
 
 func TestChainIDsIn(t *testing.T) {
+	t.Parallel()
 	const path = "capability_path#8409:read_database-to-act_as_admin"
 	for msg, want := range map[string][]string{
 		"[" + path + "] read a live session":                                                   {path},
@@ -357,6 +364,7 @@ func TestChainIDsIn(t *testing.T) {
 // An intent steered to a chain closes it like one dispatched for it, judged on
 // what it did since: the evidence of the chain is often newer than the intent.
 func TestSteeredIntentClosesItsChain(t *testing.T) {
+	t.Parallel()
 	const mark = 35
 	in := func(state string) *db.Node {
 		return makeTestNode(t, 20, db.KindIntent, state, map[string]any{"summary": "Map the search form on " + historyHost,
@@ -483,6 +491,7 @@ func TestSteerWorkAttachesTheChain(t *testing.T) {
 }
 
 func TestHeadlessRendererChainAndCapabilityProjection(t *testing.T) {
+	t.Parallel()
 	// Include an auth/admin surface fact so xss_to_privileged_action would fire
 	// whenever a finding is recorded under the client-side xss class.
 	adminFact := makeTestNode(t, 5, db.KindFact, "confirmed", map[string]any{

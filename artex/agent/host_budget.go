@@ -365,10 +365,11 @@ type HostCooldown struct {
 }
 
 // HostSignals is what the engine knows about the hosts of a task at the start of
-// a planner round.
+// a planner round, and about the branches of its work.
 type HostSignals struct {
 	Cooldowns []HostCooldown
 	Pressure  []HostPressure
+	Spent     []SpentBranch
 }
 
 type hostSignalsKey struct{}
@@ -408,6 +409,9 @@ func addHostSignals(ctx context.Context, overview map[string]any) {
 			hosts = append(hosts, h)
 		}
 		overview["host_budget"] = map[string]any{"note": hostBudgetNote, "hosts": hosts}
+	}
+	if len(s.Spent) > 0 {
+		overview["verify_budget"] = verifyBudgetSignal(s.Spent)
 	}
 }
 

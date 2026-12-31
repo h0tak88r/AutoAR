@@ -26,6 +26,12 @@ const (
 	caCerName  = "mitmproxy-ca-cert.cer" // the same certificate, for clients that want .cer
 )
 
+// generateCAFile produces the initial MITM CA key+certificate PEM when a traffic
+// directory has no CA yet. Production always uses newCAFile; package tests
+// override it in TestMain to reuse one freshly generated RSA-2048 CA per test
+// binary run.
+var generateCAFile = newCAFile
+
 // loadCA returns the MITM CA kept under dir/_ca, creating it first if there is
 // no key.
 //
@@ -54,7 +60,7 @@ func loadCA(dir string) (cert.CA, error) {
 				return nil, fmt.Errorf("%s exists without %s: remove it, or restore the key", name, caKeyName)
 			}
 		}
-		if data, err = newCAFile(); err != nil {
+		if data, err = generateCAFile(); err != nil {
 			return nil, err
 		}
 		if err := createFile(ca, caKeyName, data, 0o600); err != nil {

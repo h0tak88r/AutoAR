@@ -14,6 +14,7 @@ import (
 // The preset only pre-fills the form, so if this normalization regressed the
 // preset would start producing dead profiles.
 func TestConfigFromOpenAICompatibleBaseURL(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		in   string
@@ -58,6 +59,7 @@ func TestConfigFromOpenAICompatibleBaseURL(t *testing.T) {
 // self-hosted profile from reaching the public endpoint; see the follow-up filed
 // against this behaviour.
 func TestConfigFromOpenAIEmptyBaseURLKeepsPublicDefault(t *testing.T) {
+	t.Parallel()
 	c := ConfigFrom("openai", "custom-model-name", "", "sk-x", "")
 	if c.Format != llm.FormatOpenAI {
 		t.Fatalf("format=%v, want FormatOpenAI", c.Format)

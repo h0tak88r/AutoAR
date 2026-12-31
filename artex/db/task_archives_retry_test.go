@@ -84,6 +84,7 @@ func (r *archiveRetryRows) Next(dest []driver.Value) error {
 }
 
 func TestQueueTaskArchiveRetryRefreshesSnapshotColumns(t *testing.T) {
+	t.Parallel()
 	conn := &archiveRetryCaptureConnector{}
 	d := &DB{DB: sql.OpenDB(conn)}
 	t.Cleanup(func() { _ = d.Close() })

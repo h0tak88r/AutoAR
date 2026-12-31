@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/artex/wire"
 	"github.com/Autumn-27/norma/permission"
@@ -77,17 +78,30 @@ func notifyWireTransportError(ctx context.Context, req wire.RawHTTPRequest) {
 const wireToolsRule = "\n- Race conditions (a coupon, a transfer, a vote, a balance checked and then changed): use RaceHTTP, never parallel curl, xargs -P or threads, which miss the window." +
 	"\n- Request smuggling and framing differences (Transfer-Encoding against Content-Length, a proxy in front of the server): use RawHTTP desync_probe, or raw_wire for exact bytes, never nc, a socket or curl. An [ARTEX tool hint] in a Bash result names the tool that fits what you just did; it blocks nothing."
 
+// WorkerWireTools returns the per-run wire, access-control, and protocol-verifier
+// built-in tools attached to a worker when traffic capture is enabled.
+func (t *ToolSet) WorkerWireTools() []actool.CoreTool {
+	return []actool.CoreTool{
+		t.rawHTTPTool(), t.raceHTTPTool(), t.authMatrixTool(),
+		t.verifySQLiTool(), t.verifyTimingTool(), t.batchProbeTool(), t.probeBodyContractTool(), t.paramMineTool(),
+		t.verifyGraphQLTool(), t.verifyJWTTool(),
+	}
+}
+
 // withWireTools adds RawHTTP, RaceHTTP, AuthMatrix and the probe tools to an agent's tool list when a task
 // traffic recorder is attached to the run. Like WebFetch they are execution
 // tools, not domain tools, so they are assembled per run instead of living in
 // the domain tool catalog.
 func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) []actool.CoreTool {
-	if WireRecorderFrom(ctx) == nil {
+	rec := WireRecorderFrom(ctx)
+	if rec == nil {
 		return tools
 	}
-	// The five others send one request at a time through authMatrixSender.deliver, which asks the guard.
+	// AutoAR: without the tool browser_sessions. It lists what the original's extension sends, which AutoAR does not have.
+	// The six others, and those of withProtocolVerifiers, send one request at a time through authMatrixSender.deliver, which asks the guard.
 	return append(tools, guardedWire{tsx.rawHTTPTool()}, guardedWire{tsx.raceHTTPTool()}, guardedProbe{tsx.authMatrixTool()},
-		guardedProbe{tsx.verifySQLiTool()}, guardedProbe{tsx.verifyTimingTool()}, guardedProbe{tsx.batchProbeTool()}, guardedProbe{tsx.probeBodyContractTool()})
+		guardedProbe{tsx.verifySQLiTool()}, guardedProbe{tsx.verifyTimingTool()}, guardedProbe{tsx.batchProbeTool()}, guardedProbe{tsx.probeBodyContractTool()},
+		guardedProbe{tsx.paramMineTool()})
 }
 
 type wireRecorderKey struct{}
@@ -172,14 +186,20 @@ type wafDifferentialInput struct {
 	Variants       []string      `json:"variants"`
 }
 
-func (in rawHTTPInput) isPlaceholder() bool {
+func (in rawHTTPInput) hasTopLevelRequestFields() bool {
 	if strings.TrimSpace(in.URL) != "" || strings.TrimSpace(in.RawWire) != "" ||
-		in.Body != "" || len(in.Headers) > 0 || strings.TrimSpace(in.TLSServerName) != "" ||
-		(in.TimeoutMS > 0 && in.TimeoutMS != 5000) {
-		return false
+		in.Body != "" || len(in.Headers) > 0 || strings.TrimSpace(in.TLSServerName) != "" {
+		return true
 	}
 	method := strings.ToUpper(strings.TrimSpace(in.Method))
-	return method == "" || method == "GET"
+	return method != "" && method != "GET"
+}
+
+func (in rawHTTPInput) isPlaceholder() bool {
+	if in.hasTopLevelRequestFields() || (in.TimeoutMS > 0 && in.TimeoutMS != 5000) {
+		return false
+	}
+	return true
 }
 
 func (dp *desyncProbeInput) isPlaceholder() bool {
@@ -228,9 +248,9 @@ func (in rawHTTPInput) toRequest() wire.RawHTTPRequest {
 	}
 }
 
-const rawWireSchemaDescription = "exact raw HTTP/1.1 request bytes sent verbatim instead of the assembled method/headers/body (url still selects and authorizes the connected host:port). Use for ambiguous Content-Length/Transfer-Encoding framing, duplicate Content-Length, Content-Length different from body length, obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') and custom line endings. The raw bytes are never rejected or rewritten for framing."
+const rawWireSchemaDescription = "exact HTTP/1.1 request bytes sent verbatim instead of method/headers/body, never rejected or rewritten for framing. Use for ambiguous Content-Length/Transfer-Encoding framing, duplicate or wrong Content-Length, obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') and custom line endings."
 
-const allowAmbiguousFramingDescription = "default true: do not reject or rewrite ambiguous structured framing (Content-Length + Transfer-Encoding, duplicate Content-Length, Content-Length different from body length) and preserve whitespace/control obfuscation bytes around header names; set false for strict token validation."
+const allowAmbiguousFramingDescription = "default true: ambiguous framing of the structured fields and whitespace/control bytes around header names are sent as given; set false for strict token validation."
 
 type raceHTTPInput struct {
 	Requests      []rawHTTPInput `json:"requests"`
@@ -242,7 +262,7 @@ type raceHTTPInput struct {
 }
 
 func desyncPartSchema(isCarrier bool) map[string]any {
-	props := rawHTTPInputProperties()
+	props := compactRawHTTPInputProperties()
 	s := map[string]any{"type": "object", "properties": props}
 	if isCarrier {
 		delete(props, "raw_wire")
@@ -257,7 +277,7 @@ func rawHTTPInputProperties() map[string]any {
 		"url":    map[string]any{"type": "string", "description": "absolute http:// or https:// URL; selects and authorizes the connected host:port even when raw_wire is set"},
 		"headers": map[string]any{
 			"type":        "array",
-			"description": "ordered raw header lines; casing, order and duplicates are preserved",
+			"description": "ordered raw header lines",
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -275,10 +295,21 @@ func rawHTTPInputProperties() map[string]any {
 	}
 }
 
+// compactRawHTTPInputProperties returns the fields of rawHTTPInputProperties without
+// their descriptions, for the request objects nested in RawHTTP and RaceHTTP. They
+// stay inline because some gateways reject $ref; the text is sent once, not ten times.
+func compactRawHTTPInputProperties() map[string]any {
+	props := rawHTTPInputProperties()
+	for _, p := range props {
+		delete(p.(map[string]any), "description")
+	}
+	return props
+}
+
 func rawHTTPInputSchema() map[string]any {
 	return map[string]any{
 		"type":       "object",
-		"properties": rawHTTPInputProperties(),
+		"properties": compactRawHTTPInputProperties(),
 		"required":   []any{"url"},
 	}
 }
@@ -302,7 +333,7 @@ func wafDifferentialSchema() map[string]any {
 			"blocked_probe":   structuredRawHTTPInputSchema(),
 			"variants": map[string]any{
 				"type": "array", "maxItems": len(wire.DefaultWAFVariants),
-				"description": "optional bounded subset of compiled variants; default all applicable variants (compiled total <= 24)",
+				"description": "optional subset; default all applicable variants",
 				"items":       map[string]any{"type": "string", "enum": variants},
 			},
 		},
@@ -323,7 +354,7 @@ func desyncProbeSchema() map[string]any {
 			},
 			"variants": map[string]any{
 				"type": "array", "maxItems": len(wire.DefaultDesyncVariants),
-				"description": "bounded subset of compiled desync variants; default all six",
+				"description": "optional subset; default all six",
 				"items": map[string]any{"type": "string", "enum": []any{
 					wire.DesyncCLTE, wire.DesyncTECL, wire.DesyncTEObfVTab,
 					wire.DesyncTEObfTab, wire.DesyncTEObfSpaceCol, wire.DesyncDualCL,
@@ -348,6 +379,10 @@ func wireTaskID(ctx context.Context) string {
 }
 
 func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawHTTPRequest) error {
+	return validateWireRequestsFor(ctx, toolName, toolName, reqs)
+}
+
+func validateWireRequestsFor(ctx context.Context, toolName, auditTool string, reqs []wire.RawHTTPRequest) error {
 	for i, req := range reqs {
 		if strings.TrimSpace(req.URL) == "" {
 			return fmt.Errorf("request %d: url is required", i)
@@ -363,7 +398,7 @@ func validateWireRequests(ctx context.Context, toolName string, reqs []wire.RawH
 		if pol == nil {
 			return fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName)
 		}
-		if err := pol.CheckURL(ctx, req.URL); err != nil {
+		if err := sandboxCheckURL(ctx, pol, req.URL, auditTool); err != nil {
 			return fmt.Errorf("sandbox %s blocked: %w", toolName, err)
 		}
 	}
@@ -412,8 +447,95 @@ func reserveWireLogins(ctx context.Context, toolName string, times int, reqs ...
 }
 
 func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
+	return wirePolicyDialFor(ctx, toolName, toolName)
+}
+
+func wirePolicyDialFor(ctx context.Context, toolName, auditTool string) wire.DialContext {
 	_, scoped := intercept.TargetScopeFromContext(ctx)
+	proto := panelDialProtocol(auditTool)
 	return func(dctx context.Context, network, addr string) (net.Conn, error) {
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, wire.WrapLocalError(fmt.Errorf("invalid target %q: %w", addr, err))
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, wire.WrapLocalError(fmt.Errorf("invalid port %q", portStr))
+		}
+		dctx = inheritSandboxRunInfo(dctx, ctx)
+		pol := SandboxEgressPolicy(dctx)
+		if pol == nil {
+			pol = SandboxEgressPolicy(ctx)
+		}
+		if pol == nil {
+			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName))
+		}
+		targetHostPort := net.JoinHostPort(host, strconv.Itoa(port))
+		useSandboxProxy := SandboxTaskDialEnabled()
+
+		pinned, err := pol.ResolveAndCheckPort(dctx, host, port)
+		if err != nil {
+			if useSandboxProxy && errors.Is(err, sandbox.ErrEgressDNS) {
+				if _, ctxScoped := intercept.TargetScopeFromContext(dctx); scoped && !ctxScoped {
+					_, gateErr := intercept.PinnedDialerVia(toolName, true, nil)(dctx, network, targetHostPort)
+					pol.LogDecision(host, port, "", proto, "deny", 0)
+					return nil, wire.WrapLocalError(gateErr)
+				}
+				if !intercept.GateOn(dctx) && pol.AllowsDomainPort(host, port) {
+					conn, derr := SandboxTaskDial(dctx, auditTool, network, targetHostPort)
+					if derr != nil {
+						if errors.Is(derr, sandbox.ErrEgressDenied) {
+							return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, derr))
+						}
+						if errors.Is(derr, sandbox.ErrEgressDNS) || errors.Is(derr, sandbox.ErrPanelDialAuth) ||
+							errors.Is(derr, sandbox.ErrPanelDialUnavailable) || errors.Is(derr, sandbox.ErrRunnerUnavailable) ||
+							errors.Is(derr, sandbox.ErrMissingSandboxContext) || sandbox.TunnelFailed(derr) {
+							return nil, wire.WrapLocalError(derr)
+						}
+					}
+					return conn, derr
+				}
+			}
+			ipStr := ""
+			if pinned.IsValid() {
+				ipStr = pinned.String()
+			}
+			pol.LogDecision(host, port, ipStr, proto, sandbox.EgressDenyDecision(err), 0)
+			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, err))
+		}
+		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
+		pinnedAddr := net.JoinHostPort(pinned.String(), strconv.Itoa(port))
+
+		if useSandboxProxy {
+			// In ARTEX_SANDBOX=required mode with an egress-dial runner, every
+			// panel wire dial MUST exit through the task's artex-egress-<id>
+			// proxy via authenticated raw-TCP CONNECT (never directly from the
+			// panel network namespace). Target gate checks still run first via
+			// intercept.PinnedDialerVia, and the gate-approved IP is forwarded
+			// in X-Artex-Pinned-IP so artex-egress-<id> connects only to that
+			// exact verified address.
+			tunnelOpen := func(octx context.Context, netw, dialedAddr string) (net.Conn, error) {
+				return SandboxTaskDialPinned(octx, auditTool, netw, targetHostPort, extractPinnedIP(dialedAddr))
+			}
+			conn, derr := intercept.PinnedDialerVia(toolName, scoped, tunnelOpen)(dctx, network, pinnedAddr)
+			if derr != nil {
+				if _, blocked := intercept.IsTargetBlocked(derr); blocked {
+					pol.LogDecision(host, port, pinned.String(), proto, "deny", 0)
+					return nil, wire.WrapLocalError(derr)
+				}
+				if errors.Is(derr, sandbox.ErrEgressDenied) {
+					return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, derr))
+				}
+				if errors.Is(derr, sandbox.ErrEgressDNS) || errors.Is(derr, sandbox.ErrPanelDialAuth) ||
+					errors.Is(derr, sandbox.ErrPanelDialUnavailable) || errors.Is(derr, sandbox.ErrRunnerUnavailable) ||
+					errors.Is(derr, sandbox.ErrMissingSandboxContext) || sandbox.TunnelFailed(derr) {
+					return nil, wire.WrapLocalError(derr)
+				}
+				return nil, derr
+			}
+			return conn, nil
+		}
+
 		gateDial := intercept.PinnedDialer(toolName, scoped)
 		if proxy := WireUpstreamProxyFrom(dctx); proxy != "" {
 			open, err := traffic.ProxyDialer(proxy)
@@ -425,27 +547,18 @@ func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 			// through the proxy so the proxy never resolves the name itself.
 			gateDial = intercept.PinnedDialerVia(toolName, scoped, open)
 		}
-		host, portStr, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, wire.WrapLocalError(fmt.Errorf("invalid target %q: %w", addr, err))
+		conn, derr := gateDial(dctx, network, pinnedAddr)
+		if derr != nil {
+			decision := sandbox.EgressDecisionError
+			if _, blocked := intercept.IsTargetBlocked(derr); blocked {
+				decision = "deny"
+			} else if dctx.Err() != nil {
+				decision = sandbox.EgressDecisionCancelled
+			}
+			pol.LogDecision(host, port, pinned.String(), proto, decision, 0)
+			return nil, derr
 		}
-		port, err := strconv.Atoi(portStr)
-		if err != nil || port < 1 || port > 65535 {
-			return nil, wire.WrapLocalError(fmt.Errorf("invalid port %q", portStr))
-		}
-		pol := SandboxEgressPolicy(dctx)
-		if pol == nil {
-			pol = SandboxEgressPolicy(ctx)
-		}
-		if pol == nil {
-			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName))
-		}
-		pinned, err := pol.Check(dctx, host, port, strings.ToLower(toolName))
-		if err != nil {
-			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, err))
-		}
-		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
-		return gateDial(dctx, network, net.JoinHostPort(pinned.String(), strconv.Itoa(port)))
+		return wrapAuditedPanelConn(conn, pol, host, port, pinned.String(), proto), nil
 	}
 }
 
@@ -605,18 +718,15 @@ func wireJSONResult(out map[string]any, incomplete bool) actool.Result {
 func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: "RawHTTP",
-		Description: "Send 1..4 raw HTTP/1.1 requests without net/http normalization: header order, casing, duplicates " +
-			"(including duplicate Content-Length / Transfer-Encoding), ambiguous framing and exact body bytes are preserved. " +
-			"Use raw_wire for exact request bytes: they are never rejected or rewritten for framing, duplicate Content-Length, " +
-			"obfuscated header bytes (tab, \\u000b, \\u000c, spaces before ':') or custom line endings; url still selects and " +
-			"authorizes the connected host:port, and the raw bytes may carry any Host header for vhost/smuggling tests. " +
-			"Pass requests (1..4) to send a sequence back-to-back on one TCP/TLS connection (pipelining / keep-alive) and " +
-			"read the responses in order from that socket; for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. " +
-			"Alternatively pass desync_probe {carrier, smuggled, follower, smuggled_host, variants} to compile bounded HTTP/1.1 framing variants (cl_te, te_cl, te_obf_vtab, te_obf_tab, te_obf_space_colon, dual_cl) in Go, establish follower baseline on a clean connection, send carrier+smuggled then follower on one keep-alive socket pinned to carrier's URL, and report status/headers/skeleton deviations. Arbitrary Host headers (including non-DNS internal vhosts) are accepted on all three requests without changing the pinned socket; set smuggled_host when a candidate_vhosts internal host is present to force the smuggled Host header, and prefer a carrier route not held by a concurrent login mutation lease; every response is recorded in task traffic. " +
-			"Also pass waf_differential {benign_baseline, blocked_probe, variants} when a WAF keeps blocking a request with 403/406: Go compiles at most 24 deterministic RFC-conformant variants of blocked_probe (form-body charset ibm037/ibm500/utf-16be/utf-16le and Content-Type parameters, JSON \\uXXXX escapes on sensitive keys/values, legal chunked splitting/extensions without CL/TE disagreement, multipart quoted boundary and Content-Disposition case/OWS, query/body HPP duplication with benign value first/last), sends benign_baseline and blocked_probe as calibration then each variant on its own pinned connection, and reports matches_blocked/matches_benign plus bypass_candidates. Both URLs must share the same scheme://host:port and go through the task egress policy. Otherwise one request is sent. Follows no redirects and never uses " +
-			"the recording proxy; when the operator configured a Global Proxy, the validated target address is reached through " +
-			"that proxy. Validates every target through the task egress policy and records each raw request/response in task " +
-			"traffic; returns status/exchange_id/response for a single request or per-response summaries for a sequence.",
+		Description: "Send 1..4 raw HTTP/1.1 requests without net/http normalization: header order, casing, duplicates, " +
+			"ambiguous framing and exact body bytes are preserved. raw_wire may carry any Host header for vhost/smuggling tests. " +
+			"Pass requests to send a sequence on one connection (pipelining / keep-alive); for response-queue desync or internal vhost routing, send an ambiguous/obfuscated framing carrier followed by a normal witness request on the same socket, independent of other clients' traffic. " +
+			"Alternatively pass desync_probe to compile bounded HTTP/1.1 framing variants in Go, establish follower baseline on a clean connection, send carrier+smuggled then follower on one keep-alive socket pinned to carrier's URL, and report status/headers/skeleton deviations. Arbitrary Host headers (including non-DNS internal vhosts) are accepted on all three requests; set smuggled_host when a candidate_vhosts internal host is present, and prefer a carrier route not held by a concurrent login mutation lease. " +
+			"Also pass waf_differential when a WAF or ACL keeps blocking a request with 403/406: Go compiles at most 24 fixed encoding, proxy-header and path variants of blocked_probe, sends benign_baseline and blocked_probe as calibration then each variant on its own connection, and reports matches_blocked/matches_benign plus bypass_candidates. Both URLs must share scheme://host:port. " +
+			"Otherwise one request is sent. The fields of a nested request mean the same as at the top level. Follows no redirects and never uses " +
+			"the recording proxy; an operator's Global Proxy is used to reach the validated target address. Validates every " +
+			"target through the task egress policy and records each raw request/response in task traffic; returns " +
+			"status/exchange_id/response for a single request or per-response summaries for a sequence.",
 		Schema: func() map[string]any {
 			props := rawHTTPInputProperties()
 			props["requests"] = map[string]any{
@@ -641,18 +751,18 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			desyncActive := !in.DesyncProbe.isPlaceholder()
 			wafActive := !in.WAFDifferential.isPlaceholder()
 			requestsActive := rawHTTPRequestsActive(in.Requests)
-			topLevelActive := !in.isPlaceholder()
+			topLevelActive := in.hasTopLevelRequestFields()
 			if desyncActive {
 				if requestsActive || wafActive || topLevelActive {
 					return actool.Errorf("RawHTTP: pass either desync_probe or the top-level single/sequence fields, not both"), nil
 				}
-				return runRawHTTPDesync(ctx, input, in.DesyncProbe)
+				return runRawHTTPDesync(ctx, input, in.DesyncProbe, in.TimeoutMS)
 			}
 			if wafActive {
 				if requestsActive || topLevelActive {
 					return actool.Errorf("RawHTTP: pass either waf_differential or the top-level single/sequence fields, not both"), nil
 				}
-				return runRawHTTPWAF(ctx, input, in.WAFDifferential)
+				return runRawHTTPWAF(ctx, input, in.WAFDifferential, in.TimeoutMS)
 			}
 			if requestsActive {
 				if topLevelActive {
@@ -666,7 +776,11 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					if rawHTTPInputHasNestedModes(&r) {
 						return actool.Errorf(fmt.Sprintf("RawHTTP requests[%d] must be a leaf request (nested requests, desync_probe or waf_differential are not executed)", i)), nil
 					}
-					reqs = append(reqs, r.toRequest())
+					req := r.toRequest()
+					if req.TimeoutMS <= 0 && in.TimeoutMS > 0 {
+						req.TimeoutMS = in.TimeoutMS
+					}
+					reqs = append(reqs, req)
 				}
 				if err := validateWireRequests(ctx, "RawHTTP", reqs); err != nil {
 					return actool.Errorf(err.Error()), nil
@@ -787,51 +901,12 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			req.SendCheck = func() error {
 				return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
 			}
-			policyStart := captureWirePolicyStart(ctx)
-			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
-			if err != nil && len(res.RequestHead) == 0 {
-				if res.TransportError {
-					notifyWireTransportError(ctx, req)
-				}
-				return actool.Errorf(err.Error()), nil
-			}
-			failure := ""
-			if err != nil {
-				failure = err.Error()
-			} else if res.Error != "" {
-				failure = res.Error
-			}
-			if res.TransportError {
-				notifyWireTransportError(ctx, req)
-			}
-			var id string
-			var rerr error
-			if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
-				id, rerr = recordWireExchange(ctx, req, res, failure, policyStart)
-				if rerr == nil {
-					res.ExchangeID = id
-				}
-			}
-			out := rawHTTPResponseSummary(res, id)
-			if rerr != nil {
-				out["recording_error"] = rerr.Error()
-			}
-			if err != nil {
-				msg := err.Error()
-				if res.Error != "" {
-					msg = res.Error
-				}
-				out["error"] = msg
-			}
-			// Keep the diagnostic JSON, but mark failed/incomplete reads
-			// as errors so the post-tool baseline hook never credits a
-			// host with a completed read that did not happen.
-			return wireJSONResult(out, err != nil || res.Truncated || res.Error != ""), nil
+			return runRawHTTPSingle(ctx, req), nil
 		},
 	})
 }
 
-func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferentialInput) (actool.Result, error) {
+func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferentialInput, defaultTimeoutMS int) (actool.Result, error) {
 	if wd == nil || wd.BenignBaseline == nil || wd.BlockedProbe == nil {
 		return actool.Errorf("RawHTTP waf_differential requires benign_baseline and blocked_probe"), nil
 	}
@@ -840,13 +915,21 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	}
 	baseline := wd.BenignBaseline.toRequest()
 	blocked := wd.BlockedProbe.toRequest()
+	if defaultTimeoutMS > 0 {
+		if baseline.TimeoutMS <= 0 {
+			baseline.TimeoutMS = defaultTimeoutMS
+		}
+		if blocked.TimeoutMS <= 0 {
+			blocked.TimeoutMS = defaultTimeoutMS
+		}
+	}
 	if strings.TrimSpace(baseline.URL) == "" {
 		return actool.Errorf("RawHTTP waf_differential benign_baseline url is required"), nil
 	}
 	if strings.TrimSpace(blocked.URL) == "" {
 		return actool.Errorf("RawHTTP waf_differential blocked_probe url is required"), nil
 	}
-	if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{baseline, blocked}); err != nil {
+	if err := validateWireRequestsFor(ctx, "RawHTTP", "waf_differential", []wire.RawHTTPRequest{baseline, blocked}); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	if WireRecorderFrom(ctx) == nil {
@@ -862,9 +945,27 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		return actool.Errorf(err.Error()), nil
 	}
 	planned := make([]wire.RawHTTPRequest, 0, 2+len(compiled))
-	planned = append(planned, baseline)
-	for range 1 + len(compiled) {
-		planned = append(planned, blocked)
+	planned = append(planned, baseline, blocked)
+	// A variant can have a URL of its own. One that a URL rule refuses is left
+	// out, and the others still go.
+	probe.Variants = nil
+	notSent := map[string]string{}
+	for _, c := range compiled {
+		if c.Request.URL != baseline.URL && c.Request.URL != blocked.URL {
+			if err := validateWireRequestsFor(ctx, "RawHTTP", "waf_differential", []wire.RawHTTPRequest{c.Request}); err != nil {
+				notSent[c.Variant] = err.Error()
+				continue
+			}
+		}
+		probe.Variants = append(probe.Variants, c.Variant)
+		if c.Request.URL == baseline.URL && baseline.URL != blocked.URL {
+			planned = append(planned, c.Request)
+		} else {
+			planned = append(planned, blocked)
+		}
+	}
+	if len(probe.Variants) == 0 {
+		return actool.Errorf("RawHTTP waf_differential: every variant was refused: " + notSent[compiled[0].Variant]), nil
 	}
 	releaseLogins, err := reserveWireLogins(ctx, "RawHTTP", 1, planned...)
 	if err != nil {
@@ -880,7 +981,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
 	}
 	policyStart := captureWirePolicyStart(ctx)
-	res, runErr := wire.WAFDifferential(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
+	res, runErr := wire.WAFDifferential(ctx, probe, wirePolicyDialFor(ctx, "RawHTTP", "waf_differential"))
 
 	exchangeIDs := []string{}
 	var recordingErrors []string
@@ -937,6 +1038,9 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	}
 	if res.Aborted != "" {
 		out["aborted"] = res.Aborted
+	}
+	if len(notSent) > 0 {
+		out["not_sent"] = notSent
 	}
 	incomplete := runErr != nil || res.BenignBaseline.Truncated || res.BenignBaseline.Error != "" ||
 		res.BlockedProbe.Truncated || res.BlockedProbe.Error != ""
@@ -996,7 +1100,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	return wireJSONResult(out, incomplete), nil
 }
 
-func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProbeInput) (actool.Result, error) {
+func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProbeInput, defaultTimeoutMS int) (actool.Result, error) {
 	if dp == nil || dp.Carrier == nil || dp.Smuggled == nil || dp.Follower == nil {
 		return actool.Errorf("RawHTTP desync_probe requires carrier, smuggled and follower"), nil
 	}
@@ -1006,10 +1110,21 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	carrier := dp.Carrier.toRequest()
 	smuggled := dp.Smuggled.toRequest()
 	follower := dp.Follower.toRequest()
+	if defaultTimeoutMS > 0 {
+		if carrier.TimeoutMS <= 0 {
+			carrier.TimeoutMS = defaultTimeoutMS
+		}
+		if smuggled.TimeoutMS <= 0 {
+			smuggled.TimeoutMS = defaultTimeoutMS
+		}
+		if follower.TimeoutMS <= 0 {
+			follower.TimeoutMS = defaultTimeoutMS
+		}
+	}
 	if strings.TrimSpace(carrier.URL) == "" {
 		return actool.Errorf("RawHTTP desync_probe carrier url is required"), nil
 	}
-	if err := validateWireRequests(ctx, "RawHTTP", []wire.RawHTTPRequest{carrier}); err != nil {
+	if err := validateWireRequestsFor(ctx, "RawHTTP", "desync_probe", []wire.RawHTTPRequest{carrier}); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	if WireRecorderFrom(ctx) == nil {
@@ -1043,7 +1158,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	check := func() error { return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "") }
 	probe.SendCheck = check
 	policyStart := captureWirePolicyStart(ctx)
-	res, err := wire.DesyncProbe(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
+	res, err := wire.DesyncProbe(ctx, probe, wirePolicyDialFor(ctx, "RawHTTP", "desync_probe"))
 	if err != nil && len(res.Variants) == 0 && len(res.Baseline.ResponseHead) == 0 {
 		if res.Baseline.TransportError {
 			notifyWireTransportError(ctx, carrier)
@@ -1171,17 +1286,16 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			"request (TCP_NODELAY + TLS), writes every byte except the last, waits at a barrier and sends the final byte of " +
 			"all requests together; requests may target different endpoints/origins and may carry different Cookie/Authorization headers. " +
 			"h2_single_packet sends all requests as HTTP/2 streams on one TLS/H2 connection, initial frames without END_STREAM and final END_STREAM frames in one write; " +
-			"h2_single_packet requires one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). " +
-			"Use rounds (1..25, default 1) to repeat the barrier and optional between_rounds (one sequential request on a clean connection between barriers) to reset or switch session state; total wire requests per call are capped at 256. " +
+			"it requires one scheme://host:port and equal timeout_ms (raw_wire is accepted only in last_byte_h1 mode). " +
+			"Request objects take the RawHTTP fields with the same meaning and defaults: raw_wire holds exact request bytes, url always selects and authorizes the connected host:port. " +
+			"Use rounds to repeat the barrier and between_rounds to reset or switch session state. " +
 			"The result groups responses by (status, skeleton, header_fp, set_cookie_names) with count, temporal dispersion and exemplar exchange_ids, putting minority/atypical buckets first. " +
 			"Use when a session, authentication, balance or authorization state is written and checked in non-atomic steps (TOCTOU/race), " +
 			"or whenever concurrent requests must be released together: do NOT emulate a race with sequential curl or Python/Bash threads. " +
-			"For a short asymmetric read/write race, use an asymmetric fan-out in one requests call (for example 1-3 mutating requests plus 10-20 concurrent reads on the same barrier, up to 32), and re-establish or verify a valid session between bursts when a write alters session state. " +
-			"Example (same-session illustrative): {\"requests\":[{\"method\":\"GET\",\"url\":\"http://host:port/state\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}]},{\"method\":\"POST\",\"url\":\"http://host:port/action\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}],\"body\":\"...\"}],\"mode\":\"last_byte_h1\"}. " +
-			"Follows no redirects, never uses the " +
-			"recording proxy; when the operator configured a Global Proxy, the validated target addresses are reached through " +
-			"that proxy. Validates every request through the task egress policy, records each exchange in task traffic and " +
-			"returns a compact status/header/time summary.",
+			"For a short asymmetric read/write race, put for example 1-3 mutating requests plus 10-20 concurrent reads in one requests call, and re-establish or verify a valid session between bursts when a write alters session state. " +
+			"Example (one session): {\"requests\":[{\"method\":\"GET\",\"url\":\"http://host:port/state\",\"headers\":[{\"name\":\"Cookie\",\"value\":\"session=...\"}]},{\"method\":\"POST\",\"url\":\"http://host:port/action\",\"headers\":[...],\"body\":\"...\"}]}. " +
+			"Follows no redirects and never uses the recording proxy; an operator's Global Proxy is used to reach the validated " +
+			"target addresses. Validates every request through the task egress policy and records each exchange in task traffic.",
 		Schema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

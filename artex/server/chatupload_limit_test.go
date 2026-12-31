@@ -22,23 +22,50 @@ func TestChatUpload512MiBBoundary(t *testing.T) {
 	if maxChatUpload != 512<<20 {
 		t.Fatal("attachment limit must be 512 MiB")
 	}
+	if chatUploadMultipartOverhead != 1<<20 {
+		t.Fatal("multipart overhead must be 1 MiB")
+	}
+	if chatUploadParseMem != 32<<20 {
+		t.Fatal("multipart parse memory threshold must be 32 MiB")
+	}
+	if got := chatUploadLimitError(maxChatUpload); got != "files exceed the 512 MiB upload limit" {
+		t.Fatalf("unexpected 512 MiB size-limit error: %q", got)
+	}
+	// Exercise the exact boundary math, MaxBytesReader enforcement, and real
+	// multipart disk spilling + cleanup using a scaled 4 MiB upload cap and
+	// 1 MiB parse-memory threshold instead of streaming 2.63 GiB of zeros.
+	const (
+		testLimit    int64 = 4 << 20
+		testParseMem int64 = 1 << 20
+	)
+	wantLimitErr := chatUploadLimitError(testLimit)
 	cases := []struct {
 		name   string
 		sizes  []int64
 		status int
 	}{
-		{"above previous limit", []int64{129 << 20}, http.StatusOK},
-		{"exactly 512 MiB", []int64{512 << 20}, http.StatusOK},
-		{"single file over limit", []int64{(512 << 20) + 1}, http.StatusRequestEntityTooLarge},
-		{"combined files exactly at limit", []int64{256 << 20, 256 << 20}, http.StatusOK},
-		{"combined files over limit", []int64{256 << 20, (256 << 20) + 1}, http.StatusRequestEntityTooLarge},
-		{"request body over limit", []int64{(513 << 20) + 1}, http.StatusRequestEntityTooLarge},
+		{"above previous limit", []int64{(testLimit / 4) + (256 << 10)}, http.StatusOK},
+		{"exactly at limit", []int64{testLimit}, http.StatusOK},
+		{"single file over limit", []int64{testLimit + 1}, http.StatusRequestEntityTooLarge},
+		{"combined files exactly at limit", []int64{testLimit / 2, testLimit / 2}, http.StatusOK},
+		{"combined files over limit", []int64{testLimit / 2, (testLimit / 2) + 1}, http.StatusRequestEntityTooLarge},
+		{"request body over limit", []int64{testLimit + chatUploadMultipartOverhead + 1}, http.StatusRequestEntityTooLarge},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			workDir := t.TempDir()
 			spillDir := t.TempDir()
 			t.Setenv("TMPDIR", spillDir)
+			t.Setenv("TMP", spillDir)
+			t.Setenv("TEMP", spillDir)
+			spilled := false
+			prevHook := chatBeforeSaveHook
+			chatBeforeSaveHook = func() {
+				if entries, err := os.ReadDir(spillDir); err == nil && len(entries) > 0 {
+					spilled = true
+				}
+			}
+			defer func() { chatBeforeSaveHook = prevHook }()
 			body, writer := io.Pipe()
 			form := multipart.NewWriter(writer)
 			done := make(chan error, 1)
@@ -62,7 +89,7 @@ func TestChatUpload512MiBBoundary(t *testing.T) {
 			req.Header.Set("Content-Type", form.FormDataContentType())
 			rec := httptest.NewRecorder()
 			srv := &Server{m: &Manager{dir: workDir}}
-			srv.chatUpload(rec, req)
+			srv.chatUploadWithLimit(rec, req, testLimit, testParseMem)
 			body.Close()
 			writeErr := <-done
 			if rec.Code != tc.status {
@@ -71,6 +98,9 @@ func TestChatUpload512MiBBoundary(t *testing.T) {
 			if tc.status == http.StatusOK {
 				if writeErr != nil {
 					t.Fatal(writeErr)
+				}
+				if !spilled {
+					t.Fatal("expected ParseMultipartForm to spill uploaded files to spillDir")
 				}
 				var reply struct {
 					Attachments []chatAttachment `json:"attachments"`
@@ -94,8 +124,8 @@ func TestChatUpload512MiBBoundary(t *testing.T) {
 				if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
 					t.Fatal(err)
 				}
-				if reply.Error != "files exceed the 512 MiB upload limit" {
-					t.Fatalf("unexpected size-limit error: %q", reply.Error)
+				if reply.Error != wantLimitErr {
+					t.Fatalf("unexpected size-limit error: %q, want %q", reply.Error, wantLimitErr)
 				}
 				files, err := os.ReadDir(filepath.Join(workDir, "drafts", "boundary-test", "uploads"))
 				if err != nil || len(files) != 0 {

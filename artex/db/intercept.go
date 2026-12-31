@@ -197,9 +197,18 @@ func (d *DB) CountPendingIntercepts(ctx context.Context) (int64, error) {
 
 // GetInterceptPending returns one pending record (nil if absent).
 func (d *DB) GetInterceptPending(id int64) (*InterceptPending, error) {
+	return d.GetInterceptPendingContext(context.Background(), id)
+}
+
+// GetInterceptPendingContext is GetInterceptPending honoring ctx cancellation
+// and deadlines.
+func (d *DB) GetInterceptPendingContext(ctx context.Context, id int64) (*InterceptPending, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var p InterceptPending
 	err := scanInterceptPending(
-		d.QueryRow(`SELECT `+interceptPendingCols+` FROM intercept_pending WHERE id=$1`, id),
+		d.QueryRowContext(ctx, `SELECT `+interceptPendingCols+` FROM intercept_pending WHERE id=$1`, id),
 		&p,
 	)
 	if err == sql.ErrNoRows {

@@ -13,6 +13,7 @@ import (
 )
 
 func TestAffinityInputCompatibility(t *testing.T) {
+	t.Parallel()
 	ptr := func(s string) *string { return &s }
 	stored := &db.LLMProfile{SessionHeaderKey: "X-Old", Options: llmpolicy.Options{SessionHeaderMode: "custom", SessionRecoveryMode: "off", PromptCacheKeyMode: "off"}}
 	cases := []struct {

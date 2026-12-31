@@ -67,13 +67,30 @@ esac; done; echo artex-probe:blocked` }}
       (list "PYTHONDONTWRITEBYTECODE" "^1$") (list "PYTHONNOUSERSITE" "^1$")
       (list "HTTP_PROXY" $http) (list "HTTPS_PROXY" $http) (list "ALL_PROXY" $socks) (list "NO_PROXY" $noProxy)
       (list "http_proxy" $http) (list "https_proxy" $http) (list "all_proxy" $socks) (list "no_proxy" $noProxy) }}
-{{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" "ARTEX_DENY_RULES" }}
+{{- $proxyEnv := list "ARTEX_TASK_ID" "ARTEX_SCOPE_DOMAINS" "ARTEX_SCOPE_CIDRS" "ARTEX_PROXY_PORT" "ARTEX_SOCKS_PORT" "ARTEX_EGRESS_LOG_PATH" "ARTEX_NEVER_CIDRS" "ARTEX_DENY_RULES" "ARTEX_PANEL_DIAL_PORT" "ARTEX_PANEL_DIAL_TOKEN" }}
 {{- $capture := .Values.panel.recordingProxy.enabled }}
 {{- $captureUpstream := printf "%s-panel:8788" $full }}
 {{- $proxyCaptureEnv := concat $proxyEnv (list "ARTEX_CAPTURE_UPSTREAM" "ARTEX_CAPTURE_TOKEN" "ARTEX_CAPTURE_DIRECT_PORT") }}
 {{- $panelSel := dict "app.kubernetes.io/name" .Chart.Name "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "panel" }}
 {{- $defaultToleration := "has(t.key) && t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.effect) && t.effect == 'NoExecute'" }}
 {{- $taskLabels := "{'artex.managed_by': 'artex-runner', 'artex.task_hash': %s.substring(8, 40), 'artex.component': %s.startsWith('artex-w-') ? 'worker' : 'egress-proxy'}" }}
+{{- $podLabels := printf $taskLabels "object.metadata.name" "object.metadata.name" }}
+{{- $heavy := .Values.sandbox.worker.heavyMemoryMiB | int64 }}
+{{- $standard := .Values.sandbox.worker.memoryLimit }}
+{{- $request := .Values.sandbox.worker.heavyMemoryRequestMiB | default 128 | int64 }}
+{{- if and (ne $request 128) (gt $request $heavy) }}
+{{- fail "sandbox.worker.heavyMemoryRequestMiB cannot exceed the enabled heavyMemoryMiB" }}
+{{- end }}
+{{- if $heavy }}
+{{- if not (regexMatch "^[1-9][0-9]{0,4}(Mi|Gi)$" $standard) }}
+{{- fail "sandbox.worker.memoryLimit must use whole Mi or Gi when heavyMemoryMiB is enabled" }}
+{{- end }}
+{{- $mib := mul (regexFind "^[0-9]+" $standard | int64) (ternary 1024 1 (hasSuffix "Gi" $standard)) }}
+{{- if or (lt $mib 128) (ge $mib $heavy) }}
+{{- fail "sandbox.worker.memoryLimit must be at least 128Mi and below heavyMemoryMiB" }}
+{{- end }}
+{{- $podLabels = printf "(variables.isHeavy ? %s, 'artex.worker_memory_profile': 'heavy'} : %s)" (trimSuffix "}" $podLabels) $podLabels }}
+{{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -94,6 +111,10 @@ spec:
   variables:
     - name: isWorker
       expression: "object.metadata.name.startsWith('artex-w-')"
+    {{- if $heavy }}
+    - name: isHeavy
+      expression: "variables.isWorker && has(object.metadata.labels) && 'artex.worker_memory_profile' in object.metadata.labels"
+    {{- end }}
     - name: c
       expression: "object.spec.containers[0]"
     - name: workerVolumes
@@ -122,8 +143,8 @@ spec:
   validations:
     - expression: {{ printf "object.metadata.name.matches('%s')" $podName | quote }}
       message: task pods are named artex-<w|p>-<task hash>-<generation>
-    - expression: {{ printf "has(object.metadata.labels) && object.metadata.labels == %s" (printf $taskLabels "object.metadata.name" "object.metadata.name") | quote }}
-      message: task pod labels are exactly artex.managed_by, artex.task_hash and artex.component of this pod
+    - expression: {{ printf "has(object.metadata.labels) && object.metadata.labels == %s" $podLabels | quote }}
+      message: task pods carry only their exact management, task, component and applicable worker profile labels
     # kubernetes.io/limit-ranger is added by the LimitRanger admission plugin.
     - expression: "has(object.metadata.annotations) && 'artex.task' in object.metadata.annotations && object.metadata.annotations.all(k, k in (variables.isWorker ? variables.workerAnnotations : variables.proxyAnnotations)) && (!('artex.landlock' in object.metadata.annotations) || object.metadata.annotations['artex.landlock'] in ['enforce', 'required', 'off']){{ if $capture }} && (!('artex.capture_ca' in object.metadata.annotations) || object.metadata.annotations['artex.capture_ca'] == '1'){{ end }}"
       message: task pod annotations are artex.task on both pods, artex.landlock (enforce, required or off){{ if $capture }} and artex.capture_ca (1){{ end }} on the worker, artex.scope_hash on the proxy, plus kubernetes.io/limit-ranger
@@ -152,11 +173,11 @@ spec:
     # the pod's; the scope (the task's allowlist) is per task, so only its
     # characters are checked.
     {{- if $capture }}
-    - expression: {{ printf "variables.isWorker || (has(variables.c.env) && variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && (variables.c.env.map(e, e.name) == variables.proxyEnv || (variables.c.env.map(e, e.name) == variables.proxyCaptureEnv && variables.c.env[8].value == '%s' && variables.c.env[9].value.matches('^[A-Za-z0-9_-]{1,256}$') && variables.c.env[10].value == '3129')) && variables.c.env[0].value == object.metadata.annotations['artex.task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,=-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')" $captureUpstream | quote }}
-      message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080, /audit/egress.jsonl, ARTEX_NEVER_CIDRS, ARTEX_DENY_RULES, plus capture upstream/token/direct port when chained)
+    - expression: {{ printf "variables.isWorker || (has(variables.c.env) && variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && (variables.c.env.map(e, e.name) == variables.proxyEnv || (variables.c.env.map(e, e.name) == variables.proxyCaptureEnv && variables.c.env[10].value == '%s' && variables.c.env[11].value.matches('^[A-Za-z0-9_-]{1,256}$') && variables.c.env[12].value == '3129')) && variables.c.env[0].value == object.metadata.annotations['artex.task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,=:-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches(r'^[0-9a-f.:/,\\[\\]]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl' && variables.c.env[8].value == '3130' && variables.c.env[9].value.matches('^[0-9a-f]{32,128}$'))" $captureUpstream | quote }}
+      message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080/3130, /audit/egress.jsonl, ARTEX_NEVER_CIDRS, ARTEX_DENY_RULES, ARTEX_PANEL_DIAL_TOKEN, plus capture upstream/token/direct port when chained)
     {{- else }}
-    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.proxyEnv &&variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && variables.c.env[0].value == object.metadata.annotations['artex.task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,=-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')"
-      message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080, /audit/egress.jsonl, ARTEX_NEVER_CIDRS, ARTEX_DENY_RULES)
+    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.proxyEnv && variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && variables.c.env[0].value == object.metadata.annotations['artex.task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,=:-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches(r'^[0-9a-f.:/,\\[\\]]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl' && variables.c.env[8].value == '3130' && variables.c.env[9].value.matches('^[0-9a-f]{32,128}$'))"
+      message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080/3130, /audit/egress.jsonl, ARTEX_NEVER_CIDRS, ARTEX_DENY_RULES, ARTEX_PANEL_DIAL_TOKEN)
     {{- end }}
     - expression: "variables.isWorker || variables.c.env.exists(e, e.name == 'ARTEX_NEVER_CIDRS' && has(e.value) && e.value == variables.never)"
       message: the egress proxy's ARTEX_NEVER_CIDRS is the list the chart computes from the same values (the kubernetes Service IP must lie in networkPolicy.apiServerCIDRs or sandbox.clusterCIDRs)
@@ -168,8 +189,17 @@ spec:
     - expression: "!has(variables.c.livenessProbe) && !has(variables.c.startupProbe) && !has(variables.c.lifecycle) && (!has(variables.c.readinessProbe) || (!variables.isWorker && has(variables.c.readinessProbe.tcpSocket) && !has(variables.c.readinessProbe.tcpSocket.host)))"
       message: no liveness or startup probes or lifecycle hooks; only the proxy has a tcpSocket readiness probe, without a host
     # dyn(): the type checker does not model quantity maps (runtime is unaffected).
-    - expression: {{ printf "has(variables.c.resources) && !has(variables.c.resources.claims) && has(dyn(variables.c.resources).limits) && dyn(variables.c.resources).limits.all(k, k in ['cpu', 'memory', 'ephemeral-storage']) && (!has(dyn(variables.c.resources).requests) || dyn(variables.c.resources).requests.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])) && 'cpu' in dyn(variables.c.resources).limits && 'memory' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['cpu']).compareTo(quantity(variables.isWorker ? '%s' : '500m')) <= 0 && quantity(dyn(variables.c.resources).limits['memory']).compareTo(quantity(variables.isWorker ? '%s' : '256Mi')) <= 0 && (!variables.isWorker || ('ephemeral-storage' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['ephemeral-storage']).compareTo(quantity('1Gi')) <= 0))" .Values.sandbox.worker.cpuLimit .Values.sandbox.worker.memoryLimit | quote }}
-      message: CPU and memory limits are set and within the worker (or proxy) limits; the worker's ephemeral storage is at most 1Gi; no other resources (devices) and no resource claims
+    - expression: {{ printf "has(variables.c.resources) && !has(variables.c.resources.claims) && has(dyn(variables.c.resources).limits) && dyn(variables.c.resources).limits.all(k, k in ['cpu', 'memory', 'ephemeral-storage']) && (!has(dyn(variables.c.resources).requests) || dyn(variables.c.resources).requests.all(k, k in ['cpu', 'memory', 'ephemeral-storage'])) && 'cpu' in dyn(variables.c.resources).limits && 'memory' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['cpu']).compareTo(quantity(variables.isWorker ? '%s' : '500m')) <= 0 && (!variables.isWorker || ('ephemeral-storage' in dyn(variables.c.resources).limits && quantity(dyn(variables.c.resources).limits['ephemeral-storage']).compareTo(quantity('1Gi')) <= 0))" .Values.sandbox.worker.cpuLimit | quote }}
+      message: task pods must set CPU and memory limits, respect CPU and storage caps and use no other resources or claims
+    - expression: >-
+        {{- if $heavy }}
+        variables.isHeavy ?
+          (has(dyn(variables.c.resources).requests) && 'memory' in dyn(variables.c.resources).requests &&
+           quantity(dyn(variables.c.resources).requests['memory']).compareTo(quantity('{{ $request }}Mi')) == 0 &&
+           quantity(dyn(variables.c.resources).limits['memory']).compareTo(quantity('{{ $heavy }}Mi')) == 0) :
+        {{- end }}
+        quantity(dyn(variables.c.resources).limits['memory']).compareTo(quantity(variables.isWorker ? '{{ $standard }}' : '256Mi')) <= 0
+      message: memory must match the worker profile or stay within the proxy limit
     - expression: "has(object.spec.dnsPolicy) && (variables.isWorker ? (object.spec.dnsPolicy == 'None' && has(object.spec.dnsConfig) && has(object.spec.dnsConfig.nameservers) && object.spec.dnsConfig.nameservers == ['127.0.0.1'] && !has(object.spec.dnsConfig.searches) && !has(object.spec.dnsConfig.options)) : (object.spec.dnsPolicy == 'ClusterFirst' && has(object.spec.dnsConfig) && !has(object.spec.dnsConfig.nameservers) && !has(object.spec.dnsConfig.searches) && has(object.spec.dnsConfig.options) && size(object.spec.dnsConfig.options) == 1 && object.spec.dnsConfig.options[0].name == 'ndots' && has(object.spec.dnsConfig.options[0].value) && object.spec.dnsConfig.options[0].value == '1'))"
       message: the worker resolves nothing (nameserver 127.0.0.1); the proxy uses cluster DNS with only the option ndots:1
     - expression: "!has(object.spec.imagePullSecrets) && !has(object.spec.hostname) && !has(object.spec.subdomain) && !has(object.spec.hostAliases) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)"
@@ -269,8 +299,8 @@ spec:
     - name: runner
       expression: {{ printf "request.userInfo.username == '%s'" $user | quote }}
   validations:
-    - expression: "object.spec.type == 'ClusterIP' && (!has(object.spec.clusterIP) || object.spec.clusterIP != 'None') && !has(object.spec.externalIPs) && has(object.spec.selector) && object.spec.selector == object.metadata.labels && object.spec.ports.all(p, p.protocol == 'TCP' && p.port in [3128, 1080] && (!has(p.targetPort) || p.targetPort == p.port))"
-      message: a proxy service is a ClusterIP service on 3128/1080 selecting exactly its task's proxy pod
+    - expression: "object.spec.type == 'ClusterIP' && (!has(object.spec.clusterIP) || object.spec.clusterIP != 'None') && !has(object.spec.externalIPs) && has(object.spec.selector) && object.spec.selector == object.metadata.labels && object.spec.ports.all(p, p.protocol == 'TCP' && p.port in [3128, 1080, 3130] && (!has(p.targetPort) || p.targetPort == p.port))"
+      message: a proxy service is a ClusterIP service on 3128/1080/3130 selecting exactly its task's proxy pod
 ---
 # The backend's two shapes: the worker reaches only its proxy; the proxy is
 # reached only by its worker and reaches cluster DNS and address blocks. Every
@@ -309,10 +339,8 @@ spec:
       expression: {{ printf "{'kubernetes.io/metadata.name': '%s'}" .Values.sandbox.dns.namespace | quote }}
     - name: dnsPods
       expression: {{ include "artex.celMap" .Values.sandbox.dns.podLabels | quote }}
-    {{- if $capture }}
     - name: panelSel
       expression: {{ include "artex.celMap" $panelSel | quote }}
-    {{- end }}
     # The proxy's address blocks per egress rule, parsed once with their
     # excepts, and split by what they can meet: the IPv4 ones, the IPv6 ones,
     # and the IPv6 ones that overlap the NAT64 prefix 64:ff9b::/96.
@@ -336,13 +364,13 @@ spec:
     # A rule without ports allows every port, as one without peers allows
     # every peer: a peer or port list that is checked must not be empty.
     {{- if $capture }}
-    - expression: "!has(object.spec.ingress) || object.spec.ingress.all(r, !variables.isWorker && has(r.from) && size(r.from) > 0 && ((r.from.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.workerSel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port in variables.proxyPorts && !has(q.endPort))) || (r.from.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.panelSel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port == 3129 && !has(q.endPort)))))"
-      message: only the task's worker (3128/1080) or the panel recording proxy (3129) may reach its proxy; nothing reaches a worker
+    - expression: "!has(object.spec.ingress) || object.spec.ingress.all(r, !variables.isWorker && has(r.from) && size(r.from) > 0 && ((r.from.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.workerSel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port in variables.proxyPorts && !has(q.endPort))) || (r.from.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.panelSel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port in [3129, 3130] && !has(q.endPort)))))"
+      message: only the task's worker (3128/1080) or the panel (3129/3130) may reach its proxy; nothing reaches a worker
     - expression: "has(object.spec.egress) && object.spec.egress.all(r, has(r.to) && size(r.to) > 0 && (variables.isWorker ? (r.to.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.proxySel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port in variables.proxyPorts && !has(q.endPort))) : (r.to.all(p, has(p.namespaceSelector) && !has(p.namespaceSelector.matchExpressions) && has(p.namespaceSelector.matchLabels) && p.namespaceSelector.matchLabels == variables.dns && has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.dnsPods && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.port == 53 && !has(q.endPort))) || (r.to.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.panelSel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port == 8788 && !has(q.endPort))) || r.to.all(p, has(p.ipBlock) && !has(p.podSelector) && !has(p.namespaceSelector))))"
       message: the worker reaches only its proxy on 3128/1080; the proxy reaches the DNS pods on 53, the panel recording proxy on 8788, and address blocks
     {{- else }}
-    - expression: "!has(object.spec.ingress) || object.spec.ingress.all(r, !variables.isWorker && has(r.from) && size(r.from) > 0 && r.from.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.workerSel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port in variables.proxyPorts && !has(q.endPort)))"
-      message: only the task's worker may reach its proxy, on 3128/1080; nothing reaches a worker
+    - expression: "!has(object.spec.ingress) || object.spec.ingress.all(r, !variables.isWorker && has(r.from) && size(r.from) > 0 && ((r.from.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.workerSel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port in variables.proxyPorts && !has(q.endPort))) || (r.from.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.panelSel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port == 3130 && !has(q.endPort)))))"
+      message: only the task's worker (3128/1080) or the panel (3130) may reach its proxy; nothing reaches a worker
     - expression: "has(object.spec.egress) && object.spec.egress.all(r, has(r.to) && size(r.to) > 0 && (variables.isWorker ? (r.to.all(p, has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.proxySel && !has(p.namespaceSelector) && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.protocol == 'TCP' && q.port in variables.proxyPorts && !has(q.endPort))) : (r.to.all(p, has(p.namespaceSelector) && !has(p.namespaceSelector.matchExpressions) && has(p.namespaceSelector.matchLabels) && p.namespaceSelector.matchLabels == variables.dns && has(p.podSelector) && !has(p.podSelector.matchExpressions) && has(p.podSelector.matchLabels) && p.podSelector.matchLabels == variables.dnsPods && !has(p.ipBlock)) && has(r.ports) && size(r.ports) > 0 && r.ports.all(q, q.port == 53 && !has(q.endPort))) || r.to.all(p, has(p.ipBlock) && !has(p.podSelector) && !has(p.namespaceSelector))))"
       message: the worker reaches only its proxy on 3128/1080; the proxy reaches the DNS pods on 53 and address blocks
     {{- end }}

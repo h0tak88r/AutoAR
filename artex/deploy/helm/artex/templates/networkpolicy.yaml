@@ -200,6 +200,14 @@ spec:
       ports:
         - protocol: TCP
           port: 8789
+    - to:
+        - podSelector:
+            matchLabels:
+              artex.managed_by: artex-runner
+              artex.component: egress-proxy
+      ports:
+        - protocol: TCP
+          port: 3130
     {{- if .Values.panel.recordingProxy.enabled }}
     - to:
         - podSelector:

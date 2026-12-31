@@ -153,6 +153,7 @@ func TestLLMModelsListsThroughNAT64Address(t *testing.T) {
 // 6to4 address, what it gets as a bare IPv4 address: private, loopback and
 // shared ranges are allowed, link-local, metadata and reserved ones never.
 func TestLLMModelsPrivateEndpointListCoversEmbeddedIPv4(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	for _, tc := range []struct {
 		addr, what  string

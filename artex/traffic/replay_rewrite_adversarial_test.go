@@ -25,6 +25,7 @@ func advHeaderValue(hs []ReplayHeader, name string) string {
 // The internal header is stripped whatever its casing and however many
 // occurrences are sent, and it never bypasses rules without a live nonce.
 func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var seen []string
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +37,7 @@ func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "applied"},
@@ -49,7 +50,7 @@ func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
 	h := http.Header{}
 	h[replayNonceHeader] = []string{"aaaa", "bbbb"}
 	h["x-artex-replay-nonce"] = []string{"cccc"}
-	resp, _ := sendThrough(t, tr, proxyURL, http.MethodGet, target.URL+"/dup", "", h)
+	resp, _ := sendThrough(t, tr, tr.PanelProxyURL(), http.MethodGet, target.URL+"/dup", "", h)
 
 	mu.Lock()
 	got := append([]string{}, seen...)
@@ -77,6 +78,7 @@ func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
 // A nonce is single use, and takeReplayNonce refuses to return a value when
 // more than one occurrence is present.
 func TestAdversarialReplayNonceRegistrySingleUse(t *testing.T) {
+	t.Parallel()
 	n, err := registerReplayNonce()
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +197,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 
-	tr, _, pxy := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "applied"},
@@ -235,7 +237,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 	}
 
 	// A plain request after the bypass is still rewritten: the marker is per flow.
-	resp, _ := sendThrough(t, tr, pxy, http.MethodGet, target.URL+"/after", "", nil)
+	resp, _ := sendThrough(t, tr, tr.PanelProxyURL(), http.MethodGet, target.URL+"/after", "", nil)
 	if resp.Header.Get("X-Seen-Rule") != "applied" {
 		t.Fatalf("normal request after a bypass was not rewritten: %v", resp.Header)
 	}
@@ -249,6 +251,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 // An SSE response is bypassed by default and rewritten when opted in: the
 // stream phase is the path the plain response test cannot reach.
 func TestAdversarialReplayBypassCoversSSE(t *testing.T) {
+	t.Parallel()
 	tr, _, _ := startProxy(t)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

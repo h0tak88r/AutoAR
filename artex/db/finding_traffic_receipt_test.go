@@ -7,6 +7,7 @@ import (
 )
 
 func TestCallbackReceiptIsStatusOnCallbackPath(t *testing.T) {
+	t.Parallel()
 	if !CallbackReceipt("https://target.example/callback", 201) {
 		t.Fatal("201 on /callback is a receipt")
 	}

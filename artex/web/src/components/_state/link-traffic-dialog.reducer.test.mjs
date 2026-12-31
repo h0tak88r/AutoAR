@@ -12,8 +12,3 @@ test("a query edit returns to page 1; the same query on page 1 keeps the state",
   assert.equal(s.pagination.page, 1);
   assert.equal(reduce([{ type: "queryChanged", query: "sqli" }], s), s);
 });
-
-test("starting a load clears the previous error", () => {
-  const failed = reduce([{ type: "loadFailed", error: "offline" }]);
-  assert.equal(reduce([{ type: "list/loadStarted" }], failed).error, "");
-});

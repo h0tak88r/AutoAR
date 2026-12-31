@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
-	"github.com/Autumn-27/artex/internal/testnet"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -29,9 +28,9 @@ func startProxy(t *testing.T, extra ...mproxy.Addon) (*Traffic, *sink, string) {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 	tr, err := Open(t.TempDir(), addr)
 	if err != nil {
+		_ = ln.Close()
 		t.Fatal(err)
 	}
 	s := tr.proxy.Addons[0].(*sink)
@@ -39,7 +38,7 @@ func startProxy(t *testing.T, extra ...mproxy.Addon) (*Traffic, *sink, string) {
 		tr.proxy.AddAddon(a)
 	}
 	stopped := make(chan error, 1)
-	go func() { stopped <- tr.Start() }()
+	go func() { stopped <- tr.proxy.Serve(ln) }()
 	t.Cleanup(func() {
 		if err := tr.Close(); err != nil {
 			t.Errorf("close recording proxy: %v", err)
@@ -53,7 +52,6 @@ func startProxy(t *testing.T, extra ...mproxy.Addon) (*Traffic, *sink, string) {
 			t.Errorf("recording proxy on %s still running after Close", addr)
 		}
 	})
-	testnet.WaitListening(t, addr)
 	return tr, s, "http://" + addr
 }
 
@@ -167,8 +165,8 @@ func TestBashPacingThroughProxy(t *testing.T) {
 
 	p := &probe{}
 	tr, s, proxyURL := startProxy(t, p)
-	bash := proxyClient(t, tr, egress.MarkProxyURL(proxyURL))
-	plain := proxyClient(t, tr, proxyURL)
+	bash := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", true))
+	plain := proxyClient(t, tr, tr.PanelProxyURL())
 
 	start := time.Now()
 	for range 3 {
@@ -239,7 +237,7 @@ func TestBashPacingOff(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
 	tr, _, proxyURL := startProxy(t)
-	bash := proxyClient(t, tr, egress.MarkProxyURL(proxyURL))
+	bash := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", true))
 	for range 3 {
 		get(t, bash, srv.URL+"/")
 	}

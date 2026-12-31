@@ -158,6 +158,7 @@ func TestLeaseStatusAndWaitForLeaseTableDriven(t *testing.T) {
 }
 
 func TestLeaseStatusAndWaitReportHolderSummary(t *testing.T) {
+	t.Parallel()
 	g := intercept.NewStatefulTargetGuard()
 	holderCtx := intercept.WithStatefulActorSummary(intercept.WithStatefulGuard(context.Background(), g), "42", 1688, "Run kernel exploit")
 	acq := g.WaitForMutationLease(holderCtx, "42", "api.lab.local", 1688, time.Second, 5*time.Millisecond)
@@ -208,6 +209,7 @@ func TestLeaseStatusAndWaitReportHolderSummary(t *testing.T) {
 }
 
 func TestLeaseToolsSeededForPlannerAndWorkerAndPolicies(t *testing.T) {
+	t.Parallel()
 	ts := NewToolSet(nil, "")
 	for _, toolName := range []string{"lease_status", "wait_for_lease"} {
 		if !toolNameSet(ts.PlannerTools())[toolName] {

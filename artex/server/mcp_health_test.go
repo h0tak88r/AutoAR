@@ -80,6 +80,7 @@ func stubCoreTool(name, desc string) actool.CoreTool {
 }
 
 func TestSyncMCPToolCacheUpdatesWhenChanged(t *testing.T) {
+	t.Parallel()
 	var savedID int64
 	var savedTools []db.MCPTool
 	saveCalls := 0
@@ -124,6 +125,7 @@ func TestSyncMCPToolCacheUpdatesWhenChanged(t *testing.T) {
 }
 
 func TestUnconfiguredStdioMCPHandlingAndStatus(t *testing.T) {
+	t.Parallel()
 	noProfileErr := fmt.Errorf("%w: stdio MCP %q has no administrator runtime profile", sandbox.ErrBadRequest, "darknet-mcp")
 	m := &db.MCPServer{ID: 12, Name: "darknet-mcp", Transport: "stdio", Enabled: true}
 

@@ -13,6 +13,7 @@ import (
 // The connection test must send a bare chat request. Models given the SDK's
 // background-task tools answered the test by calling TaskOutput instead of OK (#526).
 func TestConnectionSendsNoTools(t *testing.T) {
+	t.Parallel()
 	var body []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ = io.ReadAll(r.Body)
@@ -42,6 +43,7 @@ func TestConnectionSendsNoTools(t *testing.T) {
 // text) or finish_reason="tool_calls", or whitespace-only content, must fail
 // TestConnection instead of reporting Connected.
 func TestConnectionRejectsToolCallsAndWhitespaceReplies(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		stream     bool

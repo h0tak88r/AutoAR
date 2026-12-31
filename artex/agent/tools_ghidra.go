@@ -25,9 +25,10 @@ import (
 const (
 	ghidraMaxToolBytes   = 96 << 10
 	ghidraMaxFilterBytes = 256
-	ghidraPollTimeout    = 90 * time.Second
 	ghidraMaxOwnedJobs   = 1024
 )
+
+var ghidraPollTimeout = 90 * time.Second
 
 func validateGhidraFilter(name, v string) (string, error) {
 	v = strings.TrimSpace(v)
@@ -78,8 +79,9 @@ var ghidraOwners struct {
 }
 
 type ghidraJobOwner struct {
-	starter int64          // the task whose upload started the job, 0 when unknown
-	tasks   map[int64]bool // every task that uploaded this binary, 0 for a run without a task
+	starter    int64          // the task whose upload started the job, 0 when unknown or non-task
+	starterSet bool           // true once any non-cached upload recorded the starter
+	tasks      map[int64]bool // every task that uploaded this binary, 0 for a run without a task
 }
 
 // recordGhidraUpload notes the answer to an upload of taskID.
@@ -90,13 +92,15 @@ func recordGhidraUpload(taskID int64, res json.RawMessage) {
 		ReusedJobID string `json:"reused_job_id"`
 	}
 	err := json.Unmarshal(res, &up)
-	started := err == nil && !up.CacheHit && up.ReusedJobID == ""
+	jobID := strings.TrimSpace(up.JobID)
+	reusedID := strings.TrimSpace(up.ReusedJobID)
+	started := err == nil && !up.CacheHit && reusedID == ""
 	ghidraOwners.Lock()
 	defer ghidraOwners.Unlock()
 	if ghidraOwners.jobs == nil {
 		ghidraOwners.jobs = map[string]*ghidraJobOwner{}
 	}
-	for _, id := range []string{up.JobID, up.ReusedJobID} {
+	for _, id := range []string{jobID, reusedID} {
 		if id == "" {
 			continue
 		}
@@ -109,8 +113,9 @@ func recordGhidraUpload(taskID int64, res json.RawMessage) {
 			job = &ghidraJobOwner{tasks: map[int64]bool{}}
 			ghidraOwners.jobs[id] = job
 		}
-		if started && job.starter == 0 {
+		if started && !job.starterSet {
 			job.starter = taskID
+			job.starterSet = true
 		}
 		job.tasks[taskID] = true
 	}
@@ -195,9 +200,9 @@ func writeToolTC(name, desc string, schema map[string]any, run func(context.Cont
 func (t *ToolSet) ghidraAnalyze() actool.CoreTool {
 	return writeToolTC(
 		"ghidra_analyze",
-		"Upload a binary from your working directory to the Ghidra sidecar and start static analysis. Returns {job_id, status}. The file is analyzed, never executed. Use it on artifacts you already downloaded (APK/JAR native libraries, desktop binaries, firmware components); it is not a remote-analysis service and cannot read a path outside your run directory.",
+		"Upload a binary from your working directory (or ../shared for files shared across workers of this task) to the Ghidra sidecar and start static analysis. Returns {job_id, status}. The file is analyzed, never executed. Use it on artifacts you already downloaded (APK/JAR native libraries, desktop binaries, firmware components); it is not a remote-analysis service and cannot read a path outside your run directory or task shared directory.",
 		obj(map[string]any{
-			"path": str("path of the binary, relative to your working directory"),
+			"path": str("path of the binary, relative to your working directory (or ../shared/<file>)"),
 		}, "path"),
 		func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 			var a struct {
@@ -216,6 +221,14 @@ func (t *ToolSet) ghidraAnalyze() actool.CoreTool {
 			root := ""
 			if tc != nil {
 				root = tc.WorkingDir
+			}
+			if dir, abs, ok := sharedDirCall(t.workBase, root, in); ok {
+				var rewritten struct {
+					Path string `json:"path"`
+				}
+				if err := json.Unmarshal(abs, &rewritten); err == nil {
+					root, a.Path = dir, rewritten.Path
+				}
 			}
 			f, err := openScanOutputFor(ctx, t.workBase, root, a.Path)
 			if err != nil {
@@ -305,6 +318,9 @@ func (t *ToolSet) ghidraJob() actool.CoreTool {
 				select {
 				case <-reqCtx.Done():
 					timer.Stop()
+					if ctx.Err() != nil {
+						return ghidraUnavailable(ctx.Err())
+					}
 					return actool.Text(clipToolJSON(res)), nil
 				case <-timer.C:
 				}
@@ -337,6 +353,8 @@ func (t *ToolSet) ghidraFunctions() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			ctx, cancel := context.WithTimeout(ctx, ghidraPollTimeout)
+			defer cancel()
 			res, err := t.ghidraClient().Functions(ctx, a.JobID, search, clampNonNegative(a.Offset), clampPage(a.Limit, 200))
 			if err != nil {
 				return ghidraUnavailable(err)
@@ -391,6 +409,8 @@ func (t *ToolSet) ghidraStrings() actool.CoreTool {
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf("invalid input: " + err.Error()), nil
 			}
+			ctx, cancel := context.WithTimeout(ctx, ghidraPollTimeout)
+			defer cancel()
 			res, err := t.ghidraClient().Strings(ctx, a.JobID, clampNonNegative(a.MinLength), clampNonNegative(a.Offset), clampPage(a.Limit, 200))
 			if err != nil {
 				return ghidraUnavailable(err)
@@ -431,6 +451,8 @@ func (t *ToolSet) ghidraAttackSurface() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			ctx, cancel := context.WithTimeout(ctx, ghidraPollTimeout)
+			defer cancel()
 			res, err := t.ghidraClient().SecurityFunctions(ctx, a.JobID, band, category, "", clampNonNegative(a.MinScore), clampNonNegative(a.Offset), clampPage(a.Limit, 100))
 			if err != nil {
 				return ghidraUnavailable(err)
@@ -574,10 +596,14 @@ func ownGhidraJobs(taskID int64, res json.RawMessage) (own []json.RawMessage, le
 		var e struct {
 			JobID string `json:"job_id"`
 		}
-		if json.Unmarshal(raw, &e) != nil || e.JobID == "" {
+		if json.Unmarshal(raw, &e) != nil {
 			return nil, 0, false
 		}
-		if ghidraUploadedBy(taskID, e.JobID) {
+		id := strings.TrimSpace(e.JobID)
+		if id == "" {
+			return nil, 0, false
+		}
+		if ghidraUploadedBy(taskID, id) {
 			own = append(own, raw)
 		} else {
 			leftOut++

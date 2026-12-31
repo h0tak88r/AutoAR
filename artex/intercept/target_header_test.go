@@ -8,6 +8,7 @@ import "testing"
 // 127.0.0.1). The real destination, a proxy, and routing headers such as Host
 // stay targets.
 func TestExtractTargetsSkipsNonRoutingHeaderValues(t *testing.T) {
+	t.Parallel()
 	api := Target{TargetDomain, "api.example.com", 443}
 	loop := Target{TargetIP, "127.0.0.1", 0}
 
