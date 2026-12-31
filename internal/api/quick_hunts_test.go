@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -335,6 +336,17 @@ func TestQuickRound(t *testing.T) {
 		fmt.Sprint(got["timeout_seconds"]) != "0" && got["timeout_seconds"] != nil || !strings.Contains(fmt.Sprint(got["goal"]), "pay.gamma.example") {
 		t.Errorf("the hunt: %v", got)
 	}
+	// It goes on after a bug, and has only its own address to cover.
+	if got := e.created[0]; got["task_mode"] != "coverage" || got["coverage_profile"] != "web_api" || got["auto_open_hosts"] != nil || got["turbo"] != false {
+		t.Errorf("the mode of the hunt: %v", got)
+	}
+	var scope []string
+	for _, g := range huntSent(e.created[0], "scope") {
+		scope = append(scope, fmt.Sprint(g["kind"], " ", g["value"], " ", g["use"]))
+	}
+	if want := []string{"exact_host pay.gamma.example <nil>", "subdomain gamma.example reach"}; !slices.Equal(scope, want) {
+		t.Errorf("the scope of the hunt: %q, want %q", scope, want)
+	}
 	run := state(asked)
 	if run.State != db.QuickRunning || run.TaskID == 0 || fmt.Sprint(run.TaskID) != e.tasks[0]["id"] {
 		t.Fatalf("running: %+v", run)
@@ -351,16 +363,26 @@ func TestQuickRound(t *testing.T) {
 	}
 	round(1)
 	e.tasks[0]["findings"] = map[string]any{"high": 1, "low": 2}
-	e.tasks[0]["paused"] = true // leaves its place: the next one is out of scope, so the one after it starts
+	e.tasks[0]["planning"] = map[string]any{"state": "waiting"} // plans on when its workers are done
+	round(1)
+	e.tasks[0]["planning"] = map[string]any{"state": "needs_attention"} // leaves its place: the next one is out of scope, so the one after it starts
 	round(2)
 	if got := state(bad); got.State != db.QuickFailed || got.Reason == "" {
 		t.Errorf("out of scope: %+v", got)
 	}
 	if got := state(asked); got.Findings.High != 1 || got.Findings.Low != 2 || got.State != db.QuickRunning {
-		t.Errorf("paused: %+v", got)
+		t.Errorf("waits for a person: %+v", got)
 	}
+	e.tasks[0]["planning"], e.tasks[0]["paused"] = nil, true // so does one that is paused
+	next := add("new.gamma.example", "")
+	e.tasks[1]["paused"] = true
+	round(3)
+	if got := state(next); got.State != db.QuickRunning {
+		t.Errorf("after two that are paused: %+v", got)
+	}
+	e.tasks[1]["paused"] = false
 	e.tasks[0]["paused"], e.tasks[0]["status"] = false, "done"
-	round(2)
+	round(3)
 	if got := state(asked); got.State != db.QuickDone || got.EndedAt == 0 {
 		t.Errorf("done: %+v", got)
 	}
@@ -368,7 +390,7 @@ func TestQuickRound(t *testing.T) {
 		t.Errorf("started by itself as %v %v", got["started_by"], got["started_by_role"])
 	}
 	e.tasks[1]["status"] = "failed"
-	round(2)
+	round(3)
 	if got := state(auto); got.State != db.QuickFailed || !strings.Contains(got.Reason, "Open it") {
 		t.Errorf("failed: %+v", got)
 	}

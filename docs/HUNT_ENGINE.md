@@ -438,6 +438,17 @@ It is a scan in the usual queue, named after the hunt on the Scans page. There i
 a hunt may start 20; a full scan of the domain in that time answers too. The agent gets the names and URLs that it may test and how many were
 left out. The names are stored, and the running hunts get them among their assets as those of every scan.
 
+### Quick hunts
+
+A quick hunt (**AutoAi → Quick hunts**) is a full hunt on one address that is new. It runs in the mode Coverage with the profile
+`web_api`, so it goes on after its first bug, until the address is covered or one of the limits [below](#when-a-hunt-ends-and-what-is-kept)
+is reached. One that has nothing more to try waits for you, and gives its place to the next quick hunt meanwhile. In the mode Goal a hunt ends when its goal is reached, which for "find bugs" is the first one.
+
+Only the new address counts as what it has to cover: for `*.example.com` every host under it. The other hosts of the program stay
+as open as in any hunt, for an API or a sign-in that the address uses, but they are not on its list, and `autoar_scan` searches for
+the address alone. An address that a pattern such as `api-*.example.com` puts in scope is on the list and still waits for your approval. New
+hosts outside the scope wait for you too. A quick hunt uses the program's test accounts that have a saved sign-in, and signs up nowhere by itself.
+
 ## What needs you
 
 On top of the tab **Broadcast** a hunt lists what stands still until a person does something. Each entry says what was **tried**, what

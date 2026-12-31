@@ -1,6 +1,6 @@
 package api
 
-// Quick hunts: a hunt on one address that is new, started by AutoAR itself and without a
+// Quick hunts: a full hunt on one address that is new, started by AutoAR itself and without a
 // time limit. An address is noticed when a known domain gets a new live name, or when a
 // platform adds it to a program's scope; a person can name one too. AutoAR first finds out
 // whether it is really new (quick_hunts_new.go). What stays unclear waits for a person on
@@ -364,7 +364,7 @@ func quickRound(ctx context.Context, now time.Time) error {
 	}
 	busy := 0
 	for _, h := range running {
-		if quickFollow(h, tasks, now) {
+		if quickFollow(h, tasks, now) && (len(queued) == 0 || !quickWaits(ctx, h.TaskID)) {
 			busy++
 		}
 	}
@@ -442,29 +442,55 @@ func quickFollow(h *db.QuickHunt, tasks []huntEngineTask, now time.Time) bool {
 	return h.State == db.QuickRunning && !t.Paused
 }
 
+// quickWaits reports whether the planner of a hunt has given up until a person acts: the usual
+// end of a hunt that has nothing more to try and could not cover everything. It gives its place
+// to the next one, like a hunt that is paused.
+func quickWaits(ctx context.Context, task int64) bool {
+	cl, err := huntengine.NewClient()
+	if err != nil || task == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, huntStatusTimeout)
+	defer cancel()
+	var t struct {
+		Planning struct {
+			State string `json:"state"`
+		} `json:"planning"` // only in the answer for one hunt
+	}
+	err = cl.JSON(ctx, http.MethodGet, "/api/tasks/"+strconv.FormatInt(task, 10), nil, &t)
+	return err == nil && t.Planning.State == "needs_attention"
+}
+
 func quickName(target string) string { return clipRunes("Quick hunt: "+target, huntNameMax) }
 
-// quickInput is the New hunt form of a quick hunt.
+// quickInput is the New hunt form of a quick hunt: a full hunt in the mode Coverage, which
+// goes on after its first bug, with the address alone to cover. In the mode Goal a hunt ends
+// with the first bug.
 func quickInput(h *db.QuickHunt) huntTaskInput {
 	what := "the address " + h.Target
 	if strings.HasPrefix(h.Target, "*.") {
-		what = "the hosts under " + h.Target
+		what = "every live host under " + h.Target
 	}
-	why := "It is new, so nobody has tested it much yet."
-	if h.Kind == db.QuickManual {
+	why := "The program has just added it to its scope."
+	switch h.Kind {
+	case db.QuickSubdomain:
+		why = "It is a new live host."
+	case db.QuickManual:
 		why = "The operator asked for a hunt on it."
 	}
 	platform, handle := quickProgramRef(h)
 	return huntTaskInput{
-		Name:     quickName(h.Target),
-		Platform: platform,
-		Handle:   handle,
-		Targets:  []string{h.Target},
-		Workers:  quickWorkers,
-		Goal: "Find security bugs with real, demonstrated impact on " + what + " that the program would accept. " + why +
-			" Map what it is and what it does first: pages, scripts, API routes, parameters, sign-in. Then test what fits it.",
-		Instructions: "This is a quick hunt on " + what + " only. Go to another host of the program only where this one uses it, such as its API or its sign-in, and test nothing else there. " +
-			"There is no time limit. The hunt is over when everything this address offers was looked at and tested.",
+		huntTaskOptions: huntTaskOptions{TaskMode: "coverage", CoverageProfile: "web_api"},
+		Name:            quickName(h.Target),
+		Platform:        platform,
+		Handle:          handle,
+		Targets:         []string{h.Target},
+		TargetsOnly:     true,
+		Workers:         quickWorkers,
+		Goal: "Find the security bugs with real, demonstrated impact on " + what + " that the program would accept. " + why +
+			" Map what it is and what it does first: hosts, pages, scripts, API routes, parameters, sign-in. Then test what fits it.",
+		Instructions: "This is a full hunt on " + what + " only. Go to another host of the program only where this one uses it, such as its API or its sign-in, and test nothing else there. " +
+			"There is no time limit, and a finding does not end the hunt: record it and go on. The hunt is over when everything on " + what + " was looked at and tested.",
 	}
 }
 

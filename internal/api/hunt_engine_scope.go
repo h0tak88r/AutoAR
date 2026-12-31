@@ -772,7 +772,13 @@ type huntGrant struct { // comes back with a search too (huntRecordAsk.Scope)
 	Kind   string `json:"kind"`
 	Value  string `json:"value"`
 	Reason string `json:"reason"`
+	Use    string `json:"use,omitempty"` // of focusGrants; "" = both
 }
+
+const (
+	huntReach = "reach" // may be reached, but is not part of what the hunt has to cover
+	huntCount = "count" // is part of it, but opens nothing
+)
 
 // huntGranted starts the reason of what engineScope grants for the program.
 const huntGranted = "in scope"
@@ -829,10 +835,10 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 			for _, ip := range huntRangeNets(lo, hi) {
 				if ip.IsSingleIP() {
 					rule("allow", "exact_ip", ip.Addr().String(), note)
-					grants = append(grants, huntGrant{"ip", ip.Addr().String(), note})
+					grants = append(grants, huntGrant{Kind: "ip", Value: ip.Addr().String(), Reason: note})
 				} else {
 					rule("allow", "cidr", ip.String(), note)
-					grants = append(grants, huntGrant{"cidr", ip.String(), note})
+					grants = append(grants, huntGrant{Kind: "cidr", Value: ip.String(), Reason: note})
 				}
 			}
 			continue
@@ -885,7 +891,7 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 			kind = "root_domain"
 		}
 		if !under(w, wilds) {
-			grants = append(grants, huntGrant{kind, w, huntGranted + ": *." + w})
+			grants = append(grants, huntGrant{Kind: kind, Value: w, Reason: huntGranted + ": *." + w})
 		}
 		if !huntHasFold(hosts, w) {
 			words = append(words, w+" itself is not listed in scope, only its subdomains are")
@@ -897,7 +903,7 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 	}
 	for _, h := range hosts {
 		if !under(h, wilds) && !huntHasFold(wilds, h) {
-			grants = append(grants, huntGrant{"subdomain", h, huntGranted + ": " + h})
+			grants = append(grants, huntGrant{Kind: "subdomain", Value: h, Reason: huntGranted + ": " + h})
 		}
 	}
 
@@ -942,6 +948,62 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 		}
 	}
 	return rules, grants, words
+}
+
+// focusGrants makes targets all that a hunt has to cover. What else the program's scope opens
+// stays open, such as the API or the sign-in of a target. Nothing more opens: a target under
+// none of the grants is only counted, and the operator approves its first request.
+func (p *huntProgram) focusGrants(grants []huntGrant, targets []string) []huntGrant {
+	var out []huntGrant
+	add := func(kind, value string, open bool) {
+		g := huntGrant{Kind: kind, Value: value, Reason: huntGranted + ": the target of this hunt"}
+		if !open {
+			g.Use = huntCount
+		}
+		if !slices.Contains(out, g) {
+			out = append(out, g)
+		}
+	}
+	granted := func(kind, value string) bool {
+		return slices.ContainsFunc(grants, func(g huntGrant) bool { return g.Kind == kind && g.Value == value })
+	}
+	for _, t := range targets {
+		if lo, hi, ok := huntAssetRange(t); ok {
+			for _, ip := range huntRangeNets(lo, hi) {
+				kind, value := "cidr", ip.String()
+				if ip.IsSingleIP() {
+					kind, value = "ip", ip.Addr().String()
+				}
+				add(kind, value, granted(kind, value) || slices.ContainsFunc(grants, func(g huntGrant) bool {
+					net, err := netip.ParsePrefix(g.Value)
+					return err == nil && net.Bits() <= ip.Bits() && net.Contains(ip.Addr())
+				}))
+			}
+			continue
+		}
+		host, _, wild, mid := huntAssetHost(t)
+		switch {
+		case mid || host == "":
+		case !wild:
+			add("exact_host", host, p.whole(host, false) || p.lists(host))
+		default:
+			kind := "subdomain"
+			if root, _, ok := utils.ParseSubdomainAndRoot(host); ok && root == host {
+				kind = "root_domain"
+			}
+			add(kind, host, granted(kind, host) || p.whole(host, true))
+		}
+	}
+	if len(out) == 0 {
+		return grants // no target to count by itself
+	}
+	for _, g := range grants {
+		if !slices.ContainsFunc(out, func(own huntGrant) bool { return own.Kind == g.Kind && own.Value == g.Value }) {
+			g.Use = huntReach
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // patternHostRules are rules for the single hosts of a pattern such as "api-*.agency.gov" next to

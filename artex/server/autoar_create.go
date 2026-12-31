@@ -38,6 +38,24 @@ type taskScopeReq struct {
 	Kind   string `json:"kind"`
 	Value  string `json:"value"`
 	Reason string `json:"reason"`
+	// Use is "reach" for a host that the task may reach and does not have to cover, "count"
+	// for one that it has to cover and that stays closed, and empty for both. Only at a start.
+	Use string `json:"use,omitempty"`
+}
+
+// addStartScope stores one scope entry of a new task.
+func (s *Server) addStartScope(id int64, g taskScopeReq) (err error) {
+	switch g.Use {
+	case "":
+		_, err = s.m.Assets().AddOperatorScope(id, g.Kind, g.Value, g.Reason)
+	case "reach":
+		err = s.m.Assets().AddReachScope(id, g.Kind, g.Value, g.Reason)
+	case "count":
+		_, err = s.m.Assets().AddAgentScope(id, g.Kind, g.Value, g.Reason, "agent")
+	default:
+		err = fmt.Errorf("unknown use %q", g.Use)
+	}
+	return err
 }
 
 // planQuietMode is ARTEX's switch for a planner that waits, up to 10 minutes, while one
@@ -111,7 +129,7 @@ func (s *Server) addTaskStart(t *Task, in taskStartReq) error {
 		return errors.New("asset store not enabled")
 	}
 	for _, g := range in.Scope {
-		if _, err := s.m.Assets().AddOperatorScope(id, g.Kind, g.Value, g.Reason); err != nil {
+		if err := s.addStartScope(id, g); err != nil {
 			return fmt.Errorf("invalid scope entry %s: %w", g.Value, err)
 		}
 	}
