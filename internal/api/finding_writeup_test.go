@@ -47,8 +47,8 @@ func writeupFinding(t *testing.T) (*fakeEngine, int64) {
 	}
 	h1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/v1/hackers/hacktivity" && r.URL.Query().Get("queryString") == "team:acme AND disclosed:true":
-			_, _ = w.Write([]byte(`{"data":[{"id":55,"attributes":{"title":"Invoice titles can be changed by other users","substate":"resolved","url":"https://hackerone.com/reports/55"}}]}`))
+		case r.URL.Path == "/v1/hackers/hacktivity" && r.URL.Query().Get("queryString") == `disclosed:true AND team_handle:"acme"`:
+			_, _ = w.Write([]byte(`{"data":[{"id":55,"attributes":{"title":"Invoice titles can be changed by other users","substate":"resolved","url":"https://hackerone.com/reports/55"},"relationships":{"program":{"data":{"attributes":{"handle":"acme"}}}}}]}`))
 		case r.URL.Path == "/v1/hackers/reports/55":
 			_, _ = w.Write([]byte(`{"data":{"id":"55","attributes":{"vulnerability_information":"The title of an invoice can be changed by anybody."}}}`))
 		default:

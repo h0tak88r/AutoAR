@@ -137,6 +137,9 @@ func apiSettingValues(c *gin.Context) {
 	if !programWatchHeard() {
 		lacks["PROGRAM_MONITOR"] = "a Discord channel for programs and scope"
 	}
+	if len(h1Accounts()) == 0 {
+		lacks["DISCLOSURE_WATCH"] = "a HackerOne account"
+	}
 	if nucleiTemplateAPIKey() == "" {
 		lacks["NUCLEI_TEMPLATE_WATCH"] = "a ProjectDiscovery key"
 	}

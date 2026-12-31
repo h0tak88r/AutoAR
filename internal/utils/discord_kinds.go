@@ -39,6 +39,7 @@ var discordKinds = map[string][]DiscordCategory{
 		{ID: "scope_updated", Name: "Updated scope", About: "Changes to assets that were in scope already."},
 		{ID: "programs_state", Name: "Paused and returned programs", About: "Programs that pause, close, take reports again or are gone."},
 		{ID: "announcements", Name: "Announcements", About: "What your Bugcrowd programs announce."},
+		{ID: "disclosures", Name: "Disclosed reports", About: "Reports that your HackerOne programs made public or showed to their hunters."},
 		{ID: "scope_scans", Name: "Scans of new scope", About: "What Scope autopilot scans in new scope, and what came out."},
 	},
 	"reports": {

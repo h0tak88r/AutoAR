@@ -16,6 +16,12 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.34.0
+
+- **Disclosed reports:** AutoAR tells you on the bell and on Discord when a report of one of your private HackerOne programs is disclosed. In **Settings ▸ Scans & Timeouts ▸ Disclosed reports** you can watch the programs you reported to as well, or every program. The first look tells nothing old.
+- **Over MCP:** `programs action=disclosures` gives the last ones, or those of one program with `handle`.
+- **The check for duplicates sees disclosed reports again:** it asked HackerOne with a search word that finds nothing any more, so no report was ever compared with a disclosed one, and hunts did not see them either. It also reads past the first 50 now and asks with each of your accounts.
+
 ## New in 7.33.0
 
 - **Two modes for a run:** **Bug hunt**, the new default, spends no time on what can only end in a low and records none. **Pentest** tests and records everything. Choose it in New AutoAi run, or change it on the tab Overview while the run goes on. Runs that exist stay in Pentest.
@@ -267,6 +273,7 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | AutoAi, the hunt engine | Whole runs of agents on a program, as a **Bug hunt** (no lows) or a **Pentest** (everything), on the whole scope or on the assets you tick: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
 | Test accounts | The logins on targets that people added or hunts registered, in one table, **Test accounts** in the menu. **Import** takes them from a .txt or .csv file |
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications (**Assets → Announcements**) |
+| Disclosed reports | Tells of reports that your private HackerOne programs disclosed, or all programs if you like, with the program, severity and weakness |
 | Tasks | Your to-dos, and an engagement for each program you hunt: what was tested, noticed and proven, its steps, notes, hosts and linked findings. Your own agent works them over MCP with one tool |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans and hits channel on Discord |
 | Leaked secrets | Track the keys targets leaked, over MCP, until they are shown to work |
@@ -1026,7 +1033,7 @@ updated scope. Rows and kinds can each have a channel of their own:
 | **Scans and hits** `SCANS` | Start and end of scans `SCAN_RUNS`, Critical and high hits `SCAN_HITS_HIGH`, Other hits `SCAN_HITS`, Blind XSS `BLIND_XSS`, Takeover candidates `TAKEOVERS`, API audits and exposures `API_AUDITS` | Default |
 | **CVE Radar** `CVES` | CVEs with a PoC `CVES_POC`, New nuclei templates `CVES_TEMPLATES`, Waits for approval `CVES_APPROVAL`, CVE runs `CVES_RUNS` | Monitors |
 | **Monitors** `MONITORING` | Subdomains `MONITOR_SUBDOMAINS`, JavaScript `MONITOR_JS`, URLs and pages `MONITOR_URLS`, Ports `MONITOR_PORTS`, Watched hunters `MONITOR_HUNTERS` | Default |
-| **Programs and scope** `NEW_SCOPES` | New programs `PROGRAMS_NEW`, New in scope `SCOPE_NEW`, Updated scope `SCOPE_UPDATED`, Paused and returned programs `PROGRAMS_STATE`, Announcements `ANNOUNCEMENTS`, Scans of new scope `SCOPE_SCANS` | Default |
+| **Programs and scope** `NEW_SCOPES` | New programs `PROGRAMS_NEW`, New in scope `SCOPE_NEW`, Updated scope `SCOPE_UPDATED`, Paused and returned programs `PROGRAMS_STATE`, Announcements `ANNOUNCEMENTS`, Disclosed reports `DISCLOSURES`, Scans of new scope `SCOPE_SCANS` | Default |
 | **Reports** `REPORTS` | News from the platforms `REPORTS_NEWS`, Digests `REPORTS_DIGESTS` | Monitors |
 | **AutoAi and AutoAR Agent** `HUNTS` | Started, ended or paused `HUNTS_RUNS`, Waits for you `HUNTS_WAITING`, Findings of AutoAi runs `HUNTS_FINDINGS`, Leaked secrets `HUNTS_SECRETS`, Callbacks that were hit `HUNTS_CALLBACKS`, Posts of the AutoAR Agent `HUNTS_AGENT` | Monitors |
 | **Test credentials** `CREDENTIALS` | Claimed or revoked `CREDENTIALS_CLAIMS`, Sessions that ended `CREDENTIALS_SESSIONS` | Default |

@@ -349,7 +349,7 @@ func TestHuntRecordReports(t *testing.T) {
 			http.Error(w, "down", http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write([]byte(`{"data":[{"id":55,"attributes":{"title":"Titles can be changed","substate":"resolved","cwe":"IDOR","total_awarded_amount":777}}]}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":55,"attributes":{"title":"Titles can be changed","substate":"resolved","cwe":"IDOR","total_awarded_amount":777},"relationships":{"program":{"data":{"attributes":{"handle":"acme"}}}}}]}`))
 	}))
 	oldBase, oldAccounts := submissionsH1Base, submissionsAccounts
 	submissionsH1Base = h1.URL

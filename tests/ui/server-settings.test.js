@@ -49,6 +49,8 @@ test('each row says what holds now and where that comes from', async () => {
   assert.match(x.row('radar'), /every 15 minutes\.\|<input [^>]*data-srv-switch="CVE_RADAR" checked>/);
   assert.match(x.row('race'), /title="From the server’s file \.env" data-srv-switch="RACE_PASS" >/);
   assert.match(x.row('programs'), /\(Needs a Discord channel\).*on h1, ywh\./);
+  assert.match(x.row('disclosures'), /every 1h\. Private programs\.\|.*data-srv-switch="DISCLOSURE_WATCH" checked>/);
+  assert.match(x.row('disclosures'), /<option value="" selected>Default \(private programs\)<\/option>.*<option value="reported" >/);
   // Those that AutoAR reads only at its start have no switch.
   assert.match(x.row('h1'), /\(Off\).*Set on the server\.\|<edit><\/edit>/);
   assert.match(x.row('templates'), /\(On\).*every 30 minutes\. Set on the server\.\|<edit>/);
