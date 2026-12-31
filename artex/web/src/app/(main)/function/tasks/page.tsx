@@ -137,6 +137,7 @@ import { COVERAGE_PROFILES } from "@/lib/coverage-frontier";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
+import { randomId } from "@/lib/random-id";
 import { canOpen, isAdmin } from "@/lib/roles";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
 import type {
@@ -3549,11 +3550,7 @@ function CreateTaskSheet({
   // absolute paths to the description; the task's agents open them by path via Read/Bash.
   async function pickFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
-    // crypto.randomUUID is only available in secure contexts (https/localhost); degrade when accessed via IP+http.
-    if (!draftIdRef.current) {
-      draftIdRef.current =
-        globalThis.crypto?.randomUUID?.() ?? `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-    }
+    if (!draftIdRef.current) draftIdRef.current = randomId();
     dispatch({ type: "request/started", key: "upload" });
     try {
       const r = await api.chatUpload("staging", draftIdRef.current, Array.from(files));

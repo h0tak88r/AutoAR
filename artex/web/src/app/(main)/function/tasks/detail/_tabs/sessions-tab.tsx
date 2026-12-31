@@ -63,6 +63,7 @@ import { formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
 import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
+import { randomId } from "@/lib/random-id";
 import { configuredName, sessionLane } from "@/lib/session-model";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
@@ -103,13 +104,6 @@ const SYSTEM_SCAN_PAGE = 500; // generic activity pages scanned to recover spars
 const MAX_KEEP = 4000; // per-session in-memory cap; older pages re-fetched on scroll-up
 const STREAM_WINDOW_MS = 5000; // "live" = activity seen within this window
 const MAX_WORKER_MESSAGE_CHARS = 4000;
-
-function newWorkerMessageRequestID(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ??
-    `worker-message-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-  );
-}
 
 // boldMarkup renders a translated sentence whose **marked** spans are bold, so the
 // emphasis can move with Turkish word order instead of splitting the sentence.
@@ -1489,7 +1483,7 @@ export function SessionsTab({
       toast.error(t("Messages cannot exceed {count} characters", { count: MAX_WORKER_MESSAGE_CHARS }));
       return;
     }
-    const requestId = workerMessageRequestId || newWorkerMessageRequestID();
+    const requestId = workerMessageRequestId || randomId();
     dispatch({ type: "workerMessageSendStarted", requestId });
     api
       .sendWorkerMessage(taskId, intentId, message, requestId)
