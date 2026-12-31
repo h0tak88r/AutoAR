@@ -63,6 +63,7 @@ import { formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
 import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
+import { randomId } from "@/lib/random-id";
 import { configuredName, sessionLane } from "@/lib/session-model";
 import { isBtwCommand } from "@/lib/side-questions";
 import { taskAssetSourceLabel, taskAssetTypeLabel } from "@/lib/task-assets";
@@ -103,13 +104,6 @@ const SYSTEM_SCAN_PAGE = 500; // generic activity pages scanned to recover spars
 const MAX_KEEP = 4000; // per-session in-memory cap; older pages re-fetched on scroll-up
 const STREAM_WINDOW_MS = 5000; // "live" = activity seen within this window
 const MAX_WORKER_MESSAGE_CHARS = 4000;
-
-function newWorkerMessageRequestID(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ??
-    `worker-message-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-  );
-}
 
 // boldMarkup renders a translated sentence whose **marked** spans are bold, so the
 // emphasis can move with Turkish word order instead of splitting the sentence.
@@ -459,7 +453,7 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
               <div className="break-all font-mono text-xs">{asset.label.trim() || `#${asset.asset_id}`}</div>
               <div className="mt-0.5 text-xs text-muted-foreground">
                 {taskAssetTypeLabel(asset.type)} · {taskAssetSourceLabel(asset.source)}
-                {asset.inherited ? ` · ${t("from source hunt #{id}", { id: asset.source_task_id ?? "" })}` : ""}
+                {asset.inherited ? ` · ${t("from source AutoAi run #{id}", { id: asset.source_task_id ?? "" })}` : ""}
               </div>
               <div className="mt-0.5 [overflow-wrap:anywhere] text-xs">{asset.source_summary}</div>
             </div>
@@ -1489,7 +1483,7 @@ export function SessionsTab({
       toast.error(t("Messages cannot exceed {count} characters", { count: MAX_WORKER_MESSAGE_CHARS }));
       return;
     }
-    const requestId = workerMessageRequestId || newWorkerMessageRequestID();
+    const requestId = workerMessageRequestId || randomId();
     dispatch({ type: "workerMessageSendStarted", requestId });
     api
       .sendWorkerMessage(taskId, intentId, message, requestId)
@@ -1597,7 +1591,7 @@ export function SessionsTab({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                    <span>{t("Hunt total")}</span>
+                    <span>{t("AutoAi run total")}</span>
                     <span>·</span>
                     <TokenMetrics
                       input={taskTokens.input_tokens}
@@ -1640,7 +1634,7 @@ export function SessionsTab({
                           type="button"
                           onClick={() => dispatch({ type: "mainChanged", patch: { confirmNew: true } })}
                           disabled={creatingMain}
-                          title={t("New main agent session (clears context, hunt state preserved)")}
+                          title={t("New main agent session (clears context, AutoAi run state preserved)")}
                           aria-label={t("New main agent session")}
                           className="ms-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50"
                         >
@@ -1774,7 +1768,7 @@ export function SessionsTab({
               {activeAssets && activeAssets.length > 0 && <WorkerAssetBadge assets={activeAssets} />}
               {active.inherited && active.source_task_id && (
                 <Badge variant="outline">
-                  {t("Source hunt #{id} · read-only history", { id: active.source_task_id })}
+                  {t("Source AutoAi run #{id} · read-only history", { id: active.source_task_id })}
                 </Badge>
               )}
               {active.live && (
@@ -2118,7 +2112,7 @@ export function SessionsTab({
                 {deleteMode === "hard"
                   ? boldMarkup(
                       t(
-                        "**Hard delete** physically removes this intent and the downstream nodes **supported solely by it** (cascading to the leaves to avoid orphaned data); shared nodes, goals, and the hunt's root facts are kept. **This action is irreversible.** The planner is notified of the deletion and re-plans accordingly.",
+                        "**Hard delete** physically removes this intent and the downstream nodes **supported solely by it** (cascading to the leaves to avoid orphaned data); shared nodes, goals, and the AutoAi run's root facts are kept. **This action is irreversible.** The planner is notified of the deletion and re-plans accordingly.",
                       ),
                     )
                   : boldMarkup(
@@ -2192,7 +2186,7 @@ export function SessionsTab({
               <AlertDialogTitle>{t("Start a new session?")}</AlertDialogTitle>
               <AlertDialogDescription className="break-words whitespace-normal">
                 {t(
-                  "The current session will be archived (you can switch back anytime) and the main agent continues with a clean context. The hunt's graph, assets, and goals are unaffected.",
+                  "The current session will be archived (you can switch back anytime) and the main agent continues with a clean context. The AutoAi run's graph, assets, and goals are unaffected.",
                 )}
               </AlertDialogDescription>
             </AlertDialogHeader>

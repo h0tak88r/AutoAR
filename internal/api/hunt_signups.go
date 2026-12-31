@@ -49,7 +49,7 @@ const (
 
 	// huntMailAllEnv is the setting of the switch, "on" or empty. Only a person changes it.
 	huntMailAllEnv = "HUNT_MAIL_ALL"
-	huntMailAllOff = `This hunt reads only the mails to addresses it was given, because "Hunts may read all mail" is switched off in AutoAR's Settings, Integrations, on the Gmail card. Ask with ask_operator for a code or a link from another mailbox and name its address, or ask for that switch.`
+	huntMailAllOff = `This hunt reads only the mails to addresses it was given, because "AutoAi runs may read all mail" is switched off in AutoAR's Settings, Integrations, on the Gmail card. Ask with ask_operator for a code or a link from another mailbox and name its address, or ask for that switch.`
 )
 
 // huntReadsAllMail is asked at each look, so that the switch holds for running hunts too.
@@ -71,11 +71,11 @@ func huntSignupsMissing() []string {
 // checkHuntSignups refuses a new hunt with sign-ups when they would not work.
 func checkHuntSignups(ctx context.Context) *huntError {
 	if !huntSensitiveAllowed() {
-		return huntRefuse(http.StatusConflict, "The hunt was not started: sign-ups need %s=1 in AutoAR's environment.", allowSensitiveEnv)
+		return huntRefuse(http.StatusConflict, "The AutoAi run was not started: sign-ups need %s=1 in AutoAR's environment.", allowSensitiveEnv)
 	}
 	if _, err := gmailMailbox(ctx, nil); err != nil {
 		log.Printf("[hunt-signups] check: %v", err)
-		return huntRefuse(http.StatusConflict, "The hunt was not started, because it could not sign up: %s", gmailWords(err))
+		return huntRefuse(http.StatusConflict, "The AutoAi run was not started, because it could not sign up: %s", gmailWords(err))
 	}
 	return nil
 }
@@ -94,7 +94,19 @@ func registerHuntSignupRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 			}
 			out["mailboxes"] = mailboxes
 			out["all_mail"] = huntReadsAllMail()
-			home := huntProgramIDOf(c.Query("platform"), c.Query("handle")).home()
+			task := c.Query("task")
+			if task == "" {
+				task = c.Query("id")
+			}
+			platform, handle := c.Query("platform"), c.Query("handle")
+			if platform == "" && handle == "" && task != "" {
+				if id, err := strconv.ParseInt(task, 10, 64); err == nil && id > 0 {
+					if t, ok, err := db.GetHuntEngineTask(id); err == nil && ok {
+						platform, handle = t.Platform, t.Handle
+					}
+				}
+			}
+			home := huntProgramIDOf(platform, handle).home()
 			out["address"], out["addresses"] = huntAliasFor(home, ""), huntAliasesFor(home)
 		}
 		c.JSON(http.StatusOK, out)
@@ -115,7 +127,7 @@ func huntSignupsOf(c *gin.Context) (s db.HuntSignups, herr *huntError) {
 	s, ok, err := db.HuntSignupsOf(task)
 	if err != nil {
 		log.Printf("[hunt-signups] read: %v", err)
-		return s, huntRefuse(http.StatusInternalServerError, "The sign-ups of the hunt could not be read.")
+		return s, huntRefuse(http.StatusInternalServerError, "The sign-ups of the AutoAi run could not be read.")
 	}
 	none := huntRefuse(http.StatusNotFound, "This hunt may not sign up.")
 	if !ok {
@@ -123,13 +135,13 @@ func huntSignupsOf(c *gin.Context) (s db.HuntSignups, herr *huntError) {
 	}
 	cl, err := huntengine.NewClient()
 	if err != nil {
-		return s, huntRefuse(http.StatusServiceUnavailable, "The hunt engine is not set up.")
+		return s, huntRefuse(http.StatusServiceUnavailable, "The AutoAi engine is not set up.")
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), huntAccountsWait)
 	defer cancel()
 	var hunt huntEngineTask
 	if err := cl.JSON(ctx, http.MethodGet, "/api/tasks/"+strconv.FormatInt(task, 10), nil, &hunt); err != nil {
-		return s, huntEngineFailure("The hunt could not be read", err, true)
+		return s, huntEngineFailure("The AutoAi run could not be read", err, true)
 	}
 	if time.Unix(hunt.Created, 0).After(s.At.Add(huntCreateBudget)) {
 		return s, none // with a new database the engine counts from 1 again: this is another hunt
@@ -151,7 +163,7 @@ func huntSignupsLeft(c *gin.Context) {
 	n, err := db.CountHuntSignups(s.ID)
 	if err != nil {
 		log.Printf("[hunt-signups] count: %v", err)
-		herr = huntRefuse(http.StatusInternalServerError, "The sign-ups of the hunt could not be read.")
+		herr = huntRefuse(http.StatusInternalServerError, "The sign-ups of the AutoAi run could not be read.")
 	}
 	huntAnswer(c, http.StatusOK, huntSignupsCount(n), herr)
 }
@@ -166,7 +178,7 @@ func huntSignupsMore(c *gin.Context) {
 	n, err := db.AllowMoreHuntSignups(s.ID)
 	switch {
 	case errors.Is(err, db.ErrHuntSignupsMax):
-		herr = huntRefuse(http.StatusConflict, "This hunt may already make %d accounts. A hunt cannot get more.", db.HuntSignupsMax)
+		herr = huntRefuse(http.StatusConflict, "This AutoAi run may already make %d accounts. A run cannot get more.", db.HuntSignupsMax)
 	case err != nil:
 		log.Printf("[hunt-signups] allow more: %v", err)
 		herr = huntRefuse(http.StatusInternalServerError, "The sign-ups could not be saved.")

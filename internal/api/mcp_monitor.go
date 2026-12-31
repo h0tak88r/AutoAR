@@ -3,6 +3,9 @@ package api
 import (
 	"fmt"
 	"log"
+	"maps"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -71,6 +74,17 @@ func mcpMonitorTargets(role, action string, args map[string]any) map[string]any 
 		start = v
 	}
 
+	// Every kind takes a domain in place of the id, when it names exactly one target.
+	if d := getStr("domain"); d != "" && getInt("id", 0) <= 0 && getStr("url") == "" && (kind == "js" || kind == "port" || kind == "url") &&
+		slices.Contains([]string{"remove", "pause", "resume", "run", "files"}, action) {
+		id, err := monitorIDForDomain(kind, d)
+		if err != nil {
+			return mcpErr(err)
+		}
+		args = maps.Clone(args)
+		args["id"] = float64(id)
+	}
+
 	switch kind {
 	case "subdomain":
 		return mcpMonitorSubdomain(action, start, getStr, getInt, getBool)
@@ -85,6 +99,56 @@ func mcpMonitorTargets(role, action string, args map[string]any) map[string]any 
 	default:
 		return mcpErr(fmt.Errorf("monitor_targets: kind must be one of subdomain | port | hunter | url | js (got %q)", kind))
 	}
+}
+
+// monitorIDForDomain finds the one monitor target of kind js, port or url
+// whose domain is the given root domain.
+func monitorIDForDomain(kind, domain string) (int, error) {
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	var ids []int
+	switch kind {
+	case "js":
+		targets, err := db.ListJSMonitorTargets()
+		if err != nil {
+			return 0, err
+		}
+		for _, t := range targets {
+			if strings.ToLower(strings.TrimSpace(t.Domain)) == domain {
+				ids = append(ids, t.ID)
+			}
+		}
+	case "port":
+		targets, err := db.ListPortMonitorTargets()
+		if err != nil {
+			return 0, err
+		}
+		for _, t := range targets {
+			if strings.ToLower(strings.TrimSpace(t.Target)) == domain {
+				ids = append(ids, int(t.ID))
+			}
+		}
+	case "url":
+		targets, err := db.ListMonitorTargets()
+		if err != nil {
+			return 0, err
+		}
+		for _, t := range targets {
+			u, err := url.Parse(t.URL)
+			if err != nil {
+				continue
+			}
+			if strings.ToLower(u.Hostname()) == domain {
+				ids = append(ids, t.ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return 0, fmt.Errorf("no %s monitor target for domain %q", kind, domain)
+	}
+	if len(ids) > 1 {
+		return 0, fmt.Errorf("domain %q names %d %s monitor targets; use id", domain, len(ids), kind)
+	}
+	return ids[0], nil
 }
 
 // mcpMonitorJS handles the JS monitor (one daemon per domain, no pause/resume:

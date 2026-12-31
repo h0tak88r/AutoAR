@@ -36,7 +36,7 @@ const (
 )
 
 var (
-	ErrBrowserLinksFull     = errors.New("this hunt has all its linked browsers")
+	ErrBrowserLinksFull     = errors.New("this AutoAi run has all its linked browsers")
 	ErrBrowserLinkSitesFull = errors.New("this link has all its sites")
 	// ErrBrowserLinkGone means a code or a link that is not there, or not any more.
 	ErrBrowserLinkGone = errors.New("no such browser link")

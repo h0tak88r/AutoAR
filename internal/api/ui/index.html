@@ -71,9 +71,9 @@
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3z"/><path d="m9 12 2 2 4-4"/></svg></span>
  <span>Findings</span>
  </div>
- <div class="nav-item" id="nav-ai-agent" data-label="AI Agent">
+ <div class="nav-item" id="nav-ai-agent" data-label="AutoAR Agent">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></span>
- <span>AI Agent</span>
+ <span>AutoAR Agent</span>
  </div>
  <!-- AutoAi: the areas of the hunt engine. Which page is where, and the tabs above it: pages/hunt-engine.js. -->
  <div class="nav-group" id="nav-hunt-section">
@@ -85,7 +85,7 @@
  </div>
  <div class="nav-subitems" id="hunt-subnav" role="menu" aria-label="AutoAi">
  <div class="nav-subitem" data-hunt-path="/function/tasks/" data-label="AutoAi runs" role="menuitem">AutoAi runs</div>
- <div class="nav-subitem" id="nav-quick-hunts" data-label="Quick hunts" role="menuitem">Quick hunts<span class="nav-badge" id="quick-hunts-badge" hidden></span></div>
+ <div class="nav-subitem" id="nav-quick-hunts" data-label="Quick runs" role="menuitem">Quick runs<span class="nav-badge" id="quick-hunts-badge" hidden></span></div>
  <div class="nav-subitem" data-hunt-path="/system/intercept/" data-label="Approvals" role="menuitem">Approvals<span class="nav-badge" id="hunt-approvals-badge" hidden></span></div>
  <div class="nav-subitem" data-hunt-path="/function/traffic/" data-label="Evidence" role="menuitem">Evidence</div>
  <div class="nav-subitem" data-hunt-path="/system/agents/" data-label="Agents" role="menuitem">Agents</div>
@@ -457,7 +457,7 @@
  <input type="search" id="fx-search" placeholder="Search" aria-label="Search findings" autocomplete="off" spellcheck="false">
  <div class="fx-seg" id="fx-severity" role="group" aria-label="Severity"></div>
  <span class="eg-spacer"></span>
- <select id="fx-group" aria-label="Group by"><option value="">No groups</option><option value="hunt">By hunt</option><option value="program">By program</option><option value="host">By host</option><option value="severity">By severity</option><option value="status">By status</option><option value="report">By report</option></select>
+ <select id="fx-group" aria-label="Group by"><option value="">No groups</option><option value="hunt">By AutoAi run</option><option value="program">By program</option><option value="host">By host</option><option value="severity">By severity</option><option value="status">By status</option><option value="report">By report</option></select>
  <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm">Columns <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="eg-menu" id="fx-columns-menu"></div></details>
  <button type="button" class="btn btn-primary btn-sm" data-fx="add">Add finding</button>
  <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm" aria-label="More"><svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></summary>
@@ -811,19 +811,19 @@
  <!-- VIEW: Quick hunts (hunts on one new address, started by AutoAR) -->
  <div class="view" id="view-quick-hunts">
  <div class="view-header">
- <h1 class="view-title">Quick hunts</h1>
- <p class="view-subtitle">A quick hunt is a full hunt on one new address: it covers all of it, goes on after the first bug and has no time limit. AutoAR starts them by itself, and asks you here first when it is not sure that an address is new.</p>
- <div class="view-head-actions"><button type="button" class="btn btn-primary btn-sm" data-qh="add">Quick hunt</button></div>
+ <h1 class="view-title">Quick runs</h1>
+ <p class="view-subtitle">A quick run is a full AutoAi run on one new address: it covers all of it, goes on after the first bug and has no time limit. AutoAR starts them by itself, and asks you here first when it is not sure that an address is new.</p>
+ <div class="view-head-actions"><button type="button" class="btn btn-primary btn-sm" data-qh="add">Quick run</button></div>
  </div>
  <div class="qh-ready" id="qh-ready" role="status" hidden></div>
  <div class="qh-bar">
- <label title="Hunt every new live subdomain of the domains AutoAR knows"><input type="checkbox" role="switch" class="st-switch" data-qh-set="subdomains" disabled>New subdomains</label>
- <label title="Hunt every address that a platform adds to the scope of a program"><input type="checkbox" role="switch" class="st-switch" data-qh-set="scope" disabled>New scope</label>
- <label title="How many quick hunts run at the same time">At once<select data-qh-set="at_once" disabled><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
- <button type="button" class="btn btn-ghost btn-sm" id="qh-never" data-qh="never" aria-expanded="false" aria-controls="qh-skip" title="Programs that AutoAR starts no quick hunt on" disabled>Never on</button>
+ <label title="Start a run on every new live subdomain of the domains AutoAR knows"><input type="checkbox" role="switch" class="st-switch" data-qh-set="subdomains" disabled>New subdomains</label>
+ <label title="Start a run on every address that a platform adds to the scope of a program"><input type="checkbox" role="switch" class="st-switch" data-qh-set="scope" disabled>New scope</label>
+ <label title="How many quick runs go on at the same time">At once<select data-qh-set="at_once" disabled><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+ <button type="button" class="btn btn-ghost btn-sm" id="qh-never" data-qh="never" aria-expanded="false" aria-controls="qh-skip" title="Programs that AutoAR starts no quick run on" disabled>Never on</button>
  </div>
  <div class="qh-skip" id="qh-skip" hidden>
- <p>AutoAR starts no quick hunt on these programs.</p>
+ <p>AutoAR starts no quick run on these programs.</p>
  <div class="qh-skip-list" id="qh-skip-list"></div>
  <form id="qh-skip-form">
  <div class="tk-suggest-wrap"><input id="qh-skip-in" aria-label="Program" placeholder="Program name, or h1 acme" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="qh-skip-hits"><div class="tk-suggest" id="qh-skip-hits" role="listbox" hidden></div></div>
@@ -833,7 +833,7 @@
  <section id="qh-asks" hidden></section>
  <div class="qh-head">
  <nav class="eg-views qh-tabs" id="qh-tabs" aria-label="State"></nav>
- <input type="search" id="qh-search" placeholder="Search" aria-label="Search quick hunts" autocomplete="off" spellcheck="false">
+ <input type="search" id="qh-search" placeholder="Search" aria-label="Search quick runs" autocomplete="off" spellcheck="false">
  </div>
  <div id="qh-list"><div class="empty-state"><div class="empty-title"><span class="t-shimmer" data-text="Loading…">Loading…</span></div></div></div>
  <div class="fx-pager" id="qh-pager" hidden></div>

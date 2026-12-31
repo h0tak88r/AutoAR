@@ -97,7 +97,7 @@ export function CredentialsTab({ taskId, offerSaved, over }: { taskId: string; o
           <CardTitle>{t("Test accounts")}</CardTitle>
           <CardDescription>
             {t(
-              "Test accounts for this hunt. Entries with an empty password mean the agent registers that account and records it. Agent-recorded accounts appear here automatically.",
+              "Test accounts for this AutoAi run. Entries with an empty password mean the agent registers that account and records it. Agent-recorded accounts appear here automatically.",
             )}
           </CardDescription>
         </CardHeader>
@@ -111,7 +111,7 @@ export function CredentialsTab({ taskId, offerSaved, over }: { taskId: string; o
                 <EmptyTitle>{t("No test accounts")}</EmptyTitle>
                 <EmptyDescription>
                   {t(
-                    "Add one below, or declare them when creating the hunt — the agent reuses them for authenticated testing.",
+                    "Add one below, or declare them when creating the AutoAi run — the agent reuses them for authenticated testing.",
                   )}
                 </EmptyDescription>
               </EmptyHeader>

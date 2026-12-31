@@ -19,7 +19,7 @@ import (
 // openedAlone is what the agents read about a host that nobody has looked at.
 const openedAlone = "It was opened automatically, as the operator chose for this hunt, and nobody has looked at it. Test it only when it belongs to the program's own application. Leave the services of other companies untouched."
 
-var errNothingClosed = errors.New("the scope guard is off, so a hunt asks for no hosts and none can open by itself")
+var errNothingClosed = errors.New("the scope guard is off, so a run asks for no hosts and none can open by itself")
 
 // mayOpenHosts reports whether the caller may let the new hosts of a hunt open by themselves:
 // whoever may open one with a click.

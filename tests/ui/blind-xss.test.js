@@ -58,7 +58,7 @@ test('captured fields cannot break out of an attribute', async () => {
 test('what arrived for a hunt is listed with a link to it, own tests marked', async () => {
   const now = Math.floor(Date.now() / 1000);
   const html = await renderPage('member', undefined, { waiting: 3, callbacks: [
-    { id: 'a', hunt: 'Hunt 7 (acme)', link: '/hunts/function/tasks/detail/?id=7', note: 'POST /comments, text: blind XSS <b>', last_hit: now, more: true, hits: [
+    { id: 'a', hunt: 'AutoAi run 7 (acme)', link: '/hunts/function/tasks/detail/?id=7', note: 'POST /comments, text: blind XSS <b>', last_hit: now, more: true, hits: [
       { at: now, kind: 'page', source: '203.0.113.7', page: 'https://admin.acme.test/x"><img src=x onerror=alert(1)>', user_agent: 'Chrome' },
       { at: now, kind: 'script', source: '203.0.113.7' },
       { at: now, kind: 'script', own: true, source: '172.20.0.4' },
@@ -68,12 +68,12 @@ test('what arrived for a hunt is listed with a link to it, own tests marked', as
     ] },
   ] });
   assert.ok(html.includes('3 addresses wait for a first hit.'));
-  assert.ok(html.includes('href="/hunts/function/tasks/detail/?id=7"') && html.includes('Hunt 7 (acme)') && html.includes('href="/hunts/chat/?c=3"'));
+  assert.ok(html.includes('href="/hunts/function/tasks/detail/?id=7"') && html.includes('AutoAi run 7 (acme)') && html.includes('href="/hunts/chat/?c=3"'));
   assert.ok(html.includes('Script ran on https://admin.acme.test/x&quot;&gt;&lt;img'), 'the run of the script comes first, escaped');
   assert.ok(!html.includes('<img src=x onerror=alert(1)>') && !html.includes('XSS <b>'));
   assert.equal(html.split('>Own test<').length - 1, 1, 'only the address nobody else opened');
   assert.ok(html.includes('3+ hits') && html.includes('1 hit<'));
-  assert.ok((await renderPage('member')).includes('Nothing has arrived for a hunt yet.'));
+  assert.ok((await renderPage('member')).includes('Nothing has arrived for an AutoAi run yet.'));
 });
 
 test('what somebody typed into a payload stays text in the form that edits it', async () => {

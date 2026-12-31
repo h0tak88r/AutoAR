@@ -222,7 +222,7 @@ func (t *huntTool) call(role, actor, base string, args map[string]any) map[strin
 	}
 	a := t.actions[i]
 	if actor == mcpInAppAgent && !a.reads() {
-		return mcpErr(errors.New("the assistant inside AutoAR only reads hunts: a person changes them on the AutoAi pages, or an agent of theirs does it over MCP"))
+		return mcpErr(errors.New("the assistant inside AutoAR only reads AutoAi runs: a person changes them on the AutoAi pages, or an agent of theirs does it over MCP"))
 	}
 	h := &huntActionCall{tool: t, action: a, actor: actor, role: huntTokenRole(role), base: base}
 	var err error
@@ -253,10 +253,10 @@ func huntTokenRole(role string) string {
 func huntMCPClient() (*huntengine.Client, error) {
 	cl, err := huntengine.NewClient()
 	if errors.Is(err, huntengine.ErrOff) {
-		return nil, errors.New("hunt is not set up on this AutoAR; docs/HUNT_ENGINE.md says how an admin sets it up")
+		return nil, errors.New("the AutoAi engine is not set up on this AutoAR; docs/HUNT_ENGINE.md says how an admin sets it up")
 	}
 	if err != nil {
-		return nil, errors.New("the hunt engine is set up wrongly")
+		return nil, errors.New("the AutoAi engine is set up wrongly")
 	}
 	return cl, nil
 }
@@ -273,7 +273,8 @@ type huntActionCall struct {
 	given  map[string]any
 }
 
-func (h *huntActionCall) run(args map[string]any) (string, error) {
+// take reads the arguments of the call and refuses those that the action does not have.
+func (h *huntActionCall) take(args map[string]any) error {
 	h.given = map[string]any{}
 	for k, v := range args {
 		if k != "action" && k != "fields" && v != nil {
@@ -284,12 +285,19 @@ func (h *huntActionCall) run(args map[string]any) (string, error) {
 	for k, v := range fields {
 		h.given[k] = v
 	}
-	limit := argInt(h.given, "limit", huntRowsShown)
-	if limit <= 0 || limit > 200 {
-		limit = huntRowsShown
+	return h.unknown()
+}
+
+func (h *huntActionCall) run(args map[string]any) (string, error) {
+	if err := h.take(args); err != nil {
+		return "", err
 	}
 	if err := h.check(); err != nil {
 		return "", err
+	}
+	limit := argInt(h.given, "limit", huntRowsShown)
+	if limit <= 0 || limit > 200 {
+		limit = huntRowsShown
 	}
 	if h.action.Name == "watch" {
 		return h.watch()
@@ -307,14 +315,14 @@ func (h *huntActionCall) run(args map[string]any) (string, error) {
 		return "", err
 	}
 	if h.action.Name == "mcp_server_save" && huntIsOwnMCP(body, h.cl.Config()) {
-		return "", errors.New("this is AutoAR's own MCP server. The hunts' agents must not reach it: they could start, answer and approve hunts")
+		return "", errors.New("this is AutoAR's own MCP server. The AutoAi runs' agents must not reach it: they could start, answer and approve runs")
 	}
 	if len(body) == 0 {
 		body = nil
 	}
 	if huntRemovesAssets.MatchString(method + " " + path) {
 		if err := keepHuntAssets(h.ctx); err != nil {
-			return "", errors.New("nothing was removed, because AutoAR has not copied the newest assets of the hunts yet. Try again in a minute")
+			return "", errors.New("nothing was removed, because AutoAR has not copied the newest assets of the AutoAi runs yet. Try again in a minute")
 		}
 	}
 	if query != "" {
@@ -353,9 +361,9 @@ func (h *huntActionCall) run(args map[string]any) (string, error) {
 	return h.action.Name + ": done\n" + text, nil
 }
 
-// check refuses what the action does not take and names what it lacks, so the agent's next
-// call is right. Ignoring an argument is worse: a rule without its note, a hunt without its limit.
-func (h *huntActionCall) check() error {
+// unknown refuses what the action does not take, so the agent's next call is right. Ignoring an
+// argument is worse: a rule without its note, a hunt without its limit.
+func (h *huntActionCall) unknown() error {
 	must, may := h.tool.takes(h.action)
 	known := append(slices.Clone(must), may...)
 	if h.action.reads() {
@@ -372,6 +380,13 @@ func (h *huntActionCall) check() error {
 			return errors.New(huntSecretWords)
 		}
 	}
+	return nil
+}
+
+// check names what the call lacks.
+func (h *huntActionCall) check() error {
+	must, may := h.tool.takes(h.action)
+	known := append(slices.Clone(must), may...)
 	for _, k := range must {
 		if v := h.given[k]; v == nil || v == "" {
 			return fmt.Errorf("%s needs %s. It takes: %s", h.action.Name, k, h.tool.usage(h.action))
@@ -380,10 +395,10 @@ func (h *huntActionCall) check() error {
 	if some, _ := h.given["hosts"].([]any); h.action.Name == "open_host" && huntWord(h.given["host"]) == "" && len(some) == 0 {
 		return fmt.Errorf("open_host needs host, or hosts for several of them. It takes: %s", h.tool.usage(h.action))
 	}
-	if n := h.action.Name; h.tool.name == "hunt_runs" && (n == "browsers" || n == "browser_code") {
+	if n := h.action.Name; h.tool.name == "hunt_runs" && (n == "browsers" || n == "browser_code" || n == "signups") {
 		hunt, platform, handle := huntWord(h.given["id"]) != "", huntWord(h.given["platform"]) != "", huntWord(h.given["handle"]) != ""
 		if hunt == (platform || handle) || platform != handle {
-			return fmt.Errorf("%s needs either id, for a hunt that is there, or platform and handle, for a hunt that is not started yet", n)
+			return fmt.Errorf("%s needs either id, for an AutoAi run that is there, or platform and handle, for a run that is not started yet", n)
 		}
 	}
 	if w := h.given["wait"]; w != nil && slices.Contains(known, "wait") {
@@ -393,7 +408,7 @@ func (h *huntActionCall) check() error {
 	}
 	if h.tool.numbers && slices.Contains(known, "id") && h.given["id"] != nil {
 		if n, err := strconv.ParseInt(huntWord(h.given["id"]), 10, 64); err != nil || n <= 0 {
-			return fmt.Errorf("there is no hunt %q; hunt_runs action=list shows the number of each hunt", huntWord(h.given["id"]))
+			return fmt.Errorf("there is no AutoAi run %q; hunt_runs action=list shows the number of each run", huntWord(h.given["id"]))
 		}
 	}
 	for _, a := range h.action.args() {
@@ -665,7 +680,7 @@ func huntFit(at string, prop map[string]any, v any) (any, error) {
 func huntFreeForm(m map[string]any) error {
 	for _, k := range huntOfProgram {
 		if m[k] != nil {
-			return fmt.Errorf("hunt.%s is for a hunt on a program: use create. create_free takes the target and the instructions in description", k)
+			return fmt.Errorf("hunt.%s is for an AutoAi run on a program: use create. create_free takes the target and the instructions in description", k)
 		}
 	}
 	for _, k := range []string{"description", "goal"} {
@@ -712,7 +727,7 @@ func (h *huntActionCall) present() (map[string]any, error) {
 	}
 	var answer map[string]any
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return nil, errors.New("the hunt engine's answer could not be read")
+		return nil, errors.New("the AutoAi engine's answer could not be read")
 	}
 	for _, list := range answer {
 		rows, _ := list.([]any)
@@ -872,13 +887,15 @@ func (h *huntActionCall) failure(err error) error {
 	ae := (*huntengine.APIError)(nil)
 	switch {
 	case !errors.As(err, &ae): // its text holds the engine's address
-		return fmt.Errorf("%s: the hunt engine does not answer", h.action.Name)
+		return fmt.Errorf("%s: the AutoAi engine does not answer", h.action.Name)
 	case ae.Status == http.StatusForbidden:
 		return fmt.Errorf("%s: only an admin may do this (%s)", h.action.Name, hide(ae.Message))
 	case ae.Status == http.StatusUnauthorized:
-		return fmt.Errorf("%s: the hunt engine refused AutoAR's sign-in", h.action.Name)
+		return fmt.Errorf("%s: the AutoAi engine refused AutoAR's sign-in", h.action.Name)
 	case ae.Status == http.StatusInternalServerError:
-		return fmt.Errorf("%s: the hunt engine failed", h.action.Name)
+		return fmt.Errorf("%s: the AutoAi engine failed", h.action.Name)
+	case ae.Status == http.StatusNotFound && h.tool.name == "hunt_approvals" && strings.HasPrefix(h.action.Route, "GET /api/intercept/pending/"):
+		return fmt.Errorf("%s: no open approval has the number %s. It may be decided (action=decided), or it is the number of a blocker: action=blockers with the id of the run shows those", h.action.Name, huntWord(h.given["item"]))
 	}
 	return fmt.Errorf("%s: %s", h.action.Name, hide(ae.Message))
 }

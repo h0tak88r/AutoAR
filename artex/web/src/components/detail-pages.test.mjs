@@ -63,7 +63,7 @@ test("Add test assets names the one step left for a host outside the scope, and 
     "utf8",
   );
   assert.match(page, /on Overview, under Operation constraints\. A host the program excludes stays refused\./);
-  assert.doesNotMatch(page, /Hunt-level asset intercept/);
+  assert.doesNotMatch(page, /run-level asset intercept/);
 });
 
 test("Cancel locate leaves the person in the chat a link to an approval opened", async () => {

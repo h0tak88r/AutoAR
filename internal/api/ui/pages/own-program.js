@@ -27,7 +27,7 @@
       <label class="ff-field ff-wide"><span>Link</span><input name="url" inputmode="url" value="${esc(p.url || '')}" autocomplete="off" placeholder="https://"></label>
       ${area('in_scope', 'In scope <b>*</b> <small>one per line</small>', p.in_scope, 7, 'op-list', '*.example.com&#10;api.example.net')}
       ${area('out_of_scope', 'Out of scope <small>one per line</small>', p.out_of_scope, 7, 'op-list', 'blog.example.com')}
-      ${area('rules', 'Rules <small>what the program allows and forbids: a hunt follows them</small>', p.rules, 6, 'ff-wide')}
+      ${area('rules', 'Rules <small>what the program allows and forbids: an AutoAi run follows them</small>', p.rules, 6, 'ff-wide')}
       <div class="ff-err" role="alert" hidden></div>
       <div class="op-foot">${handle ? '<button type="button" class="btn btn-danger btn-sm" data-op-delete>Delete</button>' : ''}<span class="eg-spacer"></span>
         <button type="button" class="btn btn-ghost btn-sm" data-close>Cancel</button><button type="submit" class="btn btn-primary btn-sm">${handle ? 'Save' : 'Add program'}</button></div></form>`;
@@ -50,7 +50,7 @@
     });
     const remove = form.querySelector('[data-op-delete]');
     if (handle) remove.addEventListener('click', async () => {
-      if (!await window.uiConfirm(`Delete the program "${p.name}"?\n\nIts scope and rules are removed. Findings, subdomains and hunts stay.`)) return;
+      if (!await window.uiConfirm(`Delete the program "${p.name}"?\n\nIts scope and rules are removed. Findings, subdomains and AutoAi runs stay.`)) return;
       remove.disabled = true;
       try {
         await window.apiDelete(at(handle));

@@ -144,7 +144,7 @@ func TestAllKeysWithoutCreditAreTold(t *testing.T) {
 	r := newRig(t, map[string]http.HandlerFunc{"deepseek": status(200, okReply)})
 	severalKeys(t, r, "told-1,told-2", func(string) http.HandlerFunc { return status(402, `{}`) })
 	r.post(t, "member", workerReq)
-	if n := r.noticeList(); len(n) != 1 || !strings.Contains(n[0], "Command Code has no credit left. Hunts go on with DeepSeek") {
+	if n := r.noticeList(); len(n) != 1 || !strings.Contains(n[0], "Command Code has no credit left. AutoAi runs go on with DeepSeek") {
 		t.Fatalf("notices = %q", n)
 	}
 }

@@ -419,10 +419,10 @@ func (e *Engine) banPauseDue(t *Task) (traffic.TargetHealthEvent, string, bool) 
 		}
 	}
 	limit := since.Add(banMaxIdle)
-	why := fmt.Sprintf("a hunt without a time limit waits at most %d hours", int(banMaxIdle/time.Hour))
+	why := fmt.Sprintf("a run without a time limit waits at most %d hours", int(banMaxIdle/time.Hour))
 	if dl := e.taskDeadline(t); dl > 0 {
 		limit = time.Unix(dl, 0).Add(-banDeadlineSlot)
-		why = "the time limit of the hunt leaves no useful time after that"
+		why = "the time limit of the run leaves no useful time after that"
 	}
 	if first.Until.Before(limit) {
 		return traffic.TargetHealthEvent{}, "", false
@@ -438,7 +438,7 @@ func (e *Engine) banPauseDue(t *Task) (traffic.TargetHealthEvent, string, bool) 
 	if n := len(h.bans) - len(hosts); n > 0 {
 		hosts = append(hosts, fmt.Sprintf("%d more", n))
 	}
-	reason := fmt.Sprintf("Paused: every target host in play banned this client, %s, and %s. Resume the hunt when the ban is over: it then asks each host once and goes on where it stopped.", strings.Join(hosts, ", "), why)
+	reason := fmt.Sprintf("Paused: every target host in play banned this client, %s, and %s. Resume the run when the ban is over: it then asks each host once and goes on where it stopped.", strings.Join(hosts, ", "), why)
 	return traffic.TargetHealthEvent{TaskID: t.ID, Host: first.Host, Outage: first.Outage, Ban: traffic.BanPauseDue, Until: first.Until, PlanResets: resets}, reason, true
 }
 

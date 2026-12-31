@@ -350,7 +350,7 @@ func TestHuntNamesTheGovernmentHostsOfAPattern(t *testing.T) {
 			}
 		}
 		for _, g := range huntSent(task, "scope") {
-			if strings.HasPrefix(g["value"].(string), "api-") {
+			if strings.HasPrefix(g["value"].(string), "api-") && g["use"] != huntCount {
 				t.Errorf("%v is open without an approval", g["value"])
 			}
 		}

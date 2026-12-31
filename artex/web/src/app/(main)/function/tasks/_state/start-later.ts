@@ -48,6 +48,8 @@ export function scheduleInForm({ id, name, starts_at, timezone, repeat, body, fo
       targetGateMode: body.target_gate == null ? "auto" : body.target_gate ? "on" : "off",
       turbo: body.turbo,
       autoOpenHosts: body.auto_open_hosts ?? false,
+      noAccounts: body.no_accounts ?? false,
+      bugHunt: body.bug_hunt ?? true,
       credentials: (body.credentials ?? []).map((c) => ({ ...c, note: c.note ?? "" })),
     },
   };

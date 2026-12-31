@@ -60,6 +60,9 @@ func (s *Server) signupTools(ctx context.Context) []actool.CoreTool {
 			if json.Unmarshal(in, &req) != nil || req.Action != "address" && req.Action != "mails" && req.Action != "search" {
 				return actool.Errorf("signup_mail action must be address, mails or search"), nil
 			}
+			if s.noAccountsHunt(run.TaskID) {
+				return actool.Text(noAccountsReply), nil
+			}
 			var out json.RawMessage
 			err := s.autoar.callAutoAR(ctx, signupWait, http.MethodPost, signupsPath+"/"+req.Action,
 				map[string]any{"grant": grant, "task": run.TaskID, "host": req.Host, "address": req.Address, "query": req.Query}, &out)

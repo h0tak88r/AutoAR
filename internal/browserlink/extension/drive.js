@@ -4,7 +4,7 @@
 // switch is on. The sign-ins are those of this Chrome profile, so it should be one that is made
 // for testing.
 
-import { ALL_SITES, createDriver } from './driver.js';
+import { ALL_SITES, LOST, createDriver } from './driver.js';
 import { createRecorder } from './recorder.js';
 import { EVERYWHERE, hostOf } from './scope.js';
 
@@ -15,10 +15,10 @@ const STEP = 30_000; // the longest a step may take
 const WORK = 24_000; // of it for waiting, so that there is an answer in time
 const TRIES = 4; // of a step in whose middle Chrome sends the debugger away
 const BLANK = 'about:blank';
-const LOST = /^(Detached while|Debugger is not attached|Cannot access a chrome-extension)/;
 const REST = 20_000; // then Chrome's debugger leaves the tab, until the next step
 const LAST = 3_000; // to read the last answers when the browser is taken back
 const WAKE = 0.5; // minutes; Chrome can stop the worker all the same
+const NOTICE = 'waits-'; // of a tab that waits for the person: with its id, the name of the notification
 
 // next asks AutoAR for a step, done gives it the result, over tells it that the switch is off.
 // post and takes are those of the recorder: what a tab sends is worth having in Traffic. records
@@ -27,8 +27,9 @@ export function createDrive(chrome, { scope, next, done, over, post, takes, reco
   const none = { on: false, error: '' };
   const nothing = () => ({ steps: 0, window: 0, group: 0, tabs: {}, at: {} });
   let kept = none; // on the disk, so that it goes on after Chrome was closed
-  // Until Chrome is closed. tabs: tabId -> { work, host, used, checks, theirs }, where theirs says
-  // that the person opened it. at: work -> the tab it is in.
+  // Until Chrome is closed. tabs: tabId -> { work, host, used, checks, told, theirs, menu }, where told is
+  // the check that the person got a notification for and theirs says that the person opened it.
+  // at: work -> the tab it is in.
   let seen = nothing();
   let turn = 0;
   let opening = Promise.resolve(); // one tab after the other, so that there is one window
@@ -132,6 +133,7 @@ export function createDrive(chrome, { scope, next, done, over, post, takes, reco
     Object.assign(tab, { host, used: Date.now(), checks: result.page?.checks ?? [] });
     // What needs the person comes to the front of the hunt's window, once.
     if (host && (step.do === 'show' || (tab.checks.length && !before))) await show(tabId).catch(() => {});
+    if (host) await notify(tabId, tab);
     const more = tabIds().filter((id) => seen.tabs[id].work === work && popped.delete(id)).length > 0;
     const shown = !tab.theirs && (step.do === 'show' || tab.checks.length > 0);
     return { host, ...result, ...(shown && { shown: title() }), ...(more && (await list(work).catch(() => ({})))) };
@@ -147,6 +149,7 @@ export function createDrive(chrome, { scope, next, done, over, post, takes, reco
       try {
         hand = await hold(tabId, now.do === 'goto');
       } catch (e) {
+        if (LOST.test(e.message) && !step.late && kept.on && tries < TRIES) continue; // sent away while it came
         if (now !== step) e.message = `The step was done. ${e.message}`;
         throw e;
       }
@@ -164,9 +167,36 @@ export function createDrive(chrome, { scope, next, done, over, post, takes, reco
 
   const tabIds = () => Object.keys(seen.tabs).map(Number);
 
+  // notify tells the person outside of Chrome that a tab waits for them, once for each check, and
+  // takes that back when the check is gone.
+  async function notify(tabId, tab) {
+    const [check = ''] = tab.checks;
+    if (check === (tab.told ?? '')) return;
+    tab.told = check;
+    if (!check) return hush(tabId);
+    await chrome.notifications.create(NOTICE + tabId, {
+      type: 'basic',
+      iconUrl: 'icons/128.png',
+      title: 'AutoAR needs you',
+      message: `${check} on ${tab.host}. Click here to open the tab, and solve it there.`,
+      contextMessage: name(),
+      requireInteraction: true, // it can take the person hours to come back
+    }).catch(() => {});
+  }
+
+  const hush = (tabId) => chrome.notifications.clear(NOTICE + tabId).catch(() => {});
+
+  // onNotice is a click on it.
+  async function onNotice(id) {
+    if (!id.startsWith(NOTICE)) return;
+    const tabId = Number(id.slice(NOTICE.length));
+    await Promise.all([hush(tabId), show(tabId, true).catch(() => {})]); // the tab may be closed
+  }
+
   // forget leaves the work in the one of its other tabs that it used last.
   function forget(tabId) {
-    const { work } = seen.tabs[tabId];
+    const { work, told } = seen.tabs[tabId];
+    if (told) void hush(tabId);
     delete seen.tabs[tabId];
     if (seen.at[work] !== tabId) return;
     const [last] = tabIds().filter((id) => seen.tabs[id].work === work).sort((a, b) => seen.tabs[b].used - seen.tabs[a].used);
@@ -281,11 +311,11 @@ export function createDrive(chrome, { scope, next, done, over, post, takes, reco
     if (hands.has(tabId)) return hands.get(tabId);
     await leaving.get(tabId);
     const driver = createDriver(chrome, tabId, scope);
-    await driver.attach().catch(async (e) => {
+    await driver.attach(!seen.tabs[tabId]?.menu).catch(async (e) => {
       if (!e.closed || !leaves) throw e;
       await chrome.tabs.update(tabId, { url: BLANK });
       await blank(tabId);
-      await driver.attach();
+      await driver.attach(false);
     });
     const nothing = async () => {};
     let gone;
@@ -328,6 +358,7 @@ export function createDrive(chrome, { scope, next, done, over, post, takes, reco
 
   async function finish(error) {
     const tabs = tabIds();
+    for (const tabId of tabs) if (seen.tabs[tabId].told) void hush(tabId);
     turn += 1;
     kept = { on: false, error };
     Object.assign(seen, { tabs: {}, at: {} }); // they stay open, for the person
@@ -358,8 +389,9 @@ export function createDrive(chrome, { scope, next, done, over, post, takes, reco
 
   // The person closed the tab, or Chrome's bar about the debugger: that is a no for all of them.
   async function onDetach({ tabId }, reason) {
-    if (!hands.has(tabId)) return;
+    if (!hands.has(tabId) && !(tabId in seen.tabs)) return;
     if (reason === 'canceled_by_user') return stop();
+    if (seen.tabs[tabId]) seen.tabs[tabId].menu = true; // of another extension, most likely
     await letGo(tabId);
   }
 
@@ -371,5 +403,5 @@ export function createDrive(chrome, { scope, next, done, over, post, takes, reco
 
   const owns = (tabId) => tabId in seen.tabs;
 
-  return { ready, start, stop, end, reveal, onOpened, onClosed, onEvent, onDetach, owns, snapshot };
+  return { ready, start, stop, end, reveal, onOpened, onClosed, onNotice, onEvent, onDetach, owns, snapshot };
 }

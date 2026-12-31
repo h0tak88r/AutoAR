@@ -18,6 +18,8 @@ export type ProgramTaskState = {
   accountsError: string;
   /** Ticked in-scope assets; all of them at first. */
   targets: ReadonlySet<string>;
+  /** The hunt covers the ticked assets alone, when some are not ticked. */
+  targetsOnly: boolean;
   accountIDs: ReadonlySet<number>;
   instructions: string;
   /** null until somebody edits them: the standard ones from AutoAR. */
@@ -45,6 +47,7 @@ export type ProgramTaskAction =
   | { type: "accountsFailed"; error: string }
   | { type: "accountsImported"; program: HuntProgramRef; accounts: HuntTestAccount[]; ids: readonly number[] }
   | { type: "targetsTicked"; targets: readonly string[]; ticked: boolean }
+  | { type: "targetsOnlyTicked"; ticked: boolean }
   | { type: "accountTicked"; id: number; ticked: boolean }
   | { type: "fieldChanged"; field: TextField; value: string }
   | { type: "blindTicked"; ticked: boolean }
@@ -61,6 +64,7 @@ export const initialProgramTaskState: ProgramTaskState = {
   accounts: null,
   accountsError: "",
   targets: new Set(),
+  targetsOnly: true,
   accountIDs: new Set(),
   instructions: "",
   limits: null,
@@ -108,6 +112,7 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
         limits: input.limits && input.limits.join("\n"),
         workers: input.workers ? String(input.workers) : "",
         blind: input.blind,
+        targetsOnly: input.targets_only ?? true,
         signups: input.signups,
         signupAddress: input.signup_address ?? "",
         accountIDs: new Set(input.test_account_ids),
@@ -152,6 +157,8 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
     }
     case "targetsTicked":
       return { ...state, targets: ticked(state.targets, action.targets, action.ticked) };
+    case "targetsOnlyTicked":
+      return { ...state, targetsOnly: action.ticked };
     case "accountTicked":
       return { ...state, accountIDs: ticked(state.accountIDs, [action.id], action.ticked) };
     case "fieldChanged":
@@ -194,6 +201,7 @@ export function programTaskInput(state: ProgramTaskState): { input?: HuntTaskInp
   if (!detail || detail.in_scope.length === 0) return { problem: "scope" };
   const targets = detail.in_scope.filter((asset) => state.targets.has(asset));
   if (targets.length === 0) return { problem: "targets" };
+  const all = targets.length === detail.in_scope.length;
   // Empty is 0, which leaves the choice to AutoAR.
   const workers = Number(state.workers);
   if (state.workers.trim() && !(Number.isInteger(workers) && workers >= 1 && workers <= MAX_WORKERS)) {
@@ -203,7 +211,8 @@ export function programTaskInput(state: ProgramTaskState): { input?: HuntTaskInp
     input: {
       platform: program.platform,
       handle: program.handle,
-      targets: targets.length === detail.in_scope.length ? [] : targets,
+      targets: all ? [] : targets,
+      ...(!all && { targets_only: state.targetsOnly }),
       instructions: state.instructions.trim(),
       limits: programTaskLimits(state)
         .split("\n")

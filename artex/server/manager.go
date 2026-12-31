@@ -2160,7 +2160,7 @@ func (m *Manager) keepTaskPaused(id string) error {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return fmt.Errorf("hunt %s is unavailable for pause", id)
+		return fmt.Errorf("run %s is unavailable for pause", id)
 	}
 	if t, ok := m.Task(id); ok {
 		t.updateLifecycle(func(state *taskLifecycleState) { state.PauseReason, state.QueuedAt = "", 0 })

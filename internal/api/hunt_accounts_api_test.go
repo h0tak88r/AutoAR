@@ -213,11 +213,11 @@ func TestHuntAccountsMadeBy(t *testing.T) {
 		return strings.Join(out, "\n")
 	}
 	const rest = "by-agent: autoar-hunter 0\nby-hand: adm 0\nby-mcp: MCP 0\nby-nobody:  0\n"
-	if got := seen(); got != rest+"of-7: Hunt 7 7\nof-9: Hunt 9 0\nof-another-8: Hunt 8 0" {
+	if got := seen(); got != rest+"of-7: AutoAi run 7 7\nof-9: AutoAi run 9 0\nof-another-8: AutoAi run 8 0" {
 		t.Errorf("with the engine:\n%s", got)
 	}
 	e.fail["/api/tasks"] = 500
-	if got := seen(); got != rest+"of-7: Hunt 7 0\nof-9: Hunt 9 0\nof-another-8: Hunt 8 0" {
+	if got := seen(); got != rest+"of-7: AutoAi run 7 0\nof-9: AutoAi run 9 0\nof-another-8: AutoAi run 8 0" {
 		t.Errorf("without the engine:\n%s", got)
 	}
 }

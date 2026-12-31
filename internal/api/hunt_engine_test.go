@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -905,7 +906,7 @@ func TestHuntEngineCreateOptions(t *testing.T) {
 	options := map[string]any{
 		"category_id": 4, "llm_profile_ids": []int{3, 1}, "llm_rotate": true, "source_task_ids": []string{"7", "8"}, "company_ids": []int{5},
 		"timeout_seconds": 5400, "plan_heartbeat_seconds": 1200, "seed_first_intent": true, "coverage_enabled": false,
-		"task_mode": "coverage", "coverage_profile": "android_apk", "target_gate": false, "turbo": true, "auto_open_hosts": true,
+		"task_mode": "coverage", "coverage_profile": "android_apk", "target_gate": false, "turbo": true, "auto_open_hosts": true, "no_accounts": true,
 	}
 	in := map[string]any{"platform": "h1", "handle": "acme", "goal": "Find IDOR", "description": "The app is in\n- /data/drafts/1/app.apk (3 MB)",
 		"intercept_rules": []huntRule{{true, "allow", "domain_suffix", "*.app.acme.example", ""}, {true, "allow", "exact_ip", "192.0.2.7", ""}, {true, "block", "fuzzy_url", "/logout", "ends the session"}},
@@ -991,8 +992,8 @@ func TestHuntEngineOptionsKeepTheScope(t *testing.T) {
 		"company with a wider network":    {"company_ids", []int{2}, 400, "192.0.2.0/23"},
 		"company with an excluded domain": {"company_ids", []int{3}, 400, "careers.acme.example"},
 		"company that is gone":            {"company_ids", []int{9}, 404, "not started"},
-		"hunt with a foreign domain":      {"source_task_ids", []string{"1"}, 400, "linked hunt 1 has beta.example in its scope"},
-		"hunt with a foreign host":        {"source_task_ids", []string{"2"}, 400, "linked hunt 2 has beta.example in its scope"},
+		"hunt with a foreign domain":      {"source_task_ids", []string{"1"}, 400, "linked AutoAi run 1 has beta.example in its scope"},
+		"hunt with a foreign host":        {"source_task_ids", []string{"2"}, 400, "linked AutoAi run 2 has beta.example in its scope"},
 		"hunt with an excluded host":      {"source_task_ids", []string{"3"}, 400, "careers.acme.example"},
 		"hunt that is gone":               {"source_task_ids", []string{"9"}, 404, "not started"},
 		"mode without the pacing rules":   {"task_mode", " CTF", 400, "only for a lab of your own"},
@@ -1056,7 +1057,7 @@ func TestHuntEngineNetworkWithAnExcludedAddress(t *testing.T) {
 
 // The engine refuses a goal of fewer than 80 characters (artex/server/goal_gate.go).
 func TestHuntGoalIsLongEnough(t *testing.T) {
-	if g := huntGoal(&huntProgram{Name: "X"}, "X", []string{"a.io"}, nil, nil); len(g) < 80 {
+	if g := huntGoal(&huntProgram{Name: "X"}, "X", []string{"a.io"}, nil, nil, false); len(g) < 80 {
 		t.Errorf("%d characters: %s", len(g), g)
 	}
 }
@@ -1069,8 +1070,44 @@ func TestHuntGoalSentences(t *testing.T) {
 		"Is it safe?":    "Is it safe?\n\nTargets",
 		"هل هو آمن؟":     "هل هو آمن؟\n\nTargets",
 	} {
-		if g := huntGoal(&huntProgram{Name: "X"}, goal, []string{"a.io"}, nil, nil); !strings.Contains(g, want) {
+		if g := huntGoal(&huntProgram{Name: "X"}, goal, []string{"a.io"}, nil, nil, false); !strings.Contains(g, want) {
 			t.Errorf("%q gives %q", goal, g)
+		}
+	}
+}
+
+// A hunt is a bug hunt until a person chooses Pentest. One with targets covers them alone, until
+// the person wants the rest of the scope too.
+func TestHuntModeAndFocus(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	const only = "covers these targets and nothing else"
+	for name, c := range map[string]struct {
+		in            map[string]any
+		mode, focused bool
+	}{
+		"nothing said":        {map[string]any{}, true, false},
+		"a pentest":           {map[string]any{"bug_hunt": false}, false, false},
+		"a target":            {map[string]any{"targets": []string{"app.acme.example"}, "bug_hunt": true}, true, true},
+		"a target, said so":   {map[string]any{"targets": []string{"app.acme.example"}, "targets_only": true}, true, true},
+		"and the rest too":    {map[string]any{"targets": []string{"app.acme.example"}, "targets_only": false}, true, false},
+		"only, but no target": {map[string]any{"targets": []string{" "}, "targets_only": true}, true, false},
+	} {
+		in := map[string]any{"platform": "h1", "handle": "acme", "goal": "Find IDOR"}
+		maps.Copy(in, c.in)
+		if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", in); code != 201 {
+			t.Fatalf("%s: %d %s", name, code, raw)
+		}
+		task := e.created[len(e.created)-1]
+		if task["bug_hunt"] != c.mode {
+			t.Errorf("%s: bug_hunt = %v", name, task["bug_hunt"])
+		}
+		covered := false // another host of the program is one to cover
+		for _, g := range huntSent(task, "scope") {
+			covered = covered || g["value"] == "shop.example" && g["use"] == nil
+		}
+		if goal := task["goal"].(string); strings.Contains(goal, only) != c.focused || covered == c.focused {
+			t.Errorf("%s: another host is covered: %v, goal: %s", name, covered, goal)
 		}
 	}
 }

@@ -61,6 +61,8 @@ type Server struct {
 	autoar *autoarMode   // nil unless AutoAR runs this server (autoar_identity.go)
 	linked linkedSignIns // what linked browsers gave to agents (autoar_linked.go)
 	costs  huntCosts     // of the model calls (autoar_cost.go)
+	// toldAnswers has the answers of the operator that each work was reminded of (autoar_reopen.go).
+	toldAnswers sync.Map
 
 	dreamer       *dreamerService
 	dnslogService dnslogService
@@ -434,6 +436,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		wireAgentAugment(m.pg, s.skillDir, s.hostTools, s.execPriv, s.browser, s.browserProxyForTask) // wire visible skills/MCP + traffic/orchestration host tools into the agent toolset
 		domainReg := s.buildDomainReg()
 		wireTools(m.pg, domainReg, m.TrafficEnabled) // built-in tools table: filter per agent + override description/schema + inject defaults
+		s.answersFirst()                             // AutoAR: what a person answered already is not asked again
+		s.lentBrowserFirst()                         // AutoAR: a bot challenge is tried in the lent browser before a check counts as blocked
 		seedPrompts(m.pg)                            // seed built-in agent default prompt bodies into agent_prompts (only when empty)
 		warnBrokenSkills(s.skillDir)                 // surface skills whose frontmatter silently failed to parse
 		if err := s.seedDNSLog(); err != nil {
@@ -591,6 +595,7 @@ func (s *Server) restoreTaskRuntimes() {
 		} else if n > 0 {
 			log.Printf("[engine] task %s reset %d leftover running intents to open", t.ID, n)
 		}
+		s.engine.closeEndedRequests(t) // AutoAR
 		// A slow or contended replay must not block startup indefinitely. A task
 		// whose replay timed out is retried in the background below, bounded, so a
 		// contended row does not stay queued until the next restart.
@@ -1748,13 +1753,13 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
 	dtos := make([]TaskDTO, 0, len(list))
-	opensHosts := s.opensHosts(r.Context()) // AutoAR
+	opensHosts, bugHunts, noAccounts := s.opensHosts(r.Context()), s.bugHunts(r.Context()), s.noAccountsHunts(r.Context()) // AutoAR
 	for _, t := range list {
 		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
 			continue
 		}
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
-		dto.AutoOpenHosts = opensHosts[t.ID]
+		dto.AutoOpenHosts, dto.BugHunt, dto.NoAccounts = opensHosts[t.ID], bugHunts[t.ID], noAccounts[t.ID]
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
 		dtos = append(dtos, dto)
@@ -2470,8 +2475,8 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, openHostsStatus(err), err.Error())
 			return
 		}
-		req.by, req.from = s.approver(r), clientIP(r, s.trustedProxies)
 	}
+	req.by, req.from = s.approver(r), clientIP(r, s.trustedProxies) // AutoAR
 	if strings.TrimSpace(req.Description) == "" {
 		req.Description = "Unnamed task"
 	}
@@ -2631,7 +2636,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.launchTask(t, seedText, seedFirst, skipGoals)
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
-	dto.AutoOpenHosts = req.AutoOpenHosts
+	dto.AutoOpenHosts, dto.BugHunt, dto.NoAccounts = req.AutoOpenHosts, req.BugHunt, req.NoAccounts
 	writeJSON(w, 201, dto)
 }
 
@@ -3031,7 +3036,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
-	dto.AutoOpenHosts = s.opensHosts(r.Context())[t.ID] // AutoAR
+	dto.AutoOpenHosts, dto.BugHunt, dto.NoAccounts = s.opensHosts(r.Context())[t.ID], s.bugHunts(r.Context())[t.ID], s.noAccountsHunts(r.Context())[t.ID] // AutoAR
 	metrics, err := s.m.PG().TaskListMetrics(t.ExpID)
 	if err != nil {
 		log.Printf("[tasks] detail metrics query failed for %s — metrics zeroed: %v", t.ID, err)
@@ -3969,7 +3974,7 @@ func (s *Server) deleteFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	n, err := s.m.pg.DeleteFinding(id)
 	if errors.Is(err, db.ErrTaskArchiveState) {
-		writeErr(w, 409, "The hunt of this finding is archived or being archived. Restore the hunt first, then delete the finding.")
+		writeErr(w, 409, "The AutoAi run of this finding is archived or being archived. Restore the run first, then delete the finding.")
 		return
 	}
 	if err != nil {

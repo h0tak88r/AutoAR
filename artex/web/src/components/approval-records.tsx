@@ -70,7 +70,7 @@ function originLabel(row: InterceptApprovalRow) {
 
 function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; detail?: boolean }) {
   const [locating, setLocating] = React.useState(false);
-  const label = detail && row.task_id ? t("Hunt {id}", { id: row.task_id }) : originLabel(row);
+  const label = detail && row.task_id ? t("AutoAi run {id}", { id: row.task_id }) : originLabel(row);
   const query = new URLSearchParams({ approval: String(row.id) });
   let href: string | undefined;
   if (row.conversation_id) {
@@ -292,13 +292,17 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
           {input.task ? (
             <>
               <CodeBlock
-                label={t("Hunt description (legacy)")}
+                label={t("AutoAi run description (legacy)")}
                 text={input.task.description}
                 truncated={input.task.truncated}
               />
-              <CodeBlock label={t("Hunt goals (legacy)")} text={input.task.goal} truncated={input.task.truncated} />
               <CodeBlock
-                label={t("Hunt operation constraints (legacy)")}
+                label={t("AutoAi run goals (legacy)")}
+                text={input.task.goal}
+                truncated={input.task.truncated}
+              />
+              <CodeBlock
+                label={t("AutoAi run operation constraints (legacy)")}
                 text={JSON.stringify(input.task.constraints, null, 2)}
               />
             </>
@@ -399,7 +403,7 @@ export function EgressOptIn({
           disabled={disabled}
           onCheckedChange={(value) => onCheckedChange(value === true)}
         />
-        <label htmlFor={id}>{t("Also allow this target for the hunt's egress")}</label>
+        <label htmlFor={id}>{t("Also allow this target for the AutoAi run's egress")}</label>
       </div>
       {lines.map((line, index) => (
         <p key={`${index}-${line}`} className="ps-6">

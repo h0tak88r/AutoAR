@@ -65,7 +65,7 @@ export function StartLater({ value, onChange }: { value: HuntWhen | null; onChan
           </div>
           <p id="hunt-later-note" className="text-muted-foreground text-xs">
             {t(
-              "{zone} time. The program's scope is read again before each run. A run is left out while the last hunt is running or paused.",
+              "{zone} time. The program's scope is read again before each run. A run is left out while the last AutoAi run is running or paused.",
               { zone: value.timezone },
             )}
           </p>

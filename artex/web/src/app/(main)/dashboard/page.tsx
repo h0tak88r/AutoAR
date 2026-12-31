@@ -466,7 +466,7 @@ export default function DashboardPage() {
         <Card className="gap-1">
           <CardHeader className="pb-0">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <TargetIcon className="size-3" /> {t("Active hunts")}
+              <TargetIcon className="size-3" /> {t("Active AutoAi runs")}
             </div>
             <div className="flex items-baseline gap-1.5">
               <span className="text-2xl font-semibold tabular-nums">{tasksByStatus.running ?? 0}</span>
@@ -483,7 +483,7 @@ export default function DashboardPage() {
             {(tasksByStatus.done ?? 0) > 0 && (
               <span className="text-emerald-400">{t("Completed {count}", { count: tasksByStatus.done })}</span>
             )}
-            {tasks.length === 0 && <span className="text-muted-foreground">{t("No hunts")}</span>}
+            {tasks.length === 0 && <span className="text-muted-foreground">{t("No AutoAi runs")}</span>}
           </CardContent>
         </Card>
 
@@ -511,7 +511,7 @@ export default function DashboardPage() {
             </div>
             <div className="text-2xl font-semibold tabular-nums">{totalAssets}</div>
           </CardHeader>
-          <CardContent className="text-[10px] text-muted-foreground">{t("Shared across hunts")}</CardContent>
+          <CardContent className="text-[10px] text-muted-foreground">{t("Shared across AutoAi runs")}</CardContent>
         </Card>
 
         {/* Traffic exchanges */}
@@ -584,7 +584,7 @@ export default function DashboardPage() {
                           "New: from the llm_usage metering ledger, exact per call and including aborted runs; only covers data since it was enabled",
                         )
                       : t(
-                          "Old: from activity stats (includes historical hunts); aborted runs are not counted and it cannot break down by model",
+                          "Old: from activity stats (includes historical AutoAi runs); aborted runs are not counted and it cannot break down by model",
                         )
                   }
                   className={cn(
@@ -665,7 +665,7 @@ export default function DashboardPage() {
                 {formatTokens(displayedTokens.input + displayedTokens.output) || "—"}
               </div>
               <div className="mt-0.5 text-[10px] text-muted-foreground">
-                {t("{count} hunts", { count: displayedTokens.taskCount })}
+                {t("{count} AutoAi runs", { count: displayedTokens.taskCount })}
               </div>
             </div>
 
@@ -843,7 +843,7 @@ export default function DashboardPage() {
                 href="/function/tasks"
                 className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
               >
-                {t("View hunts")} <ArrowUpRightIcon className="size-3" />
+                {t("View AutoAi runs")} <ArrowUpRightIcon className="size-3" />
               </Link>
             </div>
           </div>
@@ -942,10 +942,12 @@ export default function DashboardPage() {
         <div className="flex items-center justify-between border-b px-4 py-3">
           <div className="flex items-center gap-1.5 text-xs font-semibold">
             <ClockIcon className="size-3.5 text-muted-foreground" />
-            {t("Hunts")}
+            {t("AutoAi runs")}
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-muted-foreground">{t("{count} hunts", { count: tasks.length })}</span>
+            <span className="text-[10px] text-muted-foreground">
+              {t("{count} AutoAi runs", { count: tasks.length })}
+            </span>
             <Link
               href="/function/tasks"
               className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
@@ -958,7 +960,7 @@ export default function DashboardPage() {
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr className="border-b">
-                {["Hunt", "Status", "Engine", "Goal progress", "In flight", "Last activity"].map((h) => (
+                {["AutoAi run", "Status", "Engine", "Goal progress", "In flight", "Last activity"].map((h) => (
                   <th
                     key={h}
                     className="px-4 py-2 text-start text-[9px] font-semibold uppercase tracking-widest text-muted-foreground first:ps-4"
@@ -972,7 +974,7 @@ export default function DashboardPage() {
               {sortedTasks.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-6 text-center text-xs text-muted-foreground">
-                    {t("No hunts")}
+                    {t("No AutoAi runs")}
                   </td>
                 </tr>
               ) : (

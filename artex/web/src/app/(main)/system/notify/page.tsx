@@ -222,7 +222,7 @@ export default function NotifyPage() {
     const taskIDs = parseIDs(form.taskIDsText);
     const assetIDs = parseIDs(form.assetIDsText);
     if (!taskIDs || !assetIDs) {
-      toast.error(t("Hunt and asset IDs must be whole numbers separated by commas or spaces"));
+      toast.error(t("AutoAi run and asset IDs must be whole numbers separated by commas or spaces"));
       return;
     }
     const config = buildConfig();
@@ -676,7 +676,7 @@ export default function NotifyPage() {
                     </p>
                   </div>
                   <div className="grid gap-2">
-                    <Label htmlFor="n-tasks">{t("Restrict to hunt IDs")}</Label>
+                    <Label htmlFor="n-tasks">{t("Restrict to AutoAi run IDs")}</Label>
                     <Input
                       id="n-tasks"
                       placeholder="1, 2, 3"
@@ -693,7 +693,7 @@ export default function NotifyPage() {
                       onChange={(e) => setF({ assetIDsText: e.target.value })}
                     />
                     <p className="text-muted-foreground text-xs">
-                      {t("Empty hunt/asset = no restriction; when filled, the finding must intersect them.")}
+                      {t("Empty AutoAi run/asset = no restriction; when filled, the finding must intersect them.")}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 text-sm">

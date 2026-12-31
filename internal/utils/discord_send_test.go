@@ -344,7 +344,7 @@ func TestDiscordCardFrom(t *testing.T) {
 		"**Hit!**\n**Severity:** `critical`\n**Matched-At:** `https://x.example.com/`":                  "critical|Hit!|||Severity=`critical`|Matched-At=`https://x.example.com/`",
 		"**Firebase exposure** [high]\n**db.example.com**\nopen rules":                                  "high|Firebase exposure|**db.example.com**\nopen rules|",
 		"**Blind XSS Fire!**\n**IP:** `10.0.0.1`\n**Cookies:** ```a=1\nb=2```":                          "|Blind XSS Fire!|||IP=`10.0.0.1`|Cookies=```a=1\nb=2```",
-		"**AI agent** — see https://example.com":                                                        "|AI agent|see https://example.com|",
+		"**AutoAR Agent** — see https://example.com":                                                    "|AutoAR Agent|see https://example.com|",
 		"one line\nhttps://example.com/x":                                                               "||one line\nhttps://example.com/x|",
 		"":                                                                                              "|||",
 	} {

@@ -76,7 +76,7 @@ type TypeMeta = {
 
 const typeMeta: Record<ExploreKind, TypeMeta> = {
   task: {
-    label: t("Root hunt"),
+    label: t("Root AutoAi run"),
     icon: Flag,
     iconBg: "bg-slate-500",
     chip: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
@@ -444,7 +444,7 @@ function ExploreNode({ data, selected }: NodeProps<ExploreRFNode>) {
             <Badge
               variant="outline"
               className="max-w-32 truncate"
-              title={t("Inherited from hunt #{id}, read-only", { id: n.source_task_id })}
+              title={t("Inherited from AutoAi run #{id}, read-only", { id: n.source_task_id })}
             >
               {t("Source #{id}", { id: n.source_task_id })}
             </Badge>
@@ -530,7 +530,7 @@ function NodeDetailSheet({
                 </div>
                 {node.inherited && node.source_task_id && (
                   <Badge variant="outline" className="ms-auto shrink-0">
-                    {t("Source hunt #{id} · read-only", { id: node.source_task_id })}
+                    {t("Source AutoAi run #{id} · read-only", { id: node.source_task_id })}
                   </Badge>
                 )}
               </div>
@@ -560,7 +560,7 @@ function NodeDetailSheet({
                     <span className="font-mono text-xs">{node.origin}</span>
                   </DetailRow>
                   {node.inherited && node.source_task_id && (
-                    <DetailRow label={t("Source hunt")}>
+                    <DetailRow label={t("Source AutoAi run")}>
                       <span className="font-mono text-xs">
                         {t("#{id} (inherited, read-only)", { id: node.source_task_id })}
                       </span>

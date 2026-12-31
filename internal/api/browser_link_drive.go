@@ -45,7 +45,7 @@ var (
 var browserDrivesSince = time.Now()
 
 const (
-	browserDriveOff   = "No browser is lent to this hunt right now. Go on without one. When this work needs one, ask the operator with ask_operator to switch on Let the hunt use this browser in the extension AutoAR Browser Link."
+	browserDriveOff   = "No browser is lent to this hunt right now. Go on without one. When this work needs one, ask the operator with ask_operator to switch on Let the AutoAi run use this browser in the extension AutoAR Browser Link."
 	browserDriveSoon  = "AutoAR has just started again. A browser that is lent to this hunt comes back within a minute: try again then. Do not ask the operator before that."
 	browserDriveTaken = "The operator took the browser back. Go on without it."
 	browserDriveLate  = "The browser did not answer in time. The step may still have been done: read the page before you repeat it."
@@ -415,6 +415,10 @@ func huntBrowserDrive(c *gin.Context) {
 		}
 	}
 	c.Header("Cache-Control", "no-store")
+	if in.Step.Do == "lent" { // the engine asks only this, and no browser hears of it
+		c.JSON(http.StatusOK, gin.H{"lent": len(lent) > 0})
+		return
+	}
 	refuse := func(why string) { c.JSON(http.StatusConflict, gin.H{"error": why}) }
 	switch {
 	case len(names) == 0 && away > 0:

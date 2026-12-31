@@ -917,8 +917,8 @@
  list = prog.hunts || [];
  } catch (_) { return; } // a program without a scope cannot be hunted
  sec.innerHTML = `<h3>AutoAi runs${list.length ? ` (${list.length})` : ''}</h3>
- ${list.map((h) => `<div style="font-size:12px;padding:3px 0;"><button type="button" class="tri-link" data-act="hunt" data-path="${esc(h.path)}">${esc(h.name || `Hunt ${h.id}`)}</button> <span class="fx-muted">${esc(HUNT_STATE[h.status] || h.status || '')}</span></div>`).join('')}
- <button type="button" class="btn btn-secondary" data-act="hunt" data-path="${esc('/function/tasks/?' + new URLSearchParams({ platform: p.platform || '', handle: p.handle || '' }))}" style="margin-top:8px;">New hunt</button>`;
+ ${list.map((h) => `<div style="font-size:12px;padding:3px 0;"><button type="button" class="tri-link" data-act="hunt" data-path="${esc(h.path)}">${esc(h.name || `AutoAi run ${h.id}`)}</button> <span class="fx-muted">${esc(HUNT_STATE[h.status] || h.status || '')}</span></div>`).join('')}
+ <button type="button" class="btn btn-secondary" data-act="hunt" data-path="${esc('/function/tasks/?' + new URLSearchParams({ platform: p.platform || '', handle: p.handle || '' }))}" style="margin-top:8px;">New AutoAi run</button>`;
  sec.hidden = false;
  })();
 

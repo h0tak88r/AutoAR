@@ -75,7 +75,7 @@ function go({ action, origins }) {
 }
 
 async function record(tabId, url) {
-  if (drive.owns(tabId)) throw new Error('This is a tab of the hunt. What it sends is in the hunt’s Traffic already.');
+  if (drive.owns(tabId)) throw new Error('This is a tab of the AutoAi run. What it sends is in the run’s Traffic already.');
   await recorder.start(tabId, url);
 }
 
@@ -87,7 +87,7 @@ const granted = {
 };
 
 function lend() {
-  if (!link.snapshot().link) throw new Error('This browser is not linked to a hunt.');
+  if (!link.snapshot().link) throw new Error('This browser is not linked to an AutoAi run.');
   return drive.start();
 }
 
@@ -121,7 +121,7 @@ const doesForAgents = {
   keep: ({ host }) => attempt(() => link.keep(String(host))),
   record: ({ tabId }, own) => attempt(async () => {
     const tab = (await agents.tabs()).find((t) => t.id === tabId);
-    if (!tab && tabId !== own) throw new Error('This tab is closed, or it left the hunt’s scope.');
+    if (!tab && tabId !== own) throw new Error('This tab is closed, or it left the AutoAi run’s scope.');
     await record(tabId, tab ? `https://${tab.host}/` : '');
   }),
   remove: does.remove,
@@ -187,6 +187,7 @@ watchRequests();
 chrome.cookies.onChanged.addListener(link.onCookie);
 chrome.tabs.onCreated.addListener(drive.onOpened);
 chrome.tabs.onRemoved.addListener(drive.onClosed);
+chrome.notifications.onClicked.addListener(drive.onNotice);
 chrome.alarms.onAlarm.addListener(link.onAlarm);
 for (const part of [recorder, drive]) {
   chrome.debugger.onEvent.addListener(part.onEvent);

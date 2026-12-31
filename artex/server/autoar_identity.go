@@ -57,6 +57,8 @@ type autoarMode struct {
 	callbackHost atomic.Pointer[string]
 	// callbackAttrs keeps what an agent created a callback address for, by address id.
 	callbackAttrs sync.Map
+	// lentTried has the hosts that each work tried in the lent browser (autoar_challenge.go).
+	lentTried sync.Map
 }
 
 // AutoARFromEnv reads AutoAR mode from the environment. The option does nothing

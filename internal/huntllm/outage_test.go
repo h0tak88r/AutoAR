@@ -69,8 +69,8 @@ func TestEmptyAccountIsLeftAloneAndTriedAgain(t *testing.T) {
 		t.Fatalf("forgotten before it answered: %+v", o)
 	}
 	call(3, "commandcode,opencode,opencode,opencode")
-	if n := r.noticeList(); len(n) != 1 || n[0] != "An AI provider stopped working for the hunts | Command Code has no credit left. "+
-		"Hunts go on with OpenCode Zen. Add credit, then press Test in Settings, AI Providers." {
+	if n := r.noticeList(); len(n) != 1 || n[0] != "An AI provider stopped working for the AutoAi runs | Command Code has no credit left. "+
+		"AutoAi runs go on with OpenCode Zen. Add credit, then press Test in Settings, AI Providers." {
 		t.Fatalf("notices = %q", n)
 	}
 
@@ -140,8 +140,8 @@ func TestRefusedKeyIsTold(t *testing.T) {
 	r.post(t, "member", workerReq)
 	r.post(t, "admin", workerReq)
 	n := r.noticeList()
-	if len(n) != 1 || n[0] != "An AI provider stopped working for the hunts | OpenRouter refuses AutoAR's key. "+
-		"Hunts go on with DeepSeek (official). Save a working key in Settings, AI Providers." {
+	if len(n) != 1 || n[0] != "An AI provider stopped working for the AutoAi runs | OpenRouter refuses AutoAR's key. "+
+		"AutoAi runs go on with DeepSeek (official). Save a working key in Settings, AI Providers." {
 		t.Fatalf("notices = %q", n)
 	}
 	if o := r.Outages(); len(o) != 1 || o["openrouter"].Kind != BadKey || strings.Contains(o["openrouter"].Reason, "secret") {
@@ -177,11 +177,11 @@ func TestAllProvidersOutIsToldOnce(t *testing.T) {
 		}
 	}
 	n := r.noticeList()
-	if len(n) != 1 || n[0] != "The hunts wait: no AI model answers | Command Code has no credit left; OpenRouter refuses AutoAR's key; DeepSeek (official) has no credit left. "+
-		"Add credit or save a working key, then press Test in Settings, AI Providers. The hunts go on by themselves once a model answers." {
+	if len(n) != 1 || n[0] != "The AutoAi runs wait: no AI model answers | Command Code has no credit left; OpenRouter refuses AutoAR's key; DeepSeek (official) has no credit left. "+
+		"Add credit or save a working key, then press Test in Settings, AI Providers. The AutoAi runs go on by themselves once a model answers." {
 		t.Fatalf("notices = %q", n)
 	}
-	const wait = "No AI model answers, so the hunts wait. Settings, AI Providers says why."
+	const wait = "No AI model answers, so the AutoAi runs wait. Settings, AI Providers says why."
 	if admin, member := r.Trouble(true), r.Trouble(false); admin != wait || member != wait {
 		t.Fatalf("trouble = %q, for a member %q", admin, member)
 	}
@@ -308,7 +308,7 @@ func TestPassingOutageIsToldWhenItLasts(t *testing.T) {
 	outage(0)
 	up.Store(false)
 	outage(0, 0, 0, 1, 1)
-	if n := r.noticeList()[0]; !strings.HasPrefix(n, "The hunts wait: no AI model answers | Command Code does not answer (HTTP 500: {}); OpenCode Zen has no credit left.") {
+	if n := r.noticeList()[0]; !strings.HasPrefix(n, "The AutoAi runs wait: no AI model answers | Command Code does not answer (HTTP 500: {}); OpenCode Zen has no credit left.") {
 		t.Fatalf("notice = %q", n)
 	}
 	// Two short faults with nothing asked between them are not a long one.
@@ -364,7 +364,7 @@ func TestPlanLimitIsToldOnceUntilClaudeAnswers(t *testing.T) {
 		if got := strings.NewReplacer("+commandcode ", "", "+workers ", "", " +claudecode/"+DefaultPlannerModel, "").Replace(r.toldList()); got != want {
 			t.Fatalf("round %d: told %q, want %q", i, got, want)
 		}
-		if got := r.Trouble(true); (i == 2) != (got == "") || i != 2 && !strings.HasPrefix(got, "The worker model plans the hunts: the Claude plan's usage limit is reached until ") {
+		if got := r.Trouble(true); (i == 2) != (got == "") || i != 2 && !strings.HasPrefix(got, "The worker model plans the AutoAi runs: the Claude plan's usage limit is reached until ") {
 			t.Fatalf("round %d: trouble = %q", i, got)
 		}
 		if got := r.Trouble(false); got != "" {

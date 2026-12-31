@@ -176,6 +176,9 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		return nil, TargetResult{}
 	}
 	declared := extractDeclared(toolName, text)
+	if i.scopeGuarded() {
+		declared.withoutVirtualHosts(toolName, text)
+	}
 	if len(declared.targets) == 0 {
 		return nil, TargetResult{}
 	}

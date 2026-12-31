@@ -100,6 +100,10 @@ func TestBrowserDrive(t *testing.T) {
 	if len(x.e.hints) != 1 || x.e.hints[0]["lent"] != true || x.e.hints[0]["account"] != "attacker" || lent() != true {
 		t.Errorf("the hunt is told %v, lent %v", x.e.hints, lent())
 	}
+	isLent := func(task int) any { return (<-x.work(task, "", map[string]any{"work": 7, "do": "lent"})).out["lent"] }
+	if isLent(12) != true || isLent(13) != false {
+		t.Errorf("the engine hears: hunt 12 %v, hunt 13 %v", isLent(12), isLent(13))
+	}
 	x.refused("another hunt", <-x.work(13, "", open), "No browser is lent")
 	x.refused("a page nobody has seen", <-x.work(12, "", map[string]any{"work": 7, "do": "click", "ref": 0}), "You have not seen a page")
 
@@ -271,5 +275,5 @@ func TestBrowserDriveEnds(t *testing.T) {
 	if code, _ := x.call(token, "POST", "/api/browser-link/drive", map[string]any{}); code == http.StatusOK {
 		t.Error("the hunt is over, and its browser is still asked for")
 	}
-	x.refused("the hunt is over", <-x.work(12, "", open), "No browser is lent")
+	x.refused("the AutoAi run is over", <-x.work(12, "", open), "No browser is lent")
 }

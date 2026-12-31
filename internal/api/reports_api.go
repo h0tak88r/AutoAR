@@ -220,7 +220,7 @@ func mcpAddTraffic(id int64, arg any) error {
 			t = writeupTraffic{ID: argStr(v, "id"), Kind: argStr(v, "kind"), Shows: argStr(v, "shows")}
 		}
 		if t.ID = strings.TrimSpace(t.ID); t.ID == "" || len(t.ID) > 100 {
-			return errors.New("requests: each needs the traffic id of a hunt's request (AutoAi, Evidence, Traffic), not an id from captured_traffic")
+			return errors.New("requests: each needs the traffic id of an AutoAi run's request (AutoAi, Evidence, Traffic), not an id from captured_traffic")
 		}
 		if t.Kind == "" {
 			t.Kind = writeup.KindOther

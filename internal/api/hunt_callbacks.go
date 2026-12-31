@@ -345,7 +345,7 @@ func huntCallbackOwner(owner string) (name, link string) {
 		id = strings.TrimPrefix(id, "conv-")
 		return "Chat " + id, huntPagePrefix + "/chat/?c=" + url.QueryEscape(id)
 	}
-	name = "Hunt " + id
+	name = "AutoAi run " + id
 	if n, err := strconv.ParseInt(id, 10, 64); err == nil {
 		if t, ok, err := db.GetHuntEngineTask(n); err == nil && ok {
 			name += " (" + t.Handle + ")"
@@ -420,9 +420,9 @@ func sendHuntCallback(owner string, cbs []db.HuntCallback) {
 		body += "\nPlaced for: " + quote(note)
 	}
 	if n := len(cbs) - 1; n > 0 {
-		body += fmt.Sprintf("\nOther addresses of this hunt that were hit: %d", n)
+		body += fmt.Sprintf("\nOther addresses of this AutoAi run that were hit: %d", n)
 	}
-	n := db.Notification{Kind: "hunt_callback", Title: "A hunt's callback address was hit", Body: strings.ReplaceAll(body, "`", ""), Link: "/blind-xss"}
+	n := db.Notification{Kind: "hunt_callback", Title: "An AutoAi run's callback address was hit", Body: strings.ReplaceAll(body, "`", ""), Link: "/blind-xss"}
 	if err := db.CreateNotification(n); err != nil {
 		log.Printf("[hunt-callback] notification failed: %v", err)
 	}

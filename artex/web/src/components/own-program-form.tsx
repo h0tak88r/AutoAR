@@ -121,7 +121,7 @@ export function OwnProgramForm({
         <Textarea
           id={`${id}-rules`}
           rows={4}
-          placeholder={t("What the program allows and forbids. The hunt follows it.")}
+          placeholder={t("What the program allows and forbids. The AutoAi run follows it.")}
           value={draft.rules}
           onChange={(event) => set({ rules: event.target.value })}
         />

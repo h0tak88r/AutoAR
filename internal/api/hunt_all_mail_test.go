@@ -135,7 +135,7 @@ func TestHuntReadsAllMailWhileTheSwitchIsOn(t *testing.T) {
 		reads := len(x.g.Reads())
 		for what, ask := range map[string]map[string]any{"mails": hunt.asks("address", account), "search": hunt.finds("acme")} {
 			status := map[string]int{"mails": http.StatusNotFound, "search": http.StatusForbidden}[what]
-			if code, out := x.ask(what, ask); code != status || out["mails"] != nil || !strings.Contains(fmt.Sprint(out["error"]), `"Hunts may read all mail" is switched off in AutoAR's Settings`) {
+			if code, out := x.ask(what, ask); code != status || out["mails"] != nil || !strings.Contains(fmt.Sprint(out["error"]), `"AutoAi runs may read all mail" is switched off in AutoAR's Settings`) {
 				t.Errorf("%s, %s: %d %v", when, what, code, out)
 			}
 		}
@@ -267,7 +267,7 @@ func TestHuntSearchesForAGivenAddress(t *testing.T) {
 			t.Errorf("search %q: %d %v", query, code, out)
 		}
 	}
-	if !strings.Contains(huntMailAllOff, `"Hunts may read all mail" is switched off in AutoAR's Settings, Integrations`) {
+	if !strings.Contains(huntMailAllOff, `"AutoAi runs may read all mail" is switched off in AutoAR's Settings, Integrations`) {
 		t.Error("the refusal does not say which switch it is and where")
 	}
 	x.switchAll(true)

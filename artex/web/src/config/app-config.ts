@@ -8,6 +8,6 @@ export const APP_CONFIG = {
   engineUrl: "https://github.com/BaaRai/ARTEX",
   sourceUrl: "https://github.com/h0tak88r/AutoAR",
   meta: {
-    description: t("Hunt pages of AutoAR"),
+    description: t("AutoAi pages of AutoAR"),
   },
 };

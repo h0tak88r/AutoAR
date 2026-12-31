@@ -23,7 +23,7 @@ func TestFindingOfAnArchivedHuntIsNotDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, body := g.do(t, "DELETE", fmt.Sprintf("/api/exploration/findings/%d", id), "")
-	if said, _ := body["error"].(string); code != 409 || !strings.Contains(said, "Restore the hunt first") {
+	if said, _ := body["error"].(string); code != 409 || !strings.Contains(said, "Restore the run first") {
 		t.Errorf("answer = %d %v, want 409 and what to do", code, body)
 	}
 	if f, err := g.m.pg.GetFinding(id); err != nil || f == nil {

@@ -150,10 +150,10 @@ func (e *Engine) holdForModel(t *Task, intentID int64, token string, cause error
 func (e *Engine) noteModelWait(t *Task, down bool, wait time.Duration, cause error) {
 	switch {
 	case down:
-		e.pauseHunt(t, "Paused: no model has answered for 24 hours. Last error: "+huntError(cause)+" Resume the hunt when the models work again; it goes on where it stopped.")
+		e.pauseHunt(t, "Paused: no model has answered for 24 hours. Last error: "+huntError(cause)+" Resume the run when the models work again; it goes on where it stopped.")
 	case wait > 0:
 		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", IsError: true,
-			Summary: fmt.Sprintf("No model answers. The hunt waits and tries again in %d min. Last error: %s", int(wait.Minutes()), huntError(cause))})
+			Summary: fmt.Sprintf("No model answers. The run waits and tries again in %d min. Last error: %s", int(wait.Minutes()), huntError(cause))})
 	}
 }
 
@@ -217,7 +217,7 @@ func (e *Engine) huntOver(ctx context.Context, t *Task) bool {
 	if n < huntMaxChecks {
 		return false
 	}
-	e.pauseHuntNoted(t, fmt.Sprintf("Paused: %d checks are the most one run of a hunt makes. Resume it for another %d.", huntMaxChecks, huntMaxChecks), db.EndNote)
+	e.pauseHuntNoted(t, fmt.Sprintf("Paused: %d checks are the most one start of a run makes. Resume it for another %d.", huntMaxChecks, huntMaxChecks), db.EndNote)
 	return true
 }
 
@@ -237,11 +237,11 @@ func (e *Engine) huntStuck(ctx context.Context, t *Task) {
 		return
 	}
 	if time.Duration(p.Failures-db.MaxPlanningFailures)*huntPlanRetry >= huntOutageMax {
-		e.pauseHunt(t, "Paused: planning has failed for 24 hours. Last error: "+huntError(errors.New(p.Reason))+" Resume the hunt when the models work again.")
+		e.pauseHunt(t, "Paused: planning has failed for 24 hours. Last error: "+huntError(errors.New(p.Reason))+" Resume the run when the models work again.")
 		return
 	}
 	if strings.HasPrefix(p.Reason, planStalled) && p.Failures-db.MaxPlanningFailures > huntSlowPlans {
-		e.pauseHunt(t, fmt.Sprintf("Paused: planning ran out of time %d times in a row. Resume the hunt to try again, or give the planner a faster model first.", p.Failures))
+		e.pauseHunt(t, fmt.Sprintf("Paused: planning ran out of time %d times in a row. Resume the run to try again, or give the planner a faster model first.", p.Failures))
 		return
 	}
 	if err := t.Store.RetryPlanningAt(ctx, time.Now().Add(huntPlanRetry)); err != nil {

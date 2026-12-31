@@ -60,7 +60,7 @@ export function QuestionList({
             <span className="font-semibold">
               {q.key.startsWith("intent:")
                 ? t("A worker waits for your answer:")
-                : t("The hunt waits for your answer:")}
+                : t("The AutoAi run waits for your answer:")}
             </span>{" "}
             {q.text}
           </p>

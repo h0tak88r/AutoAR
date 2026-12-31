@@ -92,7 +92,7 @@
   const capital = (t) => t.charAt(0).toUpperCase() + t.slice(1);
   const isHunt = (s) => s.kind === 'hunt';
   const huntPath = (id) => `/function/tasks/detail/?id=${encodeURIComponent(id)}`;
-  const typeLabel = (t) => (t === 'cves' ? 'CVEs' : t === 'hunt' ? 'Hunt' : String(window.scanTypeLabel ? window.scanTypeLabel(t) : t).trim());
+  const typeLabel = (t) => (t === 'cves' ? 'CVEs' : t === 'hunt' ? 'AutoAi run' : String(window.scanTypeLabel ? window.scanTypeLabel(t) : t).trim());
 
   function rowHTML(s) {
     const label = typeLabel(s.scan_type);
@@ -153,7 +153,7 @@
     menu.innerHTML = item('run', 'Run now', s.state === 'on' ? 'The next run stays as planned' : '')
       + item('edit', 'Edit', '')
       + (s.state === 'on' ? item('pause', 'Pause', '') : s.state === 'paused' ? item('resume', 'Resume', '') : '')
-      + item('delete', 'Delete', isHunt(s) ? 'Its hunts stay' : 'Its scans stay', 'no');
+      + item('delete', 'Delete', isHunt(s) ? 'Its AutoAi runs stay' : 'Its scans stay', 'no');
     document.body.appendChild(menu);
     const rc = btn.getBoundingClientRect();
     const below = rc.bottom + 4 + menu.offsetHeight <= document.documentElement.clientHeight;
@@ -181,7 +181,7 @@
         window.showToast('success', 'Run now', r.message);
         if (window.loadScans) window.loadScans();
       } else if (what === 'delete') {
-        if (!await window.uiConfirm(`Delete the schedule "${s.name || typeLabel(s.scan_type)}"?\n\nThe ${isHunt(s) ? 'hunts' : 'scans'} it started stay.`)) return;
+        if (!await window.uiConfirm(`Delete the schedule "${s.name || typeLabel(s.scan_type)}"?\n\nThe ${isHunt(s) ? 'AutoAi runs' : 'scans'} it started stay.`)) return;
         await window.apiDelete(url);
       } else {
         await window.apiPatch(url, { enabled: what === 'resume' });

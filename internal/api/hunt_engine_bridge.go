@@ -187,7 +187,7 @@ func huntEngineStatus() huntStatus {
 	switch {
 	case errors.Is(err, huntengine.ErrOff):
 	case err != nil:
-		st.Error = "The hunt engine is set up wrongly. Check its URL and secret in AutoAR's environment."
+		st.Error = "The AutoAi engine is set up wrongly. Check its URL and secret in AutoAR's environment."
 	default:
 		st.Enabled = true
 		huntAskStatus(cl, &st)
@@ -242,14 +242,14 @@ func huntAskStatus(cl *huntengine.Client, st *huntStatus) {
 		}
 		var ae *huntengine.APIError
 		if !errors.As(err, &ae) {
-			st.Error = "The hunt engine does not answer. It may still be starting."
+			st.Error = "The AutoAi engine does not answer. It may still be starting."
 			return
 		}
 		st.Reachable = true
 		if ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden {
-			st.Error = "The hunt engine refuses AutoAR's sign-in. Both need the same secret."
+			st.Error = "The AutoAi engine refuses AutoAR's sign-in. Both need the same secret."
 		} else {
-			st.Error = "The hunt engine answers with an error."
+			st.Error = "The AutoAi engine answers with an error."
 		}
 	}
 	st.Reachable, st.Version = true, health.Version

@@ -110,7 +110,7 @@ function show(state) {
   $('connect').textContent = link ? `Leave ${link.hunt.name} and connect` : 'Connect';
   $('status').textContent = link
     ? `This browser is linked to ${link.hunt.name} as ${link.name}. ${STATES[link.hunt.state] ?? ''}`.trim()
-    : offer ? 'This browser is not linked to a hunt yet. Press Connect.' : 'This browser is not linked to a hunt. Ask for a new link.';
+    : offer ? 'This browser is not linked to an AutoAi run yet. Press Connect.' : 'This browser is not linked to a run. Ask for a new link.';
   if (!link) return;
   const on = recording.tabId !== null;
   const sent = `${recording.ingested} ${recording.ingested === 1 ? 'request' : 'requests'} sent`;
@@ -120,9 +120,9 @@ function show(state) {
   $('stop').hidden = !on;
   $('record').hidden = $('record-hint').hidden = on;
   $('driven').textContent = !driven.on
-    ? driven.error || 'Off. When it is on, the agents of the hunt open tabs of their own here, on hosts in scope only, with the sign-ins of this Chrome profile. Use a profile made for testing.'
+    ? driven.error || 'Off. When it is on, the agents of the AutoAi run open tabs of their own here, on hosts in scope only, with the sign-ins of this Chrome profile. Use a profile made for testing.'
     : driven.error || (driven.waits.length
-      ? `Waits for a person: ${driven.waits.map((w) => `${w.check} on ${w.host}`).join(', ')}. The hunt’s agents do not solve it.`
+      ? `Waits for a person: ${driven.waits.map((w) => `${w.check} on ${w.host}`).join(', ')}. The AutoAi run’s agents do not solve it.`
       : `On: ${driven.tabs} ${driven.tabs === 1 ? 'tab' : 'tabs'} open, ${driven.steps} ${driven.steps === 1 ? 'step' : 'steps'} done.`);
   $('driven').className = driven.error || driven.waits.length ? 'bad' : '';
   $('lend').hidden = driven.on;

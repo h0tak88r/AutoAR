@@ -46,12 +46,12 @@ var discordKinds = map[string][]DiscordCategory{
 		{ID: "reports_digests", Name: "Digests", About: "The weekly digest, and the one of the re-scans."},
 	},
 	"hunts": {
-		{ID: "hunts_runs", Name: "Started, ended or paused", About: "Hunts that start, end or pause themselves, and models that do not answer."},
+		{ID: "hunts_runs", Name: "Started, ended or paused", About: "AutoAi runs that start, end or pause themselves, and models that do not answer."},
 		{ID: "hunts_waiting", Name: "Waits for you", About: "Approvals, questions and blockers."},
-		{ID: "hunts_findings", Name: "Findings of hunts", About: "Findings that a hunt confirmed or took back."},
-		{ID: "hunts_secrets", Name: "Leaked secrets", About: "What kind of secret a hunt found and where, never its value."},
-		{ID: "hunts_callbacks", Name: "Callbacks that were hit", About: "Callback addresses of a hunt that a target called."},
-		{ID: "hunts_agent", Name: "Posts of the AI agent", About: "What the AI agent writes to Discord."},
+		{ID: "hunts_findings", Name: "Findings of AutoAi runs", About: "Findings that an AutoAi run confirmed or took back."},
+		{ID: "hunts_secrets", Name: "Leaked secrets", About: "What kind of secret an AutoAi run found and where, never its value."},
+		{ID: "hunts_callbacks", Name: "Callbacks that were hit", About: "Callback addresses of an AutoAi run that a target called."},
+		{ID: "hunts_agent", Name: "Posts of the AutoAR Agent", About: "What the AutoAR Agent writes to Discord."},
 	},
 	"credentials": {
 		{ID: "credentials_claims", Name: "Claimed or revoked", About: "Program credentials that one of your accounts got or lost."},

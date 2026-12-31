@@ -27,7 +27,7 @@ const (
 
 // leaseFactSQL finds the blocked facts f of a check i that no person has answered.
 const leaseFactSQL = ` f.kind='fact' AND f.state='confirmed' AND f.payload->>'outcome'='blocked'
-  AND NOT EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=f.exploration_id AND h.kind='hint'
+  AND NOT EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=f.exploration_id AND h.kind='hint' AND h.payload->>'taken_back' IS NULL
     AND (h.payload->>'blocker'=f.id::text OR h.payload->'also' @> to_jsonb(f.id) OR h.payload->>'blocker'=i.id::text AND h.payload->>'not_needed'='true'))
   AND NOT EXISTS (SELECT 1 FROM activity a WHERE a.exploration_id=f.exploration_id AND a.node_id=i.id AND a.worker='user' AND a.created_at>f.created_at)`
 

@@ -644,7 +644,7 @@
       <div class="eg-test-what"><div>${testName(x)}${x.result === 'blocked' ? ` <span class="eg-why" data-why="${esc(x.reason || '')}">${esc(REASON_SHORT[x.reason || ''] || x.reason)}</span>` : ''}</div>
         ${detail ? `<p class="eg-detail${long && !opened ? ' cv-clamp' : ''}">${esc(detail)}</p>${long ? `<button type="button" class="cv-more" data-eg="more" data-id="${esc(String(x.id))}">${opened ? 'Less' : 'More'}</button>` : ''}` : ''}
         ${acts ? `<div class="eg-test-acts">${acts}</div>` : ''}</div>
-      <div class="eg-who" title="${esc(who)}"><div>${hunt ? `<button type="button" class="cv-more" data-eg="hunt" data-id="${hunt}" title="Open the hunt that tested it">Hunt ${hunt}</button>` : esc(x.agent || x.source || '')}</div><div>${esc(ago(x.updated_at))}${x.runs > 1 ? ` · ${x.runs} runs` : ''}</div></div></li>`;
+      <div class="eg-who" title="${esc(who)}"><div>${hunt ? `<button type="button" class="cv-more" data-eg="hunt" data-id="${hunt}" title="Open the AutoAi run that tested it">AutoAi run ${hunt}</button>` : esc(x.agent || x.source || '')}</div><div>${esc(ago(x.updated_at))}${x.runs > 1 ? ` · ${x.runs} runs` : ''}</div></div></li>`;
   }
 
   // testsTabHTML is every test the agents recorded on the program, open work first.
@@ -753,7 +753,7 @@
         <div class="eg-peek-bar">
           <span class="eg-crumb">Tasks <span aria-hidden="true">/</span> ${esc(name)}</span>
           <span class="eg-spacer"></span>
-          ${state.hunts && r.program && r.platform ? `<button type="button" class="btn btn-ghost btn-sm" data-eg="new-hunt" data-key="${esc(r.key)}" title="Start a hunt on this program">New hunt</button>` : ''}
+          ${state.hunts && r.program && r.platform ? `<button type="button" class="btn btn-ghost btn-sm" data-eg="new-hunt" data-key="${esc(r.key)}" title="Start an AutoAi run on this program">New AutoAi run</button>` : ''}
           <button type="button" class="btn btn-ghost btn-sm" data-eg="handoff" data-key="${esc(r.key)}" title="A few lines to paste to an agent in another session: it reads this over MCP and continues">${icon('copy', 13)} Copy for an agent</button>
           <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-link" data-ref="${esc(refOf(r))}" aria-label="Copy link" title="Copy link">${icon('link', 14)}</button>
           <button type="button" class="btn btn-ghost btn-sm eg-remove" data-eg="remove" data-key="${esc(r.key)}" title="Remove it" aria-label="Remove">${icon('trash', 14)}</button>

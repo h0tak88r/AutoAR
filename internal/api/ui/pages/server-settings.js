@@ -102,13 +102,13 @@
   function huntRows() {
     const { row, chip, field, fields, note } = parts();
     const hosts = now('AUTOAR_HUNT_ALLOW_HOSTS').split(',').filter(Boolean), pub = data.public;
-    const kept = note('0 is no limit. The cost needs the prices of the models under LLM. A hunt that runs keeps its limits until the hunt engine restarts.');
+    const kept = note('0 is no limit. The cost needs the prices of the models under LLM. An AutoAi run under way keeps its limits until the AutoAi engine restarts.');
     return row({
-      key: 'srv-hosts', name: 'Hosts for every hunt', chips: hosts.length ? chip(plural(hosts.length, 'host'), 'warn') : chip('None'),
-      about: hosts.length ? `Every hunt can reach ${esc(hosts.join(', '))}, whatever its scope says.` : 'A hunt reaches its own scope and what you approve.',
+      key: 'srv-hosts', name: 'Hosts for every AutoAi run', chips: hosts.length ? chip(plural(hosts.length, 'host'), 'warn') : chip('None'),
+      about: hosts.length ? `Every AutoAi run can reach ${esc(hosts.join(', '))}, whatever its scope says.` : 'A run reaches its own scope and what you approve.',
       edit: fields(input(['AUTOAR_HUNT_ALLOW_HOSTS', 'Hosts, with commas between']))
-        + note('Every hunt can then reach these hosts and their sub-domains, also outside its scope. For tools such as crt.sh. A hunt that runs gets a change within a minute. Private addresses stay closed.') + save('hosts'),
-    }) + row({ key: 'srv-task', name: 'Limits of a hunt', about: limits(TASK), edit: fields(...TASK.map(input)) + kept + save('task') })
+        + note('Every AutoAi run can then reach these hosts and their sub-domains, also outside its scope. For tools such as crt.sh. A run under way gets a change within a minute. Private addresses stay closed.') + save('hosts'),
+    }) + row({ key: 'srv-task', name: 'Limits of an AutoAi run', about: limits(TASK), edit: fields(...TASK.map(input)) + kept + save('task') })
     + row({ key: 'srv-check', name: 'Limits of one check', about: limits(CHECK), edit: fields(...CHECK.map(input)) + kept + save('check') })
     + row({
       key: 'srv-public', name: 'AutoAR’s public address', chips: pub.why_not ? chip(pub.address ? 'Not reachable' : 'Missing', 'bad') : '',
@@ -133,7 +133,7 @@
     parts().draw(menu, group('Menu', card(menuRow())));
     parts().draw(runs, group('Re-scan and digest', card(rescanRows())) + group('CVE runs', card(CVE_RUNS.map(switchRow).join('')))
       + group('Automatic watchers', card(autopilotRow() + WATCHERS.map(switchRow).join(''))));
-    parts().draw(hunts, group('Every hunt', card(huntRows())));
+    parts().draw(hunts, group('Every AutoAi run', card(huntRows())));
   }
 
   async function load() {
@@ -179,7 +179,7 @@
       if (is !== was) values[name] = is;
     });
     if (!Object.keys(values).length) { window.showToast('info', 'No change', 'Nothing was changed.'); return undefined; }
-    const told = { menu: values.MENU_PICTURE ? 'The menu shows it.' : 'The menu shows none.', hosts: 'Every hunt gets it within a minute.', task: 'Hunts that start from now on go by it.', check: 'Hunts that start from now on go by it.', public: 'AutoAR gives out this address.' };
+    const told = { menu: values.MENU_PICTURE ? 'The menu shows it.' : 'The menu shows none.', hosts: 'Every AutoAi run gets it within a minute.', task: 'Runs that start from now on go by it.', check: 'Runs that start from now on go by it.', public: 'AutoAR gives out this address.' };
     const saved = change('/api/settings', { values }, told[key] || 'AutoAR goes by it from now on.', id(EDITORS[key][0][0]));
     return key === 'menu' ? saved.then(() => window.showMenuPicture()) : saved;
   }

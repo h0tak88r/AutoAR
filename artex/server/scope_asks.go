@@ -105,6 +105,9 @@ func (s *Server) askForHost(a *scopeAsks, o scopeguard.Owner, r scopeguard.Refus
 			return
 		}
 	}
+	if p, err := s.scopeOf(scopeguard.Owner{TaskID: hunt}, s.neverAddrs()); err == nil && s.deadHost(context.Background(), p, hunt, host) != "" {
+		return // no click could open it
+	}
 	listed, _ := s.listsHost(id, host)
 	input, _ := json.Marshal(intercept.HostAsk{Host: host, Reason: "The hunt tried to reach it.", Listed: listed})
 	res := s.m.interceptor.RequestTargets(context.Background(), scope, intercept.HostAskTool, input,

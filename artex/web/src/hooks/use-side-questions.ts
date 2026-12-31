@@ -7,14 +7,8 @@ import { toast } from "sonner";
 import { t } from "@/i18n";
 import { openSSE } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
+import { randomId } from "@/lib/random-id";
 import { isBtwCommand, type SideExchange, type SideHistory, sideAPI } from "@/lib/side-questions";
-
-// crypto.randomUUID is only available in secure contexts (https/localhost); it degrades when accessed via IP+http.
-function newSideRequestID(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ?? `btw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-  );
-}
 
 function merge(old: SideExchange[], incoming: SideExchange[]) {
   const byID = new Map(old.map((item) => [item.id, item]));
@@ -159,7 +153,7 @@ export function useSideQuestions(parent: string | null) {
     setError("");
     setDraft(question);
     setOpen(true);
-    if (retry.current?.question !== question) retry.current = { question, id: newSideRequestID() };
+    if (retry.current?.question !== question) retry.current = { question, id: randomId() };
     try {
       const item = await sideAPI.ask(parent, question, retry.current.id);
       if (version !== epoch.current) return;

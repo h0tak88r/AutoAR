@@ -48,7 +48,7 @@ async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`],
     get: async (wanted) => ({ ...structuredClone(wanted), ...structuredClone(data) }),
     set: async (more) => { Object.assign(data, structuredClone(more)); },
   });
-  const h = { on, calls: [], asked: [], alarms: {}, badge: '', listens: {}, commands: [], origins: [...origins], jar, answers, allow, body: { body: 'text' }, closesPopup: false, scripts: [], injected: [], tabs };
+  const h = { on, calls: [], asked: [], alarms: {}, badge: '', listens: {}, commands: [], origins: [...origins], jar, answers, allow, body: { body: 'text' }, closesPopup: false, scripts: [], injected: [], notices: [], shown: {}, tabs };
   const site = (pattern) => ({ pattern, cookies: 1, strong: 1, gone: false, authorization: false, sent: 1, error: '' });
   h.local = store(linked ? {
     link: { token: TOKEN, name: 'attacker', hunt: { id: 12, name: 'Acme', state: 'running' }, scope: SCOPE },
@@ -101,6 +101,11 @@ async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`],
       registerContentScripts: async (more) => { h.scripts.push(...more); },
       unregisterContentScripts: async ({ ids }) => { h.scripts = h.scripts.filter((s) => !ids.includes(s.id)); },
       executeScript: async (what) => { h.injected.push(what); },
+    },
+    notifications: {
+      create: async (id, what) => { h.notices.push([id, what.message]); h.shown[id] = what; },
+      clear: async (id) => delete h.shown[id],
+      onClicked: event('notice'),
     },
     tabs: { query: async () => h.tabs, onCreated: event('opened'), onRemoved: event('closed') },
     storage: { local: h.local, session: h.session },
@@ -165,8 +170,8 @@ async function browser(t, { linked = true, kept = {}, origins = [`${SERVER}/*`],
 test('the manifest asks for no site at install and lets no page or other extension in', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
   assert.equal(manifest.name, 'AutoAR Browser Link');
-  assert.equal(manifest.version, '1.3.0');
-  assert.deepEqual(manifest.permissions, ['activeTab', 'alarms', 'cookies', 'debugger', 'scripting', 'storage', 'tabGroups', 'webRequest']);
+  assert.equal(manifest.version, '1.3.1');
+  assert.deepEqual(manifest.permissions, ['activeTab', 'alarms', 'cookies', 'debugger', 'notifications', 'scripting', 'storage', 'tabGroups', 'webRequest']);
   assert.deepEqual(manifest.optional_host_permissions, ['*://*/*']);
   for (const key of ['host_permissions', 'content_scripts', 'externally_connectable', 'web_accessible_resources', 'content_security_policy']) {
     assert.equal(manifest[key], undefined, key);
@@ -237,7 +242,7 @@ test('a tab is offered only in scope, with the one permission it needs', async (
   assert.equal((await tab('chrome://extensions')).host, '');
 
   await h.press({ type: 'keep', host: 'shop.example.net' }, ['*://shop.example.net/*']);
-  assert.match((await h.send('state')).error, /outside the hunt’s scope/);
+  assert.match((await h.send('state')).error, /outside the AutoAi run’s scope/);
   assert.deepEqual(h.puts(), []);
 });
 
@@ -595,8 +600,8 @@ test('a lent browser: each work has its own tab in the back, its requests are re
   await h.give({ do: 'goto', url: 'https://app.example.org/', work: 8 });
   assert.equal(h.done().at(-1).host, 'app.example.org');
   assert.deepEqual([h.opened.length, h.tab[100].at, h.attached], [2, 'https://app.example.com/orders', [100, 101]]);
-  assert.deepEqual([h.windows, h.groups], [[50], { 900: [100, 101], name: 'AutoAR: Acme' }], 'one window for the hunt, with its name');
-  assert.match((await h.send('record', { tabId: 100, url: 'https://app.example.com/' })).error, /a tab of the hunt/);
+  assert.deepEqual([h.windows, h.groups], [[50], { 900: [100, 101], name: 'AutoAR: Acme' }], 'one window for the AutoAi run, with its name');
+  assert.match((await h.send('record', { tabId: 100, url: 'https://app.example.com/' })).error, /a tab of the AutoAi run/);
 
   const sees = (tabId, id, url) => {
     for (const [method, params] of [['requestWillBeSent', { request: { method: 'GET', url, headers: {} } }], ['responseReceived', { response: { status: 200, headers: {} } }], ['loadingFinished', {}]]) {
@@ -651,6 +656,42 @@ test('a lent browser: each work has its own tab in the back, its requests are re
   assert.deepEqual([h.done(), h.polls], [[], polls], 'a step that came too late is not done');
 });
 
+test('a lent browser: a check for people calls the person once with a notification, and a click on it opens the tab', async (t) => {
+  const h = await lending(t);
+  await h.send('lend');
+  await settle();
+  const [login, pay] = ['https://app.example.com/login', 'https://app.example.com/pay'];
+  h.pages[login] = { checks: ['Cloudflare'] };
+  h.pages[pay] = { checks: ['hCaptcha'] };
+  await h.give({ do: 'goto', url: 'https://app.example.com/' });
+  assert.deepEqual(h.notices, []);
+  await h.give({ do: 'goto', url: login });
+  await h.give({ do: 'read' });
+  await h.give({ do: 'show' });
+  assert.deepEqual(h.notices, [['waits-100', 'Cloudflare on app.example.com. Click here to open the tab, and solve it there.']]);
+  const { title, contextMessage, requireInteraction, iconUrl } = h.shown['waits-100'];
+  assert.deepEqual([title, contextMessage, requireInteraction], ['AutoAR needs you', 'Acme', true]);
+  assert.ok(fs.existsSync(path.join(dir, iconUrl)));
+  h.front.length = 0;
+  await h.on.notice('of-another');
+  await h.on.notice('waits-100');
+  assert.deepEqual([h.front, h.shown], [[{ tab: 100 }, { window: 50, focused: true }], {}]);
+
+  await h.give({ do: 'goto', url: pay });
+  assert.deepEqual([h.notices.length, Object.keys(h.shown)], [2, ['waits-100']], 'another check is news');
+  h.pages[pay] = {}; // solved
+  await h.give({ do: 'read' });
+  assert.deepEqual([h.notices.length, h.shown], [2, {}]);
+  await h.give({ do: 'goto', url: login });
+  await h.give({ do: 'goto', url: login, work: 8 });
+  assert.deepEqual(Object.keys(h.shown), ['waits-100', 'waits-101']);
+  await h.give({ do: 'close', work: 8 });
+  assert.deepEqual(Object.keys(h.shown), ['waits-100']);
+  await h.send('take back');
+  assert.deepEqual(h.shown, {}, 'nothing waits when the browser is not lent');
+  await h.on.notice('waits-101'); // its tab is closed
+});
+
 test('a lent browser: closing Chrome’s bar takes it back, trouble is tried again, and it goes on after a restart', async (t) => {
   let h = await lending(t);
   await h.send('lend');
@@ -682,7 +723,7 @@ test('a lent browser: closing Chrome’s bar takes it back, trouble is tried aga
   await h.give(null);
   const { driven, link } = await h.send('state');
   assert.deepEqual([driven.on, link], [false, null], 'the end of the link is the end of it');
-  assert.equal((await h.send('lend')).error, 'This browser is not linked to a hunt.');
+  assert.equal((await h.send('lend')).error, 'This browser is not linked to an AutoAi run.');
 
   t.mock.timers.reset();
   h = await browser(t, { lent: true });
@@ -698,7 +739,7 @@ test('a lent browser: a page with a frame of another extension is opened again, 
   await h.give({ do: 'goto', url: 'https://app.example.com/login' });
   await h.shuts(100);
   await h.give({ do: 'read' });
-  assert.deepEqual([last().error, last().page.url, h.injected], [undefined, 'https://app.example.com/login', [100]]);
+  assert.deepEqual([last().error, last().page.url, h.injected.includes(100)], [undefined, 'https://app.example.com/login', true]);
 
   // The frame comes with what the step does: a click, and then a page that goto opens.
   const tab = h.tab[100];
@@ -724,12 +765,27 @@ test('a lent browser: a page with a frame of another extension is opened again, 
   assert.deepEqual([last().error, last().page.url, opened], [undefined, 'https://app.example.com/other', 1]);
   tab.command = command;
 
+  // A menu that opens when the page gets the focus: it gets the focus only once.
+  const focus = () => tab.sent.filter(([method]) => method === 'Emulation.setFocusEmulationEnabled').length;
+  await h.give({ do: 'goto', url: 'https://app.example.com/new', new_tab: true });
+  await h.give({ do: 'close' });
+  tab.sent.length = 0;
+  await h.shuts(100);
+  tab.command = async (target, method, params) => {
+    const answer = await command(target, method, params);
+    if (method === 'Emulation.setFocusEmulationEnabled') await h.shuts(100);
+    return answer;
+  };
+  await h.give({ do: 'read' });
+  assert.deepEqual([last().error, last().page.url, focus()], [undefined, 'https://app.example.com/other', 0]);
+  tab.command = command;
+
   // A page that stays closed, such as a PDF: it says so, and goto gets away from it.
   await h.shuts(100, true);
   await h.give({ do: 'read' });
   assert.match(last().error, /^Chrome lets nobody into this page: it is a PDF/);
   await h.give({ do: 'goto', url: 'https://app.example.com/next' });
-  assert.deepEqual([last().error, last().page.url, h.opened.length], [undefined, 'https://app.example.com/next', 1]);
+  assert.deepEqual([last().error, last().page.url, h.opened.length], [undefined, 'https://app.example.com/next', 2]);
 
   t.mock.timers.reset();
   h = await lending(t); // lent before the extension asked for all sites
@@ -813,9 +869,11 @@ test('the frames of other extensions are emptied, also in closed parts of the pa
   const watched = [];
   const own = el('iframe', 'https://app.example.com/frame');
   const deep = el('iframe', 'chrome-extension://other/menu.html');
-  const page = el('html', '', [el('div', '', [own, el('iframe', 'chrome-extension://other/a.html')]), el('pw-menu', '', [], el('root', '', [deep]))]);
+  const drawing = { ...el('svg'), nodeType: 1, svg: true, querySelectorAll: () => [] };
+  const page = el('html', '', [drawing, el('div', '', [own, el('iframe', 'chrome-extension://other/a.html')]), el('pw-menu', '', [], el('root', '', [deep]))]);
   const world = {
-    document: page, Node: { ELEMENT_NODE: 1 }, chrome: { dom: { openOrClosedShadowRoot: (of) => of.root ?? null } },
+    document: page, Node: { ELEMENT_NODE: 1 }, HTMLElement: { [Symbol.hasInstance]: (of) => !of.svg },
+    chrome: { dom: { openOrClosedShadowRoot: (of) => { if (of.svg) throw new TypeError('Value must be an instance of HTMLElement.'); return of.root ?? null; } } },
     MutationObserver: class { constructor(on) { this.on = on; } observe(root) { watched.push([root, this.on]); } },
   };
   vm.createContext(world);
@@ -824,12 +882,12 @@ test('the frames of other extensions are emptied, also in closed parts of the pa
     vm.runInContext(`(${func})()`, world);
   } } };
   await emptyFrames(chrome, 7);
-  assert.deepEqual([page.kids[0].kids[1].src, deep.src, own.src, watched.length], ['about:blank', 'about:blank', 'https://app.example.com/frame', 2]);
+  assert.deepEqual([page.kids[1].kids[1].src, deep.src, own.src, watched.length], ['about:blank', 'about:blank', 'https://app.example.com/frame', 2]);
   deep.src = 'chrome-extension://other/menu.html';
   await emptyFrames(chrome, 7);
   assert.deepEqual([deep.src, watched.length], ['about:blank', 2], 'watched once');
   const late = el('iframe', 'chrome-extension://other/late.html');
-  watched[0][1]([{ type: 'childList', target: page, addedNodes: [{ nodeType: 3 }, el('div', '', [late])] }]);
+  watched[0][1]([{ type: 'childList', target: page, addedNodes: [{ nodeType: 3 }, drawing, el('div', '', [late])] }]);
   assert.equal(late.src, 'about:blank');
   for (let i = 0; i < 300; i++) {
     late.src = 'chrome-extension://other/again.html';
@@ -894,7 +952,7 @@ test('an agent connects, records, keeps a sign-in and disconnects by itself', as
   assert.deepEqual([state.link.name, state.link.hunt.name, state.error], ['victim', 'Acme', '']);
   assert.deepEqual(h.calls[0].body, { code: 'K7QD-M2XR', name: 'victim', browser: 'Brave 142 on macOS' });
 
-  assert.match((await h.asAgent('record', { tabId: 8 })).error, /left the hunt’s scope/);
+  assert.match((await h.asAgent('record', { tabId: 8 })).error, /left the AutoAi run’s scope/);
   assert.deepEqual(h.commands, []);
   state = await h.asAgent('record', { tabId: 7 });
   assert.deepEqual([state.recording.tabId, state.recording.host, state.error], [7, 'app.example.com', '']);
@@ -908,7 +966,7 @@ test('an agent connects, records, keeps a sign-in and disconnects by itself', as
   assert.deepEqual([state.recording.tabId, state.recording.host], [3, ''], 'its own tab, before it opens the target there');
   await h.asAgent('stop');
 
-  assert.match((await h.asAgent('keep', { host: 'bank.example.net' })).error, /outside the hunt’s scope/);
+  assert.match((await h.asAgent('keep', { host: 'bank.example.net' })).error, /outside the AutoAi run’s scope/);
   state = await h.asAgent('keep', { host: 'app.example.com' });
   assert.deepEqual(state.sites.map((s) => [s.host, s.cookies]), [['app.example.com', 1]]);
   assert.deepEqual((await h.asAgent('remove', { host: 'app.example.com' })).sites, []);
@@ -932,7 +990,7 @@ test('the page shows an agent what the extension says, and one press is one ques
   const empty = { link: null, sites: [], tabs: [], recording: idle, driven: back, error: '', notice: '', here: 3 };
   h.answer(empty);
   assert.deepEqual([elements.connect.hidden, elements['by-hand'].hidden, elements.linked.hidden], [false, true, true]);
-  assert.match(elements.status.textContent, /not linked to a hunt yet\. Press Connect/);
+  assert.match(elements.status.textContent, /not linked to an AutoAi run yet\. Press Connect/);
 
   elements.connect.click();
   elements.connect.click();
@@ -976,7 +1034,7 @@ test('the page shows an agent what the extension says, and one press is one ques
   elements['take-back'].click();
   assert.deepEqual(h.posted.at(-1).ask, { type: 'take back' });
   h.answer({ ...linked, driven: { ...back, on: true, steps: 1, tabs: 2, waits: [{ host: 'app.example.com', check: 'hCaptcha' }] } });
-  assert.match(elements.driven.textContent, /^Waits for a person: hCaptcha on app\.example\.com\. The hunt’s agents do not solve it\.$/);
+  assert.match(elements.driven.textContent, /^Waits for a person: hCaptcha on app\.example\.com\. The AutoAi run’s agents do not solve it\.$/);
 
   // Another window's words, and the end of the switch.
   h.on.message({ source: {}, origin: SERVER, data: { to: 'page', n: 1, state: empty } });

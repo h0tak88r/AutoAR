@@ -118,7 +118,7 @@ func saveSchedule(s *db.ScanSchedule, e scheduleEdit, actor string, admin bool) 
 		}
 	}
 	if s.Kind == scheduleKindHunt && s.Private {
-		return errors.New("a scheduled hunt cannot be private: members see every hunt")
+		return errors.New("a scheduled AutoAi run cannot be private: members see every run")
 	}
 	at, zone, repeat := s.StartsAt, s.Timezone, s.Repeat
 	for _, f := range []struct {
@@ -186,7 +186,7 @@ func runScheduleNow(s *db.ScanSchedule) (string, error) {
 		return o.msg, o.err
 	case <-time.After(8 * time.Second):
 		if s.Kind == scheduleKindHunt {
-			return "Starting: the hunt shows up under AutoAi runs in a moment", nil
+			return "Starting: it shows up under AutoAi runs in a moment", nil
 		}
 		return "Starting: the scans show up on the Scans page in a moment", nil
 	}
@@ -302,7 +302,7 @@ func scheduleTool() mcpTool {
 			"min_age_days (wait until a CVE has been public that long, e.g. 30) and per_run. Example, 5 CVEs a day once they are 30 days old: " +
 			"{action:add, type:cves, min_age_days:30, per_run:5, at:\"03:00\", repeat:daily, timezone:\"Africa/Cairo\"}. " +
 			"The scans queue like any other; a run is left out while the last one is still going. scope_check the target first. " +
-			"Scheduled hunts are in the list too (type hunt): pause and delete work here, everything else is hunt_runs action=schedule, schedule_edit and schedule_run.",
+			"Scheduled AutoAi runs are in the list too (type hunt): pause and delete work here, everything else is hunt_runs action=schedule, schedule_edit and schedule_run.",
 		InputSchema: map[string]any{"type": "object", "required": []string{"action"}, "properties": map[string]any{
 			"action":       map[string]any{"type": "string", "enum": []string{"list", "add", "update", "pause", "resume", "run", "delete"}},
 			"id":           num("schedule id (update, pause, resume, run, delete)"),
@@ -343,7 +343,7 @@ func scheduleTool() mcpTool {
 }
 
 // errScheduleOfHunt: a hunt starts in the name of its caller, whom only hunt_runs knows.
-var errScheduleOfHunt = errors.New("hunts are scheduled with hunt_runs: action=schedule, schedule_edit (enabled=true resumes it) or schedule_run")
+var errScheduleOfHunt = errors.New("AutoAi runs are scheduled with hunt_runs: action=schedule, schedule_edit (enabled=true resumes it) or schedule_run")
 
 func mcpSchedules(role string, args map[string]any) map[string]any {
 	admin := role == mcpRoleAdmin

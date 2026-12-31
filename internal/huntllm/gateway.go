@@ -257,7 +257,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	why := "" // why Claude did not answer
 	models, limit := planModels(r.Header, req)
 	if limit > 0 {
-		why = fmt.Sprintf("this hunt has used its %d planning calls on the Claude plan", limit)
+		why = fmt.Sprintf("this AutoAi run has used its %d planning calls on the Claude plan", limit)
 		w.Header().Set(HeaderPlanLimit, strconv.Itoa(limit))
 	}
 	if len(models) > 0 {

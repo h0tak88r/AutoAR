@@ -82,7 +82,7 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		// What a person makes for another program only reads: an AI agent that holds it
 		// starts no hunt and changes nothing.
 		if m := c.Request.Method; madeForProgram(raw) && m != http.MethodGet && m != http.MethodHead {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "this token only reads; sign in to the dashboard to change something or to start a hunt"})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "this token only reads; sign in to the dashboard to change something or to start an AutoAi run"})
 			return
 		}
 		if role == roleAdmin {

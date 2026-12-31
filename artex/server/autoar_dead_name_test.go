@@ -30,7 +30,7 @@ func TestAllowSaysWhatBecameOfADeadName(t *testing.T) {
 		host, says, status string
 		code               int
 	}{
-		{"x", "This request is closed now, and the hunt goes on without it.", "denied", 409},
+		{"x", "This request is closed now, and the run goes on without it.", "denied", 409},
 		{"app.example.com", "The request stays open: Allow tries again, Deny closes it.", "pending", 422},
 	} {
 		id, created, err := g.m.pg.FindOrCreateTargetRequest(db.TargetRequest{

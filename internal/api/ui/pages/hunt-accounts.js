@@ -71,7 +71,7 @@
   function emptyText() {
     if (state.rows.length) return 'No account matches.';
     if (state.program) return 'No test account is saved for this program.';
-    return `No test accounts yet. The accounts that hunts make appear here, and you can add your own.`;
+    return `No test accounts yet. The accounts that AutoAi runs make appear here, and you can add your own.`;
   }
 
   function tableHTML(rows) {
@@ -129,7 +129,7 @@
       ${line('Note', r.note ? `<span dir="auto">${esc(r.note)}</span>` : dim('None'))}
       ${line('Password', passwordHTML(r))}
       ${signIns(r).length ? line('Sign-in', signIns(r).map((s) => signInHTML(r, s)).join('')) : ''}
-      ${before.length ? line('Before', `${before.map((s) => `<code>${esc(s)}</code>`).join(' ')} ${dim('Replaced by a hunt')}`) : ''}
+      ${before.length ? line('Before', `${before.map((s) => `<code>${esc(s)}</code>`).join(' ')} ${dim('Replaced by an AutoAi run')}`) : ''}
       </dl>${button('delete', 'Delete', 'btn btn-ghost btn-sm')}</td></tr>`;
   }
 

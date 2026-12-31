@@ -76,7 +76,7 @@ export function ProgramScope({ state, dispatch }: Props) {
           onCheckedChange={(checked) => dispatch({ type: "blindTicked", ticked: checked === true })}
         />
         <span>
-          {t("Blind hunt")}
+          {t("Blind AutoAi run")}
           <span className="block text-muted-foreground text-xs">
             {t("The agents are not told which findings and tests AutoAR already has on this program.")}
           </span>
@@ -182,6 +182,26 @@ function ScopePicker({ state, dispatch }: Props) {
           </li>
         )}
       </ul>
+      {tickedCount > 0 && tickedCount < inScope.length && (
+        <div className="grid gap-1">
+          <div className="flex items-center gap-2">
+            <Switch
+              id="program-task-targets-only"
+              aria-describedby="program-task-targets-only-note"
+              checked={state.targetsOnly}
+              onCheckedChange={(on) => dispatch({ type: "targetsOnlyTicked", ticked: on })}
+            />
+            <Label htmlFor="program-task-targets-only">{t("Only the ticked assets")}</Label>
+          </div>
+          <p id="program-task-targets-only-note" className="text-muted-foreground text-xs">
+            {state.targetsOnly
+              ? t(
+                  "Covers them and nothing else. Another host is used only where one of them needs it, such as a sign-in or an API.",
+                )
+              : t("Names them as the targets, and covers the rest of the scope too.")}
+          </p>
+        </div>
+      )}
       <ScopeRead platform={state.detail?.scope_from} at={state.detail?.scope_read_at} />
       {(outOfScope.length > 0 || notes.length > 0) && (
         <details className="min-w-0 text-xs">
@@ -266,18 +286,20 @@ export function ProgramInbox({ state, dispatch }: Props) {
       about={
         ready ? (
           <>
-            {!state.signups && <span className="block">{t("Off: the hunt makes no test accounts itself.")}</span>}
+            {!state.signups && <span className="block">{t("Off: the AutoAi run makes no test accounts itself.")}</span>}
             <span className="text-foreground [overflow-wrap:anywhere]">{inbox.mailboxes.join(", ")}</span>
             <br />
             {address
-              ? t("The hunt may make up to 5 test accounts with {address}, and reads the mails to them.", { address })
-              : t("The hunt may make up to 5 test accounts with it, and reads the mails to them.")}
+              ? t("The AutoAi run may make up to 5 test accounts with {address}, and reads the mails to them.", {
+                  address,
+                })
+              : t("The AutoAi run may make up to 5 test accounts with it, and reads the mails to them.")}
             {inbox.all_mail && ` ${t("It also reads all other mail in these mailboxes.")}`}
           </>
         ) : inbox ? (
           signupsOff(inbox.missing)
         ) : inbox === null ? (
-          t("Could not check whether the hunt can sign up.")
+          t("Could not check whether the AutoAi run can sign up.")
         ) : program ? (
           t("Loading…")
         ) : (

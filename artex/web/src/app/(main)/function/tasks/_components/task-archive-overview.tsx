@@ -55,7 +55,7 @@ export function TaskArchiveOverview({ archive }: { archive: TaskArchive }) {
   const tokens = stats?.tokens;
   const warnings = [...new Set(archive.warnings ?? [])];
   const sources = Array.isArray(archive.source_task_ids) ? archive.source_task_ids : [];
-  const taskName = archive.task_name || t("Hunt #{id}", { id: archive.task_id });
+  const taskName = archive.task_name || t("AutoAi run #{id}", { id: archive.task_id });
   let categoryName = archive.category_name;
   if (!categoryName) categoryName = archive.category_id ? `#${archive.category_id}` : t("Uncategorized");
   let storageType = "—";
@@ -64,7 +64,7 @@ export function TaskArchiveOverview({ archive }: { archive: TaskArchive }) {
   return (
     <div className="space-y-4">
       <dl className="space-y-3">
-        <OverviewField label={t("Hunt name")}>{taskName}</OverviewField>
+        <OverviewField label={t("AutoAi run name")}>{taskName}</OverviewField>
         <OverviewField label={t("Description")}>{archive.task_description || "—"}</OverviewField>
         <OverviewField label={t("Goal")}>{archive.task_goal || "—"}</OverviewField>
       </dl>
@@ -77,7 +77,7 @@ export function TaskArchiveOverview({ archive }: { archive: TaskArchive }) {
         <OverviewField label={t("Archived at")}>
           {archivedAt && !Number.isNaN(archivedAt.getTime()) ? archivedAt.toLocaleString(intlLocale) : "—"}
         </OverviewField>
-        <OverviewField label={t("Source hunts")}>
+        <OverviewField label={t("Source AutoAi runs")}>
           {sources.length ? sources.map((id) => `#${id}`).join(", ") : "—"}
         </OverviewField>
         <OverviewField label={t("Original size")}>{formatBytes(archive.original_size, { empty: "—" })}</OverviewField>

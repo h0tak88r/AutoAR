@@ -27,7 +27,7 @@ func (s *ExplorationStore) AddFindingAssets(ctx context.Context, taskID, finding
 		err := tx.QueryRowContext(ctx, `SELECT f.node_id, COALESCE(f.asset_ids,'[]'::jsonb) FROM findings f
 JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=$3 WHERE f.id=$1 AND f.task_id=$2`, findingID, taskID, s.expID).Scan(&node, &raw)
 		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("the finding belongs to another hunt")
+			return errors.New("the finding belongs to another run")
 		} else if err != nil {
 			return err
 		}
@@ -80,7 +80,7 @@ func (s *ExplorationStore) AddFindingRoute(ctx context.Context, taskID, findingI
 		err := tx.QueryRowContext(ctx, `SELECT f.node_id, f.name, f.summary, f.evidence FROM findings f
 JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=$3 WHERE f.id=$1 AND f.task_id=$2`, findingID, taskID, s.expID).Scan(&node, &name, &summary, &evidence)
 		if errors.Is(err, sql.ErrNoRows) {
-			return errors.New("the finding belongs to another hunt")
+			return errors.New("the finding belongs to another run")
 		} else if err != nil {
 			return err
 		}

@@ -118,7 +118,7 @@ test('nothing saved: one button, and behind it the one-time form', async () => {
   await x.page.loadGmail();
   const [row, form] = x.card().split('<div class="st-edit" id="edit-gmail" hidden>');
   assert.deepEqual(buttons(row), ['Connect with Google: opens gmail, primary']);
-  assert.match(words(row), /^Gmail Hunts sign up with addresses of these mailboxes, and read only the mails to those addresses\. Connect with Google$/);
+  assert.match(words(row), /^Gmail AutoAi runs sign up with addresses of these mailboxes, and read only the mails to those addresses\. Connect with Google$/);
   assert.match(words(form), /^Once for this AutoAR Google wants every site that reads Gmail registered by its owner\. After this, each account is one click\./);
   assert.deepEqual([...form.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => words(m[1])), [
     'Open Google\'s page for a personal app, or Clients in a project of the user type "External", and make a client of the type "Web application" with the redirect address below. A personal app takes only the Google account that made it, and no other (Google says client_user_mismatch); "External" takes them all.',
@@ -192,7 +192,7 @@ test('two accounts have a row each, and Disconnect asks first and ends that one'
   const kept = open('https://autoar.example.com/settings', { 'GET /api/settings/gmail': two }, { uiConfirm: async (text) => { asked.push(text); return false; } });
   await kept.page.loadGmail();
   await kept.page.disconnectGmail(0);
-  assert.deepEqual(asked, ['Disconnect tester@example.com? Hunts can no longer read the mails to its addresses.']);
+  assert.deepEqual(asked, ['Disconnect tester@example.com? AutoAi runs can no longer read the mails to its addresses.']);
   assert.deepEqual(kept.seen.asked, [['GET /api/settings/gmail']]);
 });
 
@@ -216,8 +216,8 @@ test('the researcher addresses are one field, and what is refused stays in it', 
   assert.match(x.page.gmailCard({ ...ready, aliases: [address] }), /gmail-aliases/);
 });
 
-const SWITCH = /<input type="checkbox" role="switch" class="st-switch" aria-label="Hunts may read all mail" (checked)? onchange="window\.SettingsPage\.saveGmailAllMail\(this\)" >/;
-const allMailRow = (html) => html.split('<div class="st-item">').find((r) => r.includes('Hunts may read all mail')) || '';
+const SWITCH = /<input type="checkbox" role="switch" class="st-switch" aria-label="AutoAi runs may read all mail" (checked)? onchange="window\.SettingsPage\.saveGmailAllMail\(this\)" >/;
+const allMailRow = (html) => html.split('<div class="st-item">').find((r) => r.includes('AutoAi runs may read all mail')) || '';
 
 test('the switch for all mail says what it opens, and what hunts read now', () => {
   const { page } = open('https://autoar.example.com/settings');
@@ -225,13 +225,13 @@ test('the switch for all mail says what it opens, and what hunts read now', () =
   assert.deepEqual([off, on].map((html) => html.match(SWITCH)[1]), [undefined, 'checked']);
   assert.match(off, /read only the mails to those addresses\./);
   assert.match(on, /may read all mail in them\./);
-  assert.match(words(allMailRow(off)), /^Hunts may read all mail Only mails to addresses AutoAR gave them\. Details/);
-  assert.match(words(allMailRow(on)), /^Hunts may read all mail Every mail, also login codes and password resets of other accounts\. Details/);
+  assert.match(words(allMailRow(off)), /^AutoAi runs may read all mail Only mails to addresses AutoAR gave them\. Details/);
+  assert.match(words(allMailRow(on)), /^AutoAi runs may read all mail Every mail, also login codes and password resets of other accounts\. Details/);
   for (const html of [off, on]) {
     const [, details] = html.split('<div class="st-edit" id="edit-all-mail" hidden>');
     const said = words(details.split('</div>')[0]);
-    for (const what of [/^On: every hunt with Email inbox can read every mail in the connected mailboxes/, /login codes and password resets of other accounts/, /goes to the AI models and stays in the hunt\. Members can open hunts and tell them what to do, so they can read all this mail too\./,
-      /bounty platforms and from Google stay hidden/, /Off: a hunt reads only mails to addresses AutoAR gave it\.$/]) assert.match(said, what);
+    for (const what of [/^On: every AutoAi run with Email inbox can read every mail in the connected mailboxes/, /login codes and password resets of other accounts/, /goes to the AI models and stays in the run\. Members can open runs and tell them what to do, so they can read all this mail too\./,
+      /bounty platforms and from Google stay hidden/, /Off: an AutoAi run reads only mails to addresses AutoAR gave it\.$/]) assert.match(said, what);
   }
   // Without an account there is nothing to open, but one that is on can be switched off.
   assert.doesNotMatch(page.gmailCard(ready), SWITCH);
@@ -249,7 +249,7 @@ test('the switch for all mail saves at once, and goes back when that fails', asy
     assert.deepEqual(x.seen.asked.at(-1), ['POST /api/settings/gmail/all-mail', { on }]);
     assert.equal(x.card().match(SWITCH)[1], on ? 'checked' : undefined);
     assert.equal(box.disabled, true, 'no second click while it is saved');
-    assert.deepEqual(x.seen.toasts.at(-1), ['success', 'Saved', on ? 'Hunts with Email inbox may read all mail.' : 'Hunts read only mails to addresses AutoAR gave them.']);
+    assert.deepEqual(x.seen.toasts.at(-1), ['success', 'Saved', on ? 'AutoAi runs with Email inbox may read all mail.' : 'AutoAi runs read only mails to addresses AutoAR gave them.']);
   }
   answer = new Error('admin role required');
   const box = { checked: true, disabled: false };
@@ -273,7 +273,7 @@ test('what is missing is said: the switch and the engine', () => {
   assert.match(page.gmailCard({ ...connected, allowed: false }), />Sign-ups are switched off on the server \(AUTOAR_HUNT_ALLOW_SENSITIVE\)\.</);
   assert.doesNotMatch(page.gmailCard(connected), /AUTOAR_HUNT_ALLOW_SENSITIVE/);
   const none = page.gmailCard({ ...empty, engine: false });
-  assert.match(none, /hunt engine is not set up/);
+  assert.match(none, /AutoAi engine is not set up/);
   assert.doesNotMatch(none, /<input|<button/);
 });
 

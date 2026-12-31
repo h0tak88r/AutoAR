@@ -180,7 +180,7 @@ function LinkRow({ link, onDisconnect }: { link: BrowserLink; onDisconnect: () =
         <span className="font-medium text-sm [overflow-wrap:anywhere]">{link.name}</span>
         <span className="text-muted-foreground text-sm">{link.browser}</span>
         {!link.connected && <Badge variant="outline">{t("Not connected")}</Badge>}
-        {link.lent && <Badge variant="secondary">{t("The hunt uses this browser")}</Badge>}
+        {link.lent && <Badge variant="secondary">{t("The AutoAi run uses this browser")}</Badge>}
         <div className="ms-auto flex items-center gap-2">
           <span className="text-muted-foreground text-xs tabular-nums">
             {t("Last seen {time}", { time: formatShortDateTime(link.last_seen, { seconds: false, empty: "—" }) })}

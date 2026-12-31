@@ -11,7 +11,7 @@ const ui = path.resolve(__dirname, '../../internal/api/ui');
 const read = (f) => fs.readFileSync(path.join(ui, f), 'utf8');
 const EVIL = '"><img src=x onerror=alert(1)>';
 const now = Math.floor(Date.now() / 1000);
-const account = (over = {}) => ({ id: 7, host: 'app.example.com', login: 'one@example.com', role: 'attacker', program: 'acme', platform: 'h1', has_password: true, login_url: 'https://app.example.com/login', note: 'Owner of org 42', created_at: now - 7200, made_by: 'Hunt 2', hunt: 2, ...over });
+const account = (over = {}) => ({ id: 7, host: 'app.example.com', login: 'one@example.com', role: 'attacker', program: 'acme', platform: 'h1', has_password: true, login_url: 'https://app.example.com/login', note: 'Owner of org 42', created_at: now - 7200, made_by: 'AutoAi run 2', hunt: 2, ...over });
 
 // page opens the page over a pretend server. Its parts keep the HTML that is written into
 // them, and a click needs the control to be in there. An Error among the answers is thrown.
@@ -94,7 +94,7 @@ async function page({ role = 'admin', rows = [account()], at = '/test-accounts',
 test('a member has the page as the admin has it', async () => {
   for (const role of ['admin', 'member']) {
     const p = await page({ role, rows: [account(), account({ id: 8, login: 'two@example.com', role: 'victim', note: undefined, login_url: undefined, made_by: 'lead', hunt: undefined })] });
-    assert.equal(p.text(), 'Site Login Role Program Made by Added app.example.com one@example.com Attacker h1 acme Hunt 2 2h ago app.example.com two@example.com Victim h1 acme lead 2h ago');
+    assert.equal(p.text(), 'Site Login Role Program Made by Added app.example.com one@example.com Attacker h1 acme AutoAi run 2 2h ago app.example.com two@example.com Victim h1 acme lead 2h ago');
     await p.row(7);
     assert.match(p.text(), /Sign in at https:\/\/app\.example\.com\/login Note Owner of org 42 Password /);
     assert.match(p.html(), /data-ta="delete"/);
@@ -122,7 +122,7 @@ test('what agents and targets wrote stays text', async () => {
 });
 
 test('the hunt that made an account opens in the dashboard, one that is gone does not', async () => {
-  const p = await page({ rows: [account(), account({ id: 8, made_by: 'Hunt 1', hunt: undefined })] });
+  const p = await page({ rows: [account(), account({ id: 8, made_by: 'AutoAi run 1', hunt: undefined })] });
   assert.equal((await p.link('/hunts/function/tasks/detail/?id=2')).stopped, true);
   assert.deepEqual(p.went, ['hunt /function/tasks/detail/?id=2']);
   assert.equal((await p.link('/hunts/function/tasks/detail/?id=2', { metaKey: true })).stopped, undefined, 'a new tab is the browser\'s');
@@ -165,7 +165,7 @@ test('a password that a hunt replaced is shown beside the new one, and goes with
   await p.row(7);
   assert.doesNotMatch(p.text(), /Before/);
   await p.act('show');
-  assert.match(p.text(), /Password fixture-now Copy Hide Before fixture-2 fixture-1 &quot;&gt;&lt;img src=x onerror=alert\(1\)&gt; Replaced by a hunt Delete$/);
+  assert.match(p.text(), /Password fixture-now Copy Hide Before fixture-2 fixture-1 &quot;&gt;&lt;img src=x onerror=alert\(1\)&gt; Replaced by an AutoAi run Delete$/);
   await p.act('copy');
   assert.deepEqual(p.went, ['copy fixture-now']);
   await p.act('hide');
@@ -292,7 +292,7 @@ test('a file is shown first and saved then', async () => {
 test('search looks at everything a row says', async () => {
   const p = await page({ rows: [account(), account({ id: 8, host: 'shop.example.com', login: 'two@example.com', role: 'victim', program: 'globex', platform: 'bc', made_by: 'lead', hunt: undefined, note: 'Org 43' })] });
   const found = () => Array.from(p.html().matchAll(/data-ta-row="(\d+)"/g), (m) => Number(m[1]));
-  for (const [text, want] of [['', [7, 8]], ['SHOP', [8]], ['two@', [8]], ['attacker', [7]], ['globex', [8]], ['hunt 2', [7]], ['org 43', [8]], ['shop attacker', []]]) {
+  for (const [text, want] of [['', [7, 8]], ['SHOP', [8]], ['two@', [8]], ['attacker', [7]], ['globex', [8]], ['AutoAi run 2', [7]], ['org 43', [8]], ['shop attacker', []]]) {
     p.search(text);
     assert.deepEqual(found(), want, text);
   }
@@ -307,7 +307,7 @@ test('a list longer than one answer is read to its end', async () => {
 });
 
 test('an empty page says where accounts come from', async () => {
-  assert.equal((await page({ rows: [] })).text(), 'No test accounts yet. The accounts that hunts make appear here, and you can add your own.');
+  assert.equal((await page({ rows: [] })).text(), 'No test accounts yet. The accounts that AutoAi runs make appear here, and you can add your own.');
   assert.equal((await page({ rows: [], at: '/test-accounts?program=acme' })).text(), 'No test account is saved for this program.');
 });
 

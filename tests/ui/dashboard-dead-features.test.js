@@ -48,7 +48,7 @@ test('a discovered asset says when a hunt found it, and nothing else about its s
   const window = { esc, apiFetch: async () => ({ assets: [{ subdomain: 'a.example.com', created_at, source: 'hunt' }, { subdomain: 'b.example.com', created_at, source: '<img src=x>' }] }) };
   const w = run({ console, Date, Math, String, window, document: { getElementById: () => box, addEventListener() {} } }, ['scans-page.js']);
   await w.loadDiscoveredAssets();
-  assert.deepEqual(Array.from(box.innerHTML.matchAll(/>(2h ago[^<]*)</g), (m) => m[1]), ['2h ago, by a hunt', '2h ago']);
+  assert.deepEqual(Array.from(box.innerHTML.matchAll(/>(2h ago[^<]*)</g), (m) => m[1]), ['2h ago, by an AutoAi run', '2h ago']);
   assert.doesNotMatch(box.innerHTML, /<img/);
 });
 
