@@ -836,6 +836,8 @@ DEEPSEEK_API_KEY=sk-...
 DEEPSEEK_MODEL=
 # Optional, e.g. commandcode,opencode-go: tried in order when the active provider fails
 AI_FALLBACK=
+# Optional: on lets only the active provider answer, also for AutoAi runs: no fallback, no Claude plan
+AI_ONLY_ACTIVE=
 # Optional: 1 lets AI_PROVIDER=free use models that train on what they get
 AI_FREE_TRAINING=
 # Optional: on takes Command Code's calls from your credits, never from the plan
@@ -858,6 +860,8 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 | `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
 | `free` | the keys above | — | every free model of `opencode-go`, `commandcode`, `openrouter` and `opencode` |
 | `claudecode` (admin-only) | `CLAUDE_CODE_OAUTH_TOKEN` | `CLAUDE_CODE_MODEL` | `opus` |
+
+**Only one provider.** **Use only …** in **Settings → AI Providers** (`AI_ONLY_ACTIVE=on`, off by default) sends every AI call to the active provider and to nothing else: no fallback, no Claude plan for an admin's calls, and no other provider for the agents of AutoAi runs, whatever is chosen for them. The keys stay saved. When that provider does not answer, AI features fail and AutoAi runs wait. Quick runs need OpenScale to be the active one. A model that somebody added on the engine's own page LLM is not covered, because its calls do not go through AutoAR.
 
 **Claude Code.** The `claudecode` provider runs the `claude` CLI on the operator's own Claude plan, with the token `claude setup-token` prints (paste it in **Settings → AI Providers → Claude Code**). Because the plan is one person's, it serves only AI calls an admin started from the dashboard, and hunts an admin started. Members, MCP clients and background jobs use the normal provider chain, and Claude Code is never the active provider or a fallback.
 

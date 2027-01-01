@@ -60,6 +60,7 @@ var knownSettings = slices.Concat([]setting{
 	{name: "AI_GATEWAY_API_KEY", check: aiKeyList}, {name: "VERCEL_MODEL", check: aiModel}, // Vercel's own name for its key
 	{name: "MILLIONSEEK_API_KEY", check: aiKeyList}, {name: "MILLIONSEEK_MODEL", check: aiModel},
 	{name: brain.FallbackEnv, check: brain.NormalizeFallback},
+	{name: brain.OnlyActiveEnv, check: onOff("on", "")},
 	{name: brain.FreeTrainingEnv, check: onOff("1", "")},
 	// Claude Code on the admin's own plan (token from `claude setup-token`):
 	// serves only AI calls an admin starts — see brain.WithAdmin.

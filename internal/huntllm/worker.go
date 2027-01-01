@@ -37,6 +37,9 @@ var providers = []step{
 
 // workerChain is tried in order: the plans that are switched on, then the others.
 func workerChain() []step {
+	if brain.OnlyActive() {
+		return []step{onlyStep()}
+	}
 	var chain []step
 	if UsesOpenCodeGo() {
 		chain = append(chain, step{"opencode-go", "deepseek-v4.1-flash"})
@@ -53,6 +56,18 @@ func workerChain() []step {
 		}
 	}
 	return chain
+}
+
+// onlyStep is the active provider when it is the only one, with the model that the chain has
+// for it, else with its own.
+func onlyStep() step {
+	p := brain.Active()
+	for _, s := range append([]step{{"opencode-go", "deepseek-v4.1-flash"}, {"100millionseek", "deepseek-v4.1-flash-free"}}, providers...) {
+		if s.provider == p.ID {
+			return s
+		}
+	}
+	return step{p.ID, p.Model()}
 }
 
 // billedAs is the name of the model that the engine keeps with a call. It works out from
@@ -227,6 +242,10 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 		}
 		if !p.Configured() {
 			reasons = append(reasons, name+": no API key saved")
+			continue
+		}
+		if !p.TakesChat() { // only when it is the only one
+			reasons = append(reasons, name+" cannot run agents")
 			continue
 		}
 		var wait time.Duration
