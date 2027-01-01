@@ -271,6 +271,8 @@ func setHuntAgentModel(ctx context.Context, agent, provider, model string) (row 
 		if model != "" {
 			return row, "", huntRefuse(http.StatusBadRequest, "Choose the provider of %q too.", clipRunes(model, 80))
 		}
+	case brain.OnlyActive() && pick.Provider != brain.Active().ID:
+		return row, "", huntRefuse(http.StatusBadRequest, "AutoAR uses only %s now. Switch that off in Settings, AI Providers, to choose another provider.", brain.Active().Name)
 	case provider == huntllm.OwnProfile:
 		if agent == huntllm.Dreamer {
 			return row, "", huntRefuse(http.StatusBadRequest, "The Dreamer cannot use a model of the page LLM. Choose one of a provider.")

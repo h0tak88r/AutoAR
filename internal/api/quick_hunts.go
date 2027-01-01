@@ -96,6 +96,8 @@ var quickReady = func() string {
 	}
 	p, ok := brain.ProviderByID(quickProvider)
 	switch {
+	case brain.OnlyActive() && brain.Active().ID != quickProvider:
+		return "Quick runs use OpenScale, and AutoAR uses only " + brain.Active().Name + " now. Change that in Settings, AI Providers."
 	case !ok || !p.Configured():
 		return "Quick runs use OpenScale. Save its API key in Settings, AI Providers."
 	case !onlyPlanKeys(p):

@@ -80,8 +80,18 @@ func TestSettingsKeepClaudeCodeAdminOnly(t *testing.T) {
 			t.Fatalf("DB %s = %q, want %q", k, v, want)
 		}
 	}
+	t.Setenv(brain.OnlyActiveEnv, "")
+	if code := post(`{"ai_only_active":true}`); code != http.StatusOK || !brain.OnlyActive() {
+		t.Fatalf("only the active provider: %d, %v", code, brain.OnlyActive())
+	}
+	if v, _ := db.GetSetting(brain.OnlyActiveEnv); v != "on" {
+		t.Fatalf("DB %s = %q", brain.OnlyActiveEnv, v)
+	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/ai/providers", nil))
+	if !bytes.Contains(w.Body.Bytes(), []byte(`"only_active":true`)) {
+		t.Errorf("the page does not see the switch: %s", w.Body.String())
+	}
 	if bytes.Contains(w.Body.Bytes(), []byte("cc-fixture-unit")) {
 		t.Fatal("provider listing leaked the token")
 	}

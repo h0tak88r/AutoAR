@@ -97,6 +97,20 @@ test('Claude Code is never offered as the active provider or a fallback', async 
   assert.doesNotMatch(ids[1], /claudecode/);
 });
 
+test('only the active provider: the switch says who still answers', async () => {
+  const data = { ...providers, active: 'deepseek', active_runs: true };
+  const row = (html) => html.split('<div class="st-item">').find((r) => r.includes('id="ai-only-active"'));
+  const off = await renderPanel(data);
+  assert.match(row(off), /Use only DeepSeek/);
+  assert.doesNotMatch(row(off), /checked|AutoAi cannot run/);
+  const on = await renderPanel({ ...data, only_active: true });
+  assert.match(row(on), /id="ai-only-active"[^>]* checked>/);
+  assert.match(row(on), /No fallback, no Claude plan/);
+  assert.match(on, /Not used while only the active provider answers\./);
+  assert.match(on, /Now all of them run on the active provider alone/);
+  assert.match(row(await renderPanel({ ...data, only_active: true, active_runs: false })), /DeepSeek cannot run AutoAi's agents/);
+});
+
 test('a provider that hunts leave alone says why, until a test succeeds', async () => {
   const html = await renderPanel();
   const tags = html.match(/<span [^>]*id="ai-out-[^>]*>[^<]*<\/span>/g) || [];
