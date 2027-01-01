@@ -260,38 +260,6 @@ var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", 
 // and other pages have an id of their own.
 var notifFindingLinkRE = regexp.MustCompile(`^(?:https?://[^/?#]+)?/?(?:ui/)?(?:findings|triage)(?:/|/?\?(?:[^#]*&)?id=)(\d+)`)
 
-// notificationsFor is the notification feed of an admin or a member, for the
-// bell and for MCP. A member's has no money notices and
-// none about findings from private scans, nor about a deleted finding: nothing
-// says any more whether that one was private.
-func notificationsFor(admin bool) (db.NotificationView, error) {
-	if admin {
-		return db.NotificationView{}, nil
-	}
-	v := db.NotificationView{HideKinds: memberHiddenNotificationKinds}
-	links, err := db.NotificationLinks()
-	if err != nil {
-		return v, err
-	}
-	byLink := map[string]int64{}
-	var ids []int64
-	for _, l := range links {
-		if m := notifFindingLinkRE.FindStringSubmatch(l); m != nil {
-			if id, err := strconv.ParseInt(m[1], 10, 64); err == nil {
-				byLink[l] = id
-				ids = append(ids, id)
-			}
-		}
-	}
-	shared, err := db.SharedFindingIDs(ids)
-	for l, id := range byLink {
-		if err != nil || !shared[id] {
-			v.HideLinks = append(v.HideLinks, l)
-		}
-	}
-	return v, nil
-}
-
 // mcpAutopilotRunsView drops, for a member, autopilot runs whose scan an admin
 // made private (the run carries the AI's read of that scan's results). Fails
 // closed: on a lookup error only runs without a scan are kept.

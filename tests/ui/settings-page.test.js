@@ -18,7 +18,7 @@ const answers = {
   '/api/ai/providers': { active: 'deepseek', available: true, fallback: '', providers: [provider('deepseek', { active: true, keys: [{ n: 1, mask: '••••aaaa' }] }), provider('claudecode', { admin_only: true })],
     hunt_models: ['hunt_planner_model', 'hunt_brainstorm_model', 'hunt_worker_model', 'hunt_planner_max_calls'].map(model) },
   '/api/proxies': [{ id: 'p1', url: 'socks5://proxy.example.com:1080', status: 'healthy', enabled: true }],
-  '/api/users': { users: [{ id: 2, username: 'mia', role: 'member' }] },
+  '/api/users': { users: [{ id: 2, username: 'mia', role: 'member', platform_names: ['mia-h', '<b>'] }] },
   '/api/mcp/status': { enabled: true, tools: 3 },
   '/api/mcp/member-tokens': { tokens: [{ id: 'm1', label: 'laptop' }] },
   '/api/backup/status': { enabled: true, latest: null },
@@ -109,7 +109,7 @@ test('every setting is on the page, in its section', async () => {
     assert.ok(html.includes(`window.SettingsPage.${name}(`), `a control calls ${name}`);
     assert.equal(typeof x.page[name], 'function', name);
   }
-  for (const what of ['data-user-action="role"', 'data-user-action="reset"', 'data-user-action="toggle"', 'data-user-action="delete"', 'data-user-action="add"', 'data-mcp-revoke="m1"', 'data-restore-key="b/1"', 'data-h1s-save="7"', 'data-ai-test="deepseek"',
+  for (const what of ['data-user-action="role"', 'data-user-action="reset"', 'data-user-action="toggle"', 'data-user-action="delete"', 'data-user-action="names"', 'id="user-names-2"', 'value="mia-h, &lt;b&gt;"', 'On the platforms: mia-h, &lt;b&gt;', 'These switches do not change the bell', 'data-user-action="add"', 'data-mcp-revoke="m1"', 'data-restore-key="b/1"', 'data-h1s-save="7"', 'data-ai-test="deepseek"',
     'data-ai-remove-key="deepseek"', 'data-ai-save-fallback', 'data-discord="test"', 'data-discord-channel="findings"', 'data-discord-switch="all"',
     ...['CVE_RADAR', 'CVE_RADAR_AI_REVIEW', 'RACE_PASS', 'POCDAY', 'NUCLEI_TEMPLATE_AUTORUN', 'PROGRAM_MONITOR', 'DISCLOSURE_WATCH', 'POC_SCAN_BRIDGE', 'autopilot', 'rescan', 'digest'].map((name) => `data-srv-switch="${name}"`)]) assert.ok(html.includes(what), what);
 });

@@ -9,11 +9,11 @@ import (
 )
 
 // GET /api/notifications?limit=50 — the in-app notification feed + unread count.
-// A member's leaves out what is the admin's.
+// It leaves out what is for others (notificationsFor).
 func apiListNotifications(c *gin.Context) {
 	_ = db.Init()
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	view, err := notificationsFor(c.GetString("auth_role") == roleAdmin)
+	view, err := notificationsFor(c.GetString("auth_sub"), c.GetString("auth_role") == roleAdmin)
 	var list []db.Notification
 	var unread int
 	if err == nil {
@@ -26,8 +26,7 @@ func apiListNotifications(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"notifications": list, "unread": unread})
 }
 
-// POST /api/notifications/read {id} | {all:true} — mark read. The mark is shared,
-// so a member reaches only what they see.
+// POST /api/notifications/read {id} | {all:true} — mark read, for the one who asks.
 func apiReadNotifications(c *gin.Context) {
 	_ = db.Init()
 	var b struct {
@@ -39,7 +38,7 @@ func apiReadNotifications(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "id or all required"})
 		return
 	}
-	view, err := notificationsFor(c.GetString("auth_role") == roleAdmin)
+	view, err := notificationsFor(c.GetString("auth_sub"), c.GetString("auth_role") == roleAdmin)
 	found := true
 	switch {
 	case err != nil:

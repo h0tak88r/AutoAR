@@ -66,6 +66,20 @@ func SetUserDisabled(id int64, disabled bool) error {
 	return dbInstance.SetUserDisabled(id, disabled)
 }
 
+// SetUserPlatformNames keeps the usernames a user has on the platforms: at most 20, each once.
+func SetUserPlatformNames(id int64, names []string) error {
+	if err := Init(); err != nil {
+		return err
+	}
+	var keep []string
+	for _, n := range names {
+		if n = submissionName(n); n != "" && !hasName(keep, n) && len(keep) < 20 {
+			keep = append(keep, n)
+		}
+	}
+	return dbInstance.SetUserPlatformNames(id, keep)
+}
+
 // TouchUserLogin records the last successful login time.
 func TouchUserLogin(id int64) error {
 	if err := Init(); err != nil {

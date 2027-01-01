@@ -416,7 +416,7 @@
  ${section('hunts', 'AutoAi', about('What every AutoAi run may use, and the settings of the AutoAi engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
  ${group('AutoAi engine', card(huntRows()))}`)}
 
- ${section('notifications', 'Notifications', about('Each kind of message can have a Discord channel of its own.'), `<div id="discord-settings">${card(note('Loading…'))}</div>`)}
+ ${section('notifications', 'Notifications', about('What AutoAR posts on Discord, and where. These switches do not change the bell in the app: it has every message, and the news of a report for the people on it (their names are in Users).'), `<div id="discord-settings">${card(note('Loading…'))}</div>`)}
 
  ${adminOnly(section('users', 'Users', '<p class="st-about" id="settings-me-label"></p>', `
  <div id="settings-users-manager">${card(note('Loading…'))}</div>
@@ -1967,13 +1967,16 @@
  + actions('<button type="button" class="btn btn-primary btn-sm" data-user-action="add">Save</button>'))}${(users || []).map((u) => {
  const id = Number(u.id) || 0;
  const last = u.last_login_at ? new Date(u.last_login_at).toLocaleString() : 'never';
+ const names = u.platform_names || [];
  const act = (action, text, cls = '') => `<button type="button" class="btn btn-ghost btn-sm ${cls}" data-user-action="${action}" data-user-id="${id}" data-user-disabled="${u.disabled ? '1' : '0'}">${text}</button>`;
  return row({
  key: `user-${id}`, tile: icon('user'), name: escValue(u.username),
  chips: (me && u.username === me.username ? chip('you') : '') + (u.disabled ? chip('disabled', 'warn') : ''),
- about: `Last sign-in: ${escValue(last)}`,
+ about: `Last sign-in: ${escValue(last)}${names.length ? ` · On the platforms: ${escValue(names.join(', '))}` : ''}`,
  act: `<select aria-label="Role of ${escValue(u.username)}" data-user-action="role" data-user-id="${id}">${roles(u.role)}</select>`,
- edit: actions(act('reset', 'Reset password'), act('toggle', u.disabled ? 'Enable' : 'Disable'), act('delete', 'Delete', 'is-danger')),
+ edit: fields(field({ id: `user-names-${id}`, label: 'Usernames on the platforms, with commas between them', value: names.join(', '), hint: 'e.g. the HackerOne handle', after: act('names', 'Save') }))
+  + note('News of a report goes to the bell of the people on it: whoever sent it and the collaborators, by these names or the AutoAR username. Reports of nobody here go to the admins.')
+  + actions(act('reset', 'Reset password'), act('toggle', u.disabled ? 'Enable' : 'Disable'), act('delete', 'Delete', 'is-danger')),
  });
  }).join('') || note('Nobody yet. The first user becomes an admin and turns on sign-in.')}`));
 
@@ -1983,6 +1986,7 @@
  if (action === 'role') el.addEventListener('change', () => setUserRole(id, el.value));
  else if (action === 'toggle') el.addEventListener('click', () => toggleUserDisabled(id, el.dataset.userDisabled !== '1'));
  else if (action === 'reset') el.addEventListener('click', () => resetUserPassword(id));
+ else if (action === 'names') el.addEventListener('click', () => saveUserNames(id));
  else if (action === 'delete') el.addEventListener('click', () => deleteUser(id));
  else if (action === 'add') el.addEventListener('click', () => addUser());
  });
@@ -2030,6 +2034,17 @@
  await window.apiPut(`/api/users/${Number(id)}`, { password: pass });
  window.showToast('success', 'Password reset', `${name}'s password changed. They are signed out everywhere.`);
  } catch (e) { window.showToast('error', 'Reset failed', e.message || String(e)); }
+ }
+
+ async function saveUserNames(id) {
+  const box = document.getElementById(`user-names-${Number(id)}`);
+  if (!box) return;
+  try {
+   await window.apiPut(`/api/users/${Number(id)}`, { platform_names: box.value.split(',').map((n) => n.trim()).filter(Boolean) });
+   window.showToast('success', 'Names saved', `${userNameById(id)} sees the news of the reports with them.`);
+   saved(box.id);
+   loadUsersPanel();
+  } catch (e) { window.showToast('error', 'Not saved', e.message || String(e)); }
  }
 
  async function deleteUser(id) {

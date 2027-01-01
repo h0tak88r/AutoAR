@@ -16,6 +16,12 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.35.0
+
+- **The bell, for each person:** news of a report shows only to the people on it: whoever sent it and the collaborators. AutoAR compares the usernames on the report with the AutoAR username and with the names that an admin enters in **Settings ▸ Users ▸ Edit**. Reports read with an account that is nobody's go to the admins.
+- What you have read stays unread for the others. An MCP member token that has the name of a user reads the bell of that user.
+- **Settings ▸ Notifications** says now that its switches are for Discord and do not change the bell.
+
 ## New in 7.34.0
 
 - **Disclosed reports:** AutoAR tells you on the bell and on Discord when a report of one of your private HackerOne programs is disclosed. In **Settings ▸ Scans & Timeouts ▸ Disclosed reports** you can watch the programs you reported to as well, or every program. The first look tells nothing old.

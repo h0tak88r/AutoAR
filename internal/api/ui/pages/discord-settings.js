@@ -106,7 +106,7 @@
     const { row, chip } = parts();
     const all = [...data.categories.filter((c) => !c.sub), { id: 'default', name: 'Default', about: 'Everything without a channel of its own.', ...data.default }];
     parts().draw(host, `<div class="st-card">${botRow()}${row({
-      key: 'notify', name: 'All notifications', chips: data.mute_all ? chip('Muted', 'warn') : '', about: 'Off: nothing is posted anywhere. The switches below stay as they are.',
+      key: 'notify', name: 'All notifications', chips: data.mute_all ? chip('Muted', 'warn') : '', about: 'Off: nothing is posted on Discord. The bell in the app still has it, and the switches below stay as they are.',
       end: toggle('all', 'Post notifications', !data.mute_all),
     })}</div>
     <div data-group><div class="st-bar" data-title><h2 class="st-h">Channels</h2></div><div class="st-card">${all.map(channelRow).join('')}</div></div>`);
