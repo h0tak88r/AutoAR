@@ -24,8 +24,8 @@ type taskStartReq struct {
 	SignupGrant string `json:"signup_grant,omitempty"`
 	// AutoOpenHosts lets the new hosts of the task open by themselves (autoar_open_hosts.go).
 	AutoOpenHosts bool `json:"auto_open_hosts,omitempty"`
-	// BugHunt leaves out what can only end in a low (autoar_bug_hunt.go).
-	BugHunt bool `json:"bug_hunt,omitempty"`
+	// BugHunt leaves out what can only end in a low (autoar_bug_hunt.go): nil = on, false = Pentest.
+	BugHunt *bool `json:"bug_hunt,omitempty"`
 	// NoAccounts says the program allows no accounts (autoar_no_accounts.go).
 	NoAccounts bool   `json:"no_accounts,omitempty"`
 	by, from   string // who starts it, for the record of that
@@ -152,7 +152,7 @@ func (s *Server) addTaskStart(t *Task, in taskStartReq) error {
 			return fmt.Errorf("the automatic approval of new hosts was not saved: %w", err)
 		}
 	}
-	if in.BugHunt {
+	if startsAsBugHunt(in.BugHunt, t.ctf()) {
 		if err := s.m.PG().SetBugHunt(context.Background(), id, true, in.by, in.from); err != nil {
 			return fmt.Errorf("the mode Bug hunt was not saved: %w", err)
 		}

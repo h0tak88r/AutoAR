@@ -2150,7 +2150,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if answer, empty := emptyFinding(a.Name, a.Severity); empty {
 			return answer, nil
 		}
-		if answer, low := t.lowNotReported(a.Severity, a.CVSSVector); low { // AutoAR: autoar_bug_hunt.go
+		if answer, low := t.lowNotReported(a.VulnClass, a.Name, a.Severity, a.CVSSVector); low { // AutoAR: autoar_bug_hunt.go
 			return answer, nil
 		}
 		// Auto-binding off: ignore the evidence params instead of rejecting the call.
@@ -2232,7 +2232,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// force_register is the way back out of a wrong suppression: without it the
 		// advice "register it again if it is distinct" is unactionable, because the
 		// retry hits the same check and is suppressed again.
-		if a.ForceRegister {
+		if _, variant := t.variantOf(input); a.ForceRegister && !variant { // AutoAR: autoar_bug_hunt.go
 			slog.Info("[triage] override: force_register set, registering without duplicate check", "candidate", a.Name)
 		} else if dup, ok := t.knownFinding(input); ok { // AutoAR: autoar_same_finding.go
 			res := map[string]any{

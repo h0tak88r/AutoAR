@@ -1112,6 +1112,17 @@ func TestHuntModeAndFocus(t *testing.T) {
 	}
 }
 
+// Nobody chose a mode for a quick run or for a schedule from before there were modes, so they say
+// none and planHunt makes them bug hunts.
+func TestRunsWithoutAPersonLeaveTheMode(t *testing.T) {
+	if mode := quickInput(&db.QuickHunt{Target: "app.acme.example", Platform: "h1", Handle: "acme", Kind: db.QuickScope}).BugHunt; mode != nil {
+		t.Errorf("a quick run has the mode %v", *mode)
+	}
+	if in, err := readHuntSchedule([]byte(`{"platform":"h1","handle":"acme"}`)); err != nil || in.BugHunt != nil {
+		t.Errorf("an old schedule: %v, %v", in.BugHunt, err)
+	}
+}
+
 // The limits of a hunt are the standard ones until the form, or a caller of MCP,
 // sends others. No entries at all are respected too.
 func TestHuntLimits(t *testing.T) {
