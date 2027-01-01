@@ -381,7 +381,8 @@ type CatalogDomainMatch struct {
 	CatalogProgram
 	MatchedDomain string `json:"matched_domain"`
 	InScope       bool   `json:"in_scope"`
-	MatchKind     string `json:"match_kind,omitempty"` // exact | wildcard | related (see db.CatalogMatch*)
+	MatchKind     string `json:"match_kind,omitempty"`     // exact | wildcard | related | below (see db.CatalogMatch*)
+	InScopeHosts  int    `json:"in_scope_hosts,omitempty"` // below: how many of its hosts under the searched one are in scope
 }
 
 // ScanRecord represents a scan stored in the database

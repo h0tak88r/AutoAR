@@ -51,6 +51,9 @@ func TestSearchProgramsThatTakeNoReports(t *testing.T) {
 	if want := []string{"hides paused exact app.example.com", "leaves gone wildcard *.example.com"}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("hidden = %q, %v, want %q", got, err, want)
 	}
+	if below, err := SearchHiddenBelow("example.com", 10); err != nil || len(below) != 1 || below[0].Handle != "hides" || below[0].Status != "paused" || below[0].MatchedDomain != "app.example.com" {
+		t.Errorf("hidden below = %+v, %v", below, err)
+	}
 	if left, err := SearchHiddenByDomain("left.example.com", 10); err != nil || len(left) != 1 || left[0].Handle != "leaves" {
 		t.Errorf("a host that a running program took out: %+v, %v", left, err)
 	}

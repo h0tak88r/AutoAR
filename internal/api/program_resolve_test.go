@@ -114,6 +114,36 @@ func TestProgramLookupRootFallback(t *testing.T) {
 	}
 }
 
+// A root domain finds the program that lists only hosts below it. That is no verdict on the
+// root itself, and what decides about testing a host does not see it.
+func TestProgramLookupFindsHostsBelow(t *testing.T) {
+	withTestDB(t)
+	if err := db.ReplaceCatalogSource("h1", []db.CatalogSourceProgram{
+		{Program: db.CatalogProgram{Handle: "coffee", Company: "Coffee"}, Domains: []db.CatalogDomain{
+			{Domain: "dev.coffee.example", InScope: false}, {Domain: "www.coffee.example", InScope: true}, {Domain: "a.coffee.example", InScope: true}}},
+		{Program: db.CatalogProgram{Handle: "tea", Company: "Tea"}, Domains: []db.CatalogDomain{{Domain: "www.nocoffee.example", InScope: true}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := findingsRouter()
+	r.GET("/api/assets/program-lookup", apiProgramLookup)
+	w, out := doJSON(r, http.MethodGet, "/api/assets/program-lookup?q=coffee.example", "")
+	res, _ := out["results"].([]any)
+	if w.Code != http.StatusOK || len(res) != 1 {
+		t.Fatalf("%d %v, want one program", w.Code, out)
+	}
+	got := res[0].(map[string]any)
+	if got["handle"] != "coffee" || got["match_kind"] != "below" || got["matched_domain"] != "www.coffee.example" || got["in_scope_hosts"] != float64(2) {
+		t.Errorf("result = %v", got)
+	}
+	if _, ok := got["in_scope"]; ok {
+		t.Error("a host below must not carry a verdict on the domain itself")
+	}
+	if matches, err := db.SearchCatalogByDomain("coffee.example", 10); err != nil || len(matches) != 0 {
+		t.Errorf("the scope check sees it: %+v, %v", matches, err)
+	}
+}
+
 // A search without a match answers with an empty list: the page reads its length.
 func TestProgramLookupFindsNothing(t *testing.T) {
 	withTestDB(t)

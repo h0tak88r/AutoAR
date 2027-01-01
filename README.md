@@ -356,7 +356,7 @@ Fields: `domain` (with `==` also everything below a root domain), `root_domain`,
 
 Agents search the same lists with MCP `corpus action=search`. Members get what admins get, without endpoints and JavaScript files that only private scans found.
 
-The **Actions** menu of a tab holds what you can do there. Programs: find a program by name or domain (paused ones and those a platform no longer lists are marked), sync the catalog, scan for test credentials, the scope watch, Scope Autopilot and the Hall of Fame. Domains: [import from a platform](#bug-bounty-platform-scope-fetching). Subdomains: import a list, or get the subdomains that ProjectDiscovery's Chaos knows of a domain.
+The **Actions** menu of a tab holds what you can do there. Programs: find a program by name or domain (a root domain also finds a program that lists only its subdomains; paused ones and those a platform no longer lists are marked), sync the catalog, scan for test credentials, the scope watch, Scope Autopilot and the Hall of Fame. Domains: [import from a platform](#bug-bounty-platform-scope-fetching). Subdomains: import a list, or get the subdomains that ProjectDiscovery's Chaos knows of a domain.
 
 The open ports are the ones that port scans and hunts found. Scans of ports start on the **Monitor** page, in the card Port Monitor: watch a target, or **Scan all live hosts now**.
 
