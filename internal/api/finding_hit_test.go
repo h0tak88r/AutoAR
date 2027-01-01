@@ -93,6 +93,10 @@ func TestAnAskedHitReportGetsTheAnswer(t *testing.T) {
 	var got []string
 	status := http.StatusOK
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/no-such-page" {
+			http.NotFound(w, r)
+			return
+		}
 		got = append(got, fmt.Sprintf("%s %s %s", r.Method, r.URL.Path, r.UserAgent()))
 		w.Header().Set("X-From", "acme")
 		if status == http.StatusFound {
@@ -106,6 +110,7 @@ func TestAnAskedHitReportGetsTheAnswer(t *testing.T) {
 	oldClient := retestClient
 	retestValidateURL, retestClient = func(string) error { return nil }, func() *http.Client { return &http.Client{} }
 	t.Cleanup(func() { retestValidateURL, retestClient = oldURL, oldClient })
+	noSuchPage(t)
 
 	asked := hitAI(t, func(string) string { return hitWritten })
 	f := hitFinding(t, "k1", "high", "nuclei", srv.URL+"/users", nil)
@@ -216,19 +221,40 @@ func TestAnUnlimitedPlanLooksAtEveryHit(t *testing.T) {
 	}
 	t.Setenv(brain.ProviderEnv, "deepseek")
 	queueHitReports("scan-1", many)
-	if got := queuedHits(t); len(got) != hitReportsPerScan || got[0] != many[len(many)-1].ID {
-		t.Errorf("%d queued on a paid AI", len(got))
+	if got := queuedHits(t); len(got) != hitReportsPerScan+hitReportsNew || got[0] != many[len(many)-1].ID {
+		t.Errorf("%d queued on a paid AI, of a template nobody judged", len(got))
+	}
+	said := "false_positive"
+	if err := db.UpdateFindingFields(many[0].ID, db.FindingEdit{BugStatus: &said}); err != nil {
+		t.Fatal(err)
+	}
+	queueHitReports("scan-1", many)
+	if got := queuedHits(t); len(got) != hitReportsPerScan {
+		t.Errorf("%d queued on a paid AI, of a judged template", len(got))
 	}
 }
 
-// hitAnswers has every request of a report answered by a pretend server, and says which were sent.
+// noSuchPage gives the control requests of hits a name that the pretend servers know.
+func noSuchPage(t *testing.T) {
+	t.Helper()
+	old := controlName
+	t.Cleanup(func() { controlName = old })
+	controlName = func() string { return "no-such-page" }
+}
+
+// hitAnswers has every request of a report answered by a pretend server, and says which were
+// sent, apart from the control requests: those are answered with a 404.
 func hitAnswers(t *testing.T) *[]string {
 	t.Helper()
 	var mu sync.Mutex
+	noSuchPage(t)
 	oldURL, oldClient, sent := retestValidateURL, retestClient, &[]string{}
 	t.Cleanup(func() { retestValidateURL, retestClient = oldURL, oldClient })
 	retestValidateURL, retestClient = func(string) error { return nil }, func() *http.Client {
 		return &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/no-such-page" {
+				return &http.Response{StatusCode: 404, Status: "404 Not Found", Header: http.Header{}, Body: io.NopCloser(strings.NewReader("no such page"))}, nil
+			}
 			mu.Lock()
 			*sent = append(*sent, r.Method+" "+r.URL.String())
 			mu.Unlock()

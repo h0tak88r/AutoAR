@@ -34,14 +34,55 @@ func FindingCard(f *db.Finding) utils.DiscordCard {
 			c.Fields = append(c.Fields, utils.DiscordField{Name: l.name, Value: utils.DiscordEscapeTrunc(l.text, l.max)})
 		}
 	}
+	if f.AILook != "" { // only a scan's hit has one
+		c.Fields = append(c.Fields, utils.DiscordField{Name: AIReviewField, Value: AIReviewOf(f)})
+	}
 	return c
+}
+
+// The values of the Ai-Review field of a hit's message.
+const (
+	AIReviewField = "Ai-Review"
+
+	AIReviewValid   = "valid"
+	AIReviewDP      = "DP"
+	AIReviewNotSure = "Not-Sure"
+)
+
+// AIReviewLabel maps what an AI said about a scan's hit (db.Look*) to the
+// Ai-Review field of the new-findings message. Only a confirmed look is valid
+// and only a bug it ruled out is DP; everything else is Not-Sure.
+func AIReviewLabel(look string) string {
+	switch look {
+	case db.LookConfirmed:
+		return AIReviewValid
+	case db.LookNotThisBug:
+		return AIReviewDP
+	default:
+		return AIReviewNotSure
+	}
+}
+
+// AIReviewOf is the Ai-Review of a finding by what is known: what a person decided goes before
+// what the AI said, and "" means that nobody looked yet.
+func AIReviewOf(f *db.Finding) string {
+	switch {
+	case f.BugStatusSet && f.BugStatus == "confirmed":
+		return AIReviewValid
+	case f.BugStatusSet && f.BugStatus == "false_positive":
+		return AIReviewDP
+	case f.AILook != "":
+		return AIReviewLabel(f.AILook)
+	}
+	return ""
 }
 
 // ScanCard is the card of a finished scan: how many findings of medium severity
 // and up are new, and the worst of them, one per line. It is always one message,
 // so a sweep with many hits lists what fits and counts the rest. base is AutoAR's
-// own address for the links ("" = not known).
-func ScanCard(scan *db.ScanRecord, total int, worst []*db.Finding, base string) utils.DiscordCard {
+// own address for the links ("" = not known). reviews are the Ai-Review values
+// by finding id; one without a review is Not-Sure.
+func ScanCard(scan *db.ScanRecord, total int, worst []*db.Finding, base string, reviews map[int64]string) utils.DiscordCard {
 	name := scan.Name
 	if name == "" {
 		name = scan.ScanType + " " + scan.Target
@@ -62,7 +103,11 @@ func ScanCard(scan *db.ScanRecord, total int, worst []*db.Finding, base string) 
 		if base != "" {
 			title = fmt.Sprintf("[%s](%s/findings?id=%d)", title, base, f.ID)
 		}
-		line := fmt.Sprintf("**%s** %s · %s\n", f.Severity, title, utils.DiscordEscapeTrunc(f.Host, 100))
+		review := reviews[f.ID]
+		if review != AIReviewValid && review != AIReviewDP && review != AIReviewNotSure {
+			review = AIReviewNotSure
+		}
+		line := fmt.Sprintf("**%s** %s · %s · Ai-Review: %s\n", f.Severity, title, utils.DiscordEscapeTrunc(f.Host, 100), review)
 		if list.Len()+len(line) > maxScanList {
 			break
 		}

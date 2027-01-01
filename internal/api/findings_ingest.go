@@ -255,21 +255,10 @@ func ingestScanFindings(scanID string, includeInfo bool) (hits, created int) {
 		if created >= maxNewFindingsPerScan {
 			break
 		}
-		host := db.HostOf(firstNonEmptyStr(f.Host, f.MatchedAt))
-		hp := resolveHostProgramCached(host)
-		module := f.Type
-		if module == "" || module == "http" || module == "dns" || module == "network" || module == "ssl" {
-			module = "nuclei"
+		if falseHost(f.TemplateID, firstNonEmptyStr(f.Host, f.MatchedAt)) {
+			continue
 		}
-		ev, _ := json.Marshal(f)
-		rec := &db.Finding{
-			Title: clipStr(f.Title(), 300), CVE: db.FirstCVE(strings.Join(f.CVE, " "), f.TemplateID, f.Name),
-			Host: host, Program: hp.Program, Platform: hp.Platform, ProgramMatch: hp.Match, Severity: f.Severity,
-			Source: "scan:" + scanID, Status: "discovered",
-			FKey: f.Key(), ScanID: scanID, Module: module, TemplateID: f.TemplateID, MatchedAt: f.MatchedAt,
-			Evidence: string(ev),
-		}
-		isNew, err := db.RecordScanFinding(rec)
+		rec, isNew, err := recordScanHit(scanID, f)
 		if err != nil {
 			log.Printf("[findings] %s: record %s: %v", scanID, f.TemplateID, err)
 			continue
@@ -284,6 +273,26 @@ func ingestScanFindings(scanID string, includeInfo bool) (hits, created int) {
 	}
 	queueHitReports(scanID, fresh)
 	return hits, created
+}
+
+// recordScanHit puts one hit of a scan into Findings; isNew is false for one that is there.
+func recordScanHit(scanID string, f triage.Finding) (rec *db.Finding, isNew bool, err error) {
+	host := db.HostOf(firstNonEmptyStr(f.Host, f.MatchedAt))
+	hp := resolveHostProgramCached(host)
+	module := f.Type
+	if module == "" || module == "http" || module == "dns" || module == "network" || module == "ssl" {
+		module = "nuclei"
+	}
+	ev, _ := json.Marshal(f)
+	rec = &db.Finding{
+		Title: clipStr(f.Title(), 300), CVE: db.FirstCVE(strings.Join(f.CVE, " "), f.TemplateID, f.Name),
+		Host: host, Program: hp.Program, Platform: hp.Platform, ProgramMatch: hp.Match, Severity: f.Severity,
+		Source: "scan:" + scanID, Status: "discovered",
+		FKey: f.Key(), ScanID: scanID, Module: module, TemplateID: f.TemplateID, MatchedAt: f.MatchedAt,
+		Evidence: string(ev),
+	}
+	isNew, err = db.RecordScanFinding(rec)
+	return rec, isNew, err
 }
 
 func firstNonEmptyStr(v ...string) string {

@@ -166,14 +166,14 @@ func ownWebhookHits(scanID string) func(*output.ResultEvent) {
 	var sent atomic.Int64
 	return func(event *output.ResultEvent) {
 		sev := strings.ToLower(event.Info.SeverityHolder.Severity.String())
-		if sev == "info" || sev == "unknown" || sent.Add(1) > perTemplateWebhookBudget {
+		if sev == "info" || sev == "unknown" || falseHost(event.TemplateID, nucleiMatchedAt(event)) || sent.Add(1) > perTemplateWebhookBudget {
 			return
 		}
 		scope := ""
 		if h := raceHostOf(event.Host); h != "" {
 			scope = raceScopeTag(raceProgramsForHost(h))
 		}
-		utils.QueueScanDiscordText(scanID, "scans", nucleiHitText(event, nucleiMatchedAt(event), sev, scanID, scope))
+		tellHit(scanID, event, nucleiHitText(event, nucleiMatchedAt(event), sev, scanID, scope), func(c utils.DiscordCard) { utils.QueueScanDiscord(scanID, "scans", c) })
 	}
 }
 

@@ -30,6 +30,7 @@ const (
 	QuickSubdomain = "subdomain" // a new live name of a known domain
 	QuickScope     = "scope"     // its platform added it to the program's scope
 	QuickManual    = "manual"    // a person asked for the hunt
+	QuickHit       = "hit"       // a scan's template matched there
 )
 
 // ErrNoQuickHunt means there is none with that number.
@@ -235,6 +236,16 @@ func CountQuickHunts() (map[string]int, error) {
 		return err
 	})
 	return out, err
+}
+
+// CountQuickHits returns how many runs on hits have this reason: one template in one scan.
+func CountQuickHits(reason string) (n int, err error) {
+	c, err := quickHuntDB()
+	if err != nil {
+		return 0, err
+	}
+	err = c.query(`SELECT COUNT(*) FROM quick_hunts WHERE kind = ? AND reason = ?`, func(r rowScanner) error { return r.Scan(&n) }, QuickHit, reason)
+	return n, err
 }
 
 // QuickHuntTasks returns the numbers of the hunts that AutoAR started as quick hunts.

@@ -169,3 +169,47 @@ func TestPlainAbout(t *testing.T) {
 		}
 	}
 }
+
+// The AI compares the hit with a request that has no payload.
+func TestAHitAndItsControl(t *testing.T) {
+	page := func(path, nonce string) Exchange {
+		return Exchange{Kind: KindControl, Method: "GET", URL: "https://mail.acme.example" + path, Status: 200, ReqHead: "GET " + path + " HTTP/1.1\nHost: mail.acme.example",
+			RespHead: "HTTP/1.1 200 OK", RespBody: `<html><script nonce="` + nonce + `"></script>` + path + ` shell</html>`}
+	}
+	hit, same, other := page("/users", "abcdefghijklmnop1"), page("/nothing", "qrstuvwxyzabcdef2"), page("/nothing", "x")
+	other.RespBody = "Not Found"
+	if !samePage(hit, same) || samePage(hit, other) || samePage(Exchange{}, Exchange{}) {
+		t.Error("the pages are compared wrongly")
+	}
+	long, cut := hit, same
+	long.RespBody, cut.RespBody, cut.RespCut = strings.Repeat("a b ", 1000), strings.Repeat("a b ", 300), true
+	if !samePage(long, cut) {
+		t.Error("the beginning of a cut page is the same")
+	}
+	if cut.RespBody = "a b "; samePage(long, cut) {
+		t.Error("a few characters prove nothing")
+	}
+
+	hit.Kind = KindExploit
+	h := Hit{Name: "Acme Users", URL: hit.URL, Host: "mail.acme.example", Control: &same, ControlIs: "An address that does not exist."}
+	in := Input{Hit: &h, Unchecked: true, Material: Material{Exchanges: []Exchange{hit}}}
+	asked := ""
+	ask := func(_ context.Context, system, user string) (string, error) {
+		asked = system + user
+		return hitJSON(map[string]any{"shown": false, "why_not": "Every address has this page, /nothing too."}), nil
+	}
+	if res := Make(t.Context(), ask, in, Draft{}); !strings.HasPrefix(res.NotShown, "Every address") || !strings.Contains(asked, "GET /nothing HTTP/1.1") ||
+		!strings.Contains(asked, h.ControlIs) || !strings.Contains(asked, "the same page, apart from values") {
+		t.Errorf("%+v\n%s", res.NotShown, asked)
+	}
+	if h.Control = nil; true {
+		if Make(t.Context(), ask, in, Draft{}); !strings.Contains(asked, "None could be sent.") {
+			t.Error("the AI is not told that there is no control")
+		}
+	}
+	// What AutoAR knows for sure takes no AI.
+	asked, h.Control, h.RuledOut = "", &same, "There is no login."
+	if res := Make(t.Context(), ask, in, Draft{}); res.NotShown != "There is no login." || !res.Looked || asked != "" {
+		t.Errorf("%+v, asked %q", res.NotShown, asked)
+	}
+}

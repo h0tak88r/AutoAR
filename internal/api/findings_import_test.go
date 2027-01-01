@@ -92,6 +92,7 @@ func TestFinishedScanIsOneDiscordMessage(t *testing.T) {
 		}
 	}
 
+	failWriteupAI(t, "no AI is set up")
 	scan("scan-msg-1", redirect)
 	runScanImport(scanImport{ScanID: "scan-msg-1"})
 	if len(posts) != 0 {
@@ -100,8 +101,8 @@ func TestFinishedScanIsOneDiscordMessage(t *testing.T) {
 	writeScanFile(t, "scan-msg-1", "nuclei-results.jsonl", redirect+banner+env)
 	runScanImport(scanImport{ScanID: "scan-msg-1", Finished: true})
 	want := "2 new findings, medium and up\n" +
-		"**high** [Exposed .env](https://autoar.example.com/findings?id=3) · app.acme.com\n" +
-		"**medium** [Open redirect](https://autoar.example.com/findings?id=1) · www.acme.com\n" +
+		"**high** [Exposed .env](https://autoar.example.com/findings?id=3) · app.acme.com · Ai-Review: Not-Sure\n" +
+		"**medium** [Open redirect](https://autoar.example.com/findings?id=1) · www.acme.com · Ai-Review: Not-Sure\n" +
 		"https://autoar.example.com/scans/scan-msg-1"
 	if len(posts) != 1 || posts[0] != want {
 		t.Fatalf("got %q\nwant %q", posts, want)
