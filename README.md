@@ -16,6 +16,13 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.36.0
+
+- **Ai-Review before Discord:** AutoAR's AI looks at a nuclei hit before its message goes out. Live alerts, the summary of a scan and a finding sent to Discord say `Ai-Review: valid`, `DP` (not the bug) or `Not-Sure`. AutoAR also asks the host without the payload, and the AI compares both answers.
+- **Live check of hits:** with **AutoAi ▸ Quick runs ▸ Nuclei hits** (off at first) a run of at most an hour tests a high or critical hit, and its result is a comment on the finding.
+- **Only one AI provider:** **Use only …** in **Settings ▸ AI Providers** (off at first) sends every AI call to the active provider, those of AutoAi runs and of admins too: no fallback and no Claude plan. The keys stay saved.
+- **CVE-2026-162896** runs in a stricter version of AutoAR's own, because the published template matches sites without OAuth2 Proxy.
+
 ## New in 7.35.0
 
 - **The bell, for each person:** news of a report shows only to the people on it: whoever sent it and the collaborators. AutoAR compares the usernames on the report with the AutoAR username and with the names that an admin enters in **Settings ▸ Users ▸ Edit**. Reports read with an account that is nobody's go to the admins.
