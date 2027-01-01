@@ -724,11 +724,15 @@ func (t *nodeResults) card(fr scannode.Frame) error {
 	if err := json.Unmarshal(fr.Data, &card); err != nil {
 		return fmt.Errorf("unreadable message from the node: %w", err)
 	}
+	send := func(c utils.DiscordCard) { utils.QueueDiscord(fr.Name, c) }
 	if fr.Level == "scan" && t.scanID != "" {
-		utils.QueueScanDiscord(t.scanID, fr.Name, card)
-	} else {
-		utils.QueueDiscord(fr.Name, card)
+		send = func(c utils.DiscordCard) { utils.QueueScanDiscord(t.scanID, fr.Name, c) }
 	}
+	if hit, ok := nodeHit(t.scanID, &card); ok && t.scanID != "" {
+		go sendReviewed(t.scanID, hit, card, send)
+		return nil
+	}
+	send(card)
 	return nil
 }
 

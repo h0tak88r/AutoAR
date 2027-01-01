@@ -2,7 +2,8 @@ package api
 
 // Quick hunts: a full hunt on one address that is new, started by AutoAR itself and without a
 // time limit. An address is noticed when a known domain gets a new live name, or when a
-// platform adds it to a program's scope; a person can name one too. AutoAR first finds out
+// platform adds it to a program's scope; a person can name one too. A scan's hit gets a short
+// run of its own (quick_hunts_hits.go). AutoAR first finds out
 // whether it is really new (quick_hunts_new.go). What stays unclear waits for a person on
 // the page Quick hunts.
 //
@@ -56,6 +57,7 @@ const (
 type quickSettings struct {
 	Subdomains bool     `json:"subdomains"` // hunt new live names of known domains
 	Scope      bool     `json:"scope"`      // hunt what a platform adds to a scope
+	Hits       bool     `json:"hits"`       // test the high and critical hits of scans live
 	AtOnce     int      `json:"at_once"`
 	Skip       []string `json:"skip"` // programs without quick hunts, "platform handle"
 	By         string   `json:"by"`   // who switched them on: the hunts start in this name
@@ -439,7 +441,9 @@ func quickFollow(h *db.QuickHunt, tasks []huntEngineTask, now time.Time) bool {
 	}
 	if h.State != db.QuickRunning || found != h.Findings {
 		h.Findings = found
-		quickSave(h, db.QuickRunning)
+		if quickSave(h, db.QuickRunning) && h.State != db.QuickRunning {
+			quickTellFinding(h)
+		}
 	}
 	return h.State == db.QuickRunning && !t.Paused
 }
@@ -510,8 +514,15 @@ func quickLaunch(ctx context.Context, h *db.QuickHunt, s quickSettings, now time
 	}
 	by = firstNonEmptyStr(by, "admin")
 	quickTakeProgram(h)
+	in, herr := quickInput(h), (*huntError)(nil)
+	if h.Kind == db.QuickHit {
+		in, herr = quickHitInput(h)
+	}
 	started := quickTasks.start()
-	id, note, herr := quickCreate(ctx, by, huntRoleNow(by, role), quickInput(h))
+	var id, note string
+	if herr == nil {
+		id, note, herr = quickCreate(ctx, by, huntRoleNow(by, role), in)
+	}
 	task, _ := strconv.ParseInt(id, 10, 64)
 	started(task)
 	if herr == nil {
@@ -548,7 +559,7 @@ func quickFailed(c *gin.Context, what string, err error) {
 
 // quickSettingsView is what everybody sees of the settings.
 func quickSettingsView(s quickSettings) gin.H {
-	return gin.H{"subdomains": s.Subdomains, "scope": s.Scope, "at_once": s.AtOnce, "skip": s.Skip, "by": s.By}
+	return gin.H{"subdomains": s.Subdomains, "scope": s.Scope, "hits": s.Hits, "at_once": s.AtOnce, "skip": s.Skip, "by": s.By}
 }
 
 func apiQuickHunts(c *gin.Context) {
@@ -688,11 +699,12 @@ func apiQuickHuntSettings(c *gin.Context) {
 	var in struct {
 		Subdomains *bool     `json:"subdomains"`
 		Scope      *bool     `json:"scope"`
+		Hits       *bool     `json:"hits"`
 		AtOnce     *int      `json:"at_once"`
 		Skip       *[]string `json:"skip"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "The settings are subdomains, scope (true or false), at_once (1 to 4) and skip (a list of programs)."})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "The settings are subdomains, scope, hits (true or false), at_once (1 to 4) and skip (a list of programs)."})
 		return
 	}
 	s := loadQuickSettings()
@@ -703,7 +715,7 @@ func apiQuickHuntSettings(c *gin.Context) {
 	for _, sw := range []struct {
 		to *bool
 		at *bool
-	}{{in.Subdomains, &s.Subdomains}, {in.Scope, &s.Scope}} {
+	}{{in.Subdomains, &s.Subdomains}, {in.Scope, &s.Scope}, {in.Hits, &s.Hits}} {
 		if sw.to == nil {
 			continue
 		}
@@ -739,6 +751,6 @@ func apiQuickHuntSettings(c *gin.Context) {
 		quickFailed(c, "changed", err)
 		return
 	}
-	auditActor(user, "hunt.quick.settings", quickSettingsKey, fmt.Sprintf("subdomains %t, scope %t, at once %d, never on %d programs", s.Subdomains, s.Scope, s.AtOnce, len(s.Skip)))
+	auditActor(user, "hunt.quick.settings", quickSettingsKey, fmt.Sprintf("subdomains %t, scope %t, hits %t, at once %d, never on %d programs", s.Subdomains, s.Scope, s.Hits, s.AtOnce, len(s.Skip)))
 	c.JSON(http.StatusOK, quickSettingsView(s))
 }

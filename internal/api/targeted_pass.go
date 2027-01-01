@@ -121,7 +121,7 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 	outPath := filepath.Join(outDir, "nuclei-"+spec.ScanID+".json")
 
 	var mu sync.Mutex
-	tellHit := ownWebhookHits(spec.ScanID)
+	tellOwn := ownWebhookHits(spec.ScanID)
 	onResult := func(event *output.ResultEvent) {
 		if event == nil || event.TemplateID == "" {
 			return
@@ -129,8 +129,8 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 		mu.Lock()
 		res.Matches++
 		mu.Unlock()
-		if tellHit != nil {
-			tellHit(event)
+		if tellOwn != nil {
+			tellOwn(event)
 		}
 	}
 

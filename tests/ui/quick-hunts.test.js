@@ -215,17 +215,18 @@ test('new cards come behind the others, so none slides under a click', async () 
 
 test('the settings are saved at once and come back when that fails', async () => {
   const p = await page();
-  const shown = () => [p.set('subdomains').checked, p.set('scope').checked, p.set('at_once').value, p.set('scope').disabled];
-  assert.deepEqual(shown(), [true, false, '1', false]);
+  const shown = () => [p.set('subdomains').checked, p.set('scope').checked, p.set('at_once').value, p.set('scope').disabled, p.set('hits').checked];
+  assert.deepEqual(shown(), [true, false, '1', false, false]);
   await p.change('scope', true);
   await p.change('subdomains', false);
   await p.change('at_once', '4');
-  same(sent(p), [[`PUT ${API}/settings`, { scope: true }], [`PUT ${API}/settings`, { subdomains: false }], [`PUT ${API}/settings`, { at_once: 4 }]]);
-  assert.deepEqual(shown(), [false, true, '4', false]);
+  await p.change('hits', true);
+  same(sent(p), [[`PUT ${API}/settings`, { scope: true }], [`PUT ${API}/settings`, { subdomains: false }], [`PUT ${API}/settings`, { at_once: 4 }], [`PUT ${API}/settings`, { hits: true }]]);
+  assert.deepEqual(shown(), [false, true, '4', false, true]);
   assert.deepEqual(p.toasts, []);
   p.answers[`PUT ${API}/settings`] = new Error('Not now.');
   await p.change('scope', false);
-  assert.deepEqual(shown(), [false, true, '4', false]);
+  assert.deepEqual(shown(), [false, true, '4', false, true]);
   assert.deepEqual(p.toasts, ['error | Not saved | Not now.']);
 });
 
@@ -310,9 +311,10 @@ test('tabs, search and pages', async () => {
 
 test('an empty page says what will be here and how to switch it on', async () => {
   const none = await page({ settings: { subdomains: false } });
-  assert.equal(none.text('qh-list'), 'No quick runs yet Switch on New subdomains or New scope, and the new addresses that AutoAR finds and tests appear here. Or start one yourself with Quick run.');
+  assert.equal(none.text('qh-list'), 'No quick runs yet Switch on New subdomains, New scope or Nuclei hits, and what AutoAR finds and tests appears here. Or start one yourself with Quick run.');
   assert.equal((await page()).text('qh-list'), 'No quick runs yet AutoAR looks for new live subdomains. What it finds appears here.');
   assert.equal((await page({ settings: { scope: true } })).text('qh-list'), 'No quick runs yet AutoAR looks for new live subdomains and addresses newly added to a scope. What it finds appears here.');
+  assert.equal((await page({ settings: { scope: true, hits: true } })).text('qh-list'), 'No quick runs yet AutoAR looks for new live subdomains, addresses newly added to a scope, and high and critical nuclei hits. What it finds appears here.');
   assert.equal((await page({ rows: [hunt()] })).text('qh-list'), 'No other quick runs yet.');
 });
 

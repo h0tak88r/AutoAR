@@ -113,6 +113,21 @@ func addWriteupLook(c triageConn) error {
 	return nil
 }
 
+// TemplateJudged tells whether a person or an AI has said of any hit of a template what it is.
+func TemplateJudged(template string) (yes bool, err error) {
+	c, _, err := findingDB()
+	if err != nil {
+		return false, err
+	}
+	err = c.query(`SELECT 1`+findingFrom+`WHERE LOWER(f.template_id) = LOWER(?) AND (COALESCE(t.human_verdict, '') NOT IN ('', 'not_reviewed')
+		OR w.look IN ('`+LookConfirmed+`', '`+LookNotThisBug+`')) LIMIT 1`, func(r rowScanner) error {
+		yes = true
+		var one int
+		return r.Scan(&one)
+	}, template)
+	return yes, err
+}
+
 // WriteupHash stands for a report's text.
 func WriteupHash(text string) string {
 	if strings.TrimSpace(text) == "" {
@@ -182,6 +197,35 @@ func SetFindingWriteupTraffic(id int64, traffic string) error {
 	}
 	return c.exec(`INSERT INTO finding_writeups (finding_id, traffic, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT (finding_id) DO UPDATE SET traffic = excluded.traffic`, id, traffic, time.Now().UTC().Unix())
+}
+
+// ClaimFindingWriteup takes the turn of a finding's report for work done off the queue:
+// it gives the finding a row when it has none, and takes a queued turn of the same ask
+// (or one that waits for nothing) so that a worker does not repeat it. It returns the row
+// with what is known already, or nil: a turn is running, or the row waits for another ask.
+func ClaimFindingWriteup(id int64, ask string) (*FindingWriteup, error) {
+	c, _, err := findingDB()
+	if err != nil {
+		return nil, err
+	}
+	writeupMu.Lock()
+	defer writeupMu.Unlock()
+	now := time.Now().UTC().Unix()
+	if err := c.exec(`INSERT INTO finding_writeups (finding_id, ask, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT (finding_id) DO NOTHING`, id, ask, now); err != nil {
+		return nil, err
+	}
+	claimed := false
+	if err := c.query(`WITH claimed AS (UPDATE finding_writeups SET state = 'running', error = '', ask = ?, updated_at = ?
+		WHERE finding_id = ? AND state IN ('', 'queued') AND ask IN (?, '') RETURNING finding_id)
+		SELECT finding_id FROM claimed`, func(r rowScanner) error {
+		claimed = true
+		var got int64
+		return r.Scan(&got)
+	}, ask, now, id, ask); err != nil || !claimed {
+		return nil, err
+	}
+	return GetFindingWriteup(id)
 }
 
 // QueueFindingWriteup puts a report into the queue. Asked twice, the larger piece of work

@@ -1350,7 +1350,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 		if templatePath, err = scanTemplatePath(template); err != nil {
 			return err
 		}
-		cleanupTemplate = func() {}
+		templatePath, cleanupTemplate = fixedTemplateFile(templatePath)
 		templateNameForLog = template
 	}
 	defer cleanupTemplate()
@@ -1480,8 +1480,9 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 			if hostKey == "" {
 				hostKey = matched
 			}
-			if sev != "info" && sev != "unknown" && allowAlert(event.TemplateID, hostKey) {
-				utils.QueueScanDiscordText(scanID, utils.DiscordHitKind(sev), nucleiHitText(event, matched, sev, scanID, scopeTagFor(event.Host)))
+			if kind := utils.DiscordHitKind(sev); sev != "info" && sev != "unknown" && !falseHost(event.TemplateID, hostKey) &&
+				allowAlert(event.TemplateID, hostKey) && (utils.DiscordConfigured(kind) || utils.ScanWebhook(scanID) != "") {
+				tellHit(scanID, event, nucleiHitText(event, matched, sev, scanID, scopeTagFor(event.Host)), func(c utils.DiscordCard) { utils.QueueScanDiscord(scanID, kind, c) })
 			}
 			stdLog(scanID, "[VULN] %s [%s] on %s", event.Info.Name, event.Info.SeverityHolder.Severity.String(), matched)
 		}
