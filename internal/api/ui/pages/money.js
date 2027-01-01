@@ -625,9 +625,8 @@
   // equivalents over every recorded row; the month figures use the local
   // calendar month, and the average spans the last six calendar months
   // (quiet months count as zero, which is the honest denominator).
-  function incomeStats(transactions, now) {
-    const today = now instanceof Date ? now : new Date();
-    const nowKey = monthKeyOf(today);
+  function incomeStats(transactions, now = new Date()) {
+    const nowKey = monthKeyOf(now);
     const byMonth = new Map();
     let totalIncome = 0;
     let totalExpense = 0;
@@ -654,7 +653,7 @@
 
     let windowIncome = 0;
     for (let i = 5; i >= 0; i -= 1) {
-      const key = monthKeyOf(new Date(today.getFullYear(), today.getMonth() - i, 1));
+      const key = monthKeyOf(new Date(now.getFullYear(), now.getMonth() - i, 1));
       windowIncome += (byMonth.get(key) || {}).income || 0;
     }
 
