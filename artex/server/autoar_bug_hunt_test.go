@@ -36,7 +36,7 @@ func TestModeOfAHunt(t *testing.T) {
 		}
 		return out
 	}
-	for more, want := range map[string]string{"": "[false false]", `,"bug_hunt":false`: "[false false]", `,"bug_hunt":true`: "[true true]"} {
+	for more, want := range map[string]string{"": "[true true]", `,"bug_hunt":null`: "[true true]", `,"task_mode":"ctf"`: "[false false]", `,"bug_hunt":false`: "[false false]", `,"bug_hunt":true`: "[true true]"} {
 		id := create(more)
 		if got := fmt.Sprint(shown(id)); got != want {
 			t.Errorf("created with %q: %s, want %s", more, got, want)
@@ -63,5 +63,41 @@ func TestModeOfAHunt(t *testing.T) {
 	}
 	if got := strings.Join(said, "; "); !strings.HasSuffix(got, "The mode was changed to Pentest; The mode was changed to Bug hunt") {
 		t.Errorf("the activity says %q", got)
+	}
+}
+
+// A hunt is a Bug hunt whichever way it is created, unless Pentest was asked for. A lab has no
+// bounty program.
+func TestStartsAsBugHunt(t *testing.T) {
+	for _, c := range []struct {
+		asked     *bool
+		ctf, want bool
+	}{{nil, false, true}, {nil, true, false}, {new(false), false, false}, {new(true), false, true}, {new(true), true, true}} {
+		if got := startsAsBugHunt(c.asked, c.ctf); got != c.want {
+			t.Errorf("asked %v, ctf %v: %v", c.asked, c.ctf, got)
+		}
+	}
+}
+
+// A hunt that an agent starts has the mode of the one it belongs to, else it is a Bug hunt.
+func TestModeOfASpawnedHunt(t *testing.T) {
+	h := newHostTest(t)
+	create := func(mode string) string {
+		t.Helper()
+		_, out := h.do(t, "POST", "/api/tasks", `{"description":"parent","goal":"`+gateTestGoal+`","bug_hunt":`+mode+`}`)
+		id := fmt.Sprint(out["id"])
+		h.cleanupTask(t, id)
+		return id
+	}
+	for parent, want := range map[string]bool{"": true, create("true"): true, create("false"): false} {
+		res, err := h.s.toolSpawnTask().Call(t.Context(), fmt.Appendf(nil, `{"description":"child","goal":%q,"parent_ref":%q}`, gateTestGoal, parent), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("spawn: %v %s", err, res.Flatten())
+		}
+		id := strings.TrimPrefix(res.Flatten(), "task created: ")
+		h.cleanupTask(t, id)
+		if _, out := h.do(t, "GET", "/api/tasks/"+id, ""); out["bug_hunt"] != want {
+			t.Errorf("child of %q: bug_hunt = %v, want %v", parent, out["bug_hunt"], want)
+		}
 	}
 }

@@ -155,6 +155,9 @@ the program later. An external program is taken over the same way, from its pane
 
 **Mode** is one of two. **Bug hunt**, which a new run has until you choose the other, is for bounty programs: the agents spend no time on
 what can only end in a low, such as missing headers, versions or an internal host name in an answer, and a low does not become a finding.
+A cross-site leak, a timing or existence oracle, a missing header, a version, a stack trace or a self-XSS is refused whatever severity the agent gives it, until its CVSS
+vector shows a high impact (C, I or A at H); the agent is told why and keeps it as a fact. One more route of a flaw joins the finding that is there. Every new run
+has this mode, however it was created, unless Pentest was chosen; only a CTF / lab task starts without it.
 A low that leads to something worse is still followed. **Pentest** tests and records every weakness. You can change the mode on the tab
 **Overview** while the run goes on: the planner has it from its next round, a check from its start, and what was recorded stays. Runs from
 before there were modes are in Pentest. A schedule from before starts its next run as a Bug hunt, unless you edit it.

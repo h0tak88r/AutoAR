@@ -143,11 +143,14 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   once with the checks and the pin of a click. The records show it as decided by `automatic`, and the activity of the task notes who switched it. What is
   excluded, blocked, private, always closed or AutoAR itself stays closed, and so does what a person refused; what a person closed again waits for a
   click. Whoever may approve a host may switch it on, and only while the scope guard runs.
-- **Two modes** (`tasks.bug_hunt`, `agent/autoar_bug_hunt.go`, `server/autoar_bug_hunt.go`, `db/autoar_switches.go`): off, which AutoAR's pages call Pentest, is the
-  original's way: every weakness is tested and recorded. In the mode Bug hunt the planner and the workers read, before the constraints, to leave out what can only end
-  in a low and to follow one only as a step to something worse; `report_finding` registers no low, unless its CVSS vector rates it higher; and no sweep of the
-  routes next to a finding starts from a low. The places in ARTEX's files: a line each in `agent/planner.go` and `agent/worker.go`, two in `agent/tools.go`. When the
-  mode cannot be read, everything is recorded. A person can change it while the task runs (`PATCH /api/tasks/{id}`), and its activity notes who did. AutoAR starts new runs as a Bug hunt.
+- **Two modes** (`tasks.bug_hunt`, `agent/autoar_bug_hunt.go`, `server/autoar_bug_hunt.go`, `db/autoar_switches.go`): a new task is a Bug hunt, also one that
+  `POST /api/tasks` creates without `bug_hunt`; `false`, which AutoAR's pages call Pentest, is the original's way: every weakness is tested and recorded. A lab (`ctf`) leaves
+  nothing out, and a task that an agent starts has the mode of the task it belongs to. In the mode Bug hunt the planner and the workers read, before the constraints, to leave out what can only end
+  in a low and to follow one only as a step to something worse; `report_finding` registers no low: the severity and the CVSS vector both have to say medium or worse. What is a low by itself
+  (`petty`: cross-site leaks, timing, state and existence oracles, missing headers and cookie flags, versions, stack traces, weak TLS or mail records, self-XSS) needs a vector with C, I or A
+  at H, whatever its severity. A report that calls itself a variant of a finding on the same host is added to that finding, also with `force_register`, unless its impact is worse or the bug
+  belongs to each route, as an IDOR does. No sweep of the routes next to a finding starts from a low. The places in ARTEX's files: a line each in `agent/planner.go` and `agent/worker.go`, three in `agent/tools.go`. When the
+  mode cannot be read, everything is recorded. A person can change it while the task runs (`PATCH /api/tasks/{id}`), and its activity notes who did.
 - **No accounts** (`tasks.no_accounts`, `agent/autoar_no_accounts.go`, `server/autoar_no_accounts.go`, `db/autoar_switches.go`): off for every AutoAi run until a person turns it on. The planner and
   the workers then read that the program allows no accounts and test only what works without signing in; `signup_mail`, saved sign-ins, `browser_session` and a question to a person about an account answer one sentence, and a blocker that wants an account is not listed, while a question to a person stays possible. A person can change it while the task runs (`PATCH /api/tasks/{id}`), and its activity notes who did.
 - **What cannot work here** (`server/autoar_offer.go`): an agent is not offered `path_access` without the sandbox, and seven skills

@@ -2636,7 +2636,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.launchTask(t, seedText, seedFirst, skipGoals)
 	dto := taskDTO(t, s.resolvedTaskStatus(t))
-	dto.AutoOpenHosts, dto.BugHunt, dto.NoAccounts = req.AutoOpenHosts, req.BugHunt, req.NoAccounts
+	dto.AutoOpenHosts, dto.BugHunt, dto.NoAccounts = req.AutoOpenHosts, startsAsBugHunt(req.BugHunt, t.ctf()), req.NoAccounts
 	writeJSON(w, 201, dto)
 }
 

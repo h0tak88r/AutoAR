@@ -17,14 +17,18 @@ import (
 const (
 	sameName = "same class and name"
 	sameFlaw = "same flaw on the same host"
+	variant  = "variant of a finding" // variantOf
 )
 
-// knownFinding is ARTEX's own duplicate check, and after it sameFinding.
+// knownFinding is ARTEX's own duplicate check, after it sameFinding, and in the mode Bug hunt variantOf.
 func (t *ToolSet) knownFinding(in db.RecordFindingInput) (findingFingerprintMatch, bool) {
 	if m, ok := t.fingerprintDuplicate(in); ok {
 		return m, true
 	}
-	return t.sameFinding(in)
+	if m, ok := t.sameFinding(in); ok {
+		return m, true
+	}
+	return t.variantOf(in)
 }
 
 // sameFinding is the open finding of this hunt that a report repeats word for word: the same
@@ -240,7 +244,7 @@ func (t *ToolSet) joinFinding(ctx context.Context, res map[string]any, dup findi
 	} else if len(added) > 0 {
 		res["assets_added"] = added
 	}
-	if dup.Fingerprint == sameFlaw {
+	if dup.Fingerprint == sameFlaw || dup.Fingerprint == variant {
 		in.Name = db.ResolveFindingName(in.Name, in.Summary, in.VulnClass)
 		route := routeOf(in)
 		added, err := t.ts.AddFindingRoute(ctx, t.taskID, dup.FindingID, route, strings.TrimSpace(in.Name+"\n\n"+in.Summary+"\n\n"+in.Evidence))
@@ -255,6 +259,11 @@ func (t *ToolSet) joinFinding(ctx context.Context, res map[string]any, dup findi
 		}
 		res["note"] = fmt.Sprintf("Finding %d of this hunt has the same flaw on the same host, so no second one was recorded: %s. "+
 			"Use finding_id=%d from now on, also for prove_goal. Only if this report has another cause, another parameter or a worse impact, call report_finding again with force_register=true.", dup.NodeID, done, dup.NodeID)
+		if dup.Fingerprint == variant {
+			res["note"] = fmt.Sprintf("You call this a variant of finding %d, and a variant is not recorded as a finding of its own in the mode Bug hunt: %s. "+
+				"Use finding_id=%d from now on, also for prove_goal, and do not look for it on more routes. force_register does not change this. "+
+				"Only if it has another cause or a worse impact, report it with a name and a summary that say so and do not call it a variant.", dup.NodeID, done, dup.NodeID)
+		}
 	}
 	if dup.Fingerprint == sameName {
 		res["note"] = fmt.Sprintf("Finding %d of this hunt has the same class and name, so no second one was recorded. The assets and traffic_refs of this report go to that finding. "+

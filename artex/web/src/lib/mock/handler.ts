@@ -1346,7 +1346,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       turbo: b.turbo !== false,
       auto_open_hosts: b.auto_open_hosts === true,
       no_accounts: b.no_accounts === true,
-      bug_hunt: b.bug_hunt === true,
+      bug_hunt: typeof b.bug_hunt === "boolean" ? b.bug_hunt : b.task_mode !== "ctf",
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
