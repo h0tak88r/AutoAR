@@ -38,12 +38,22 @@
 
   // scopeTag says what the program's scope has for a host that was searched for: the host
   // itself or a wildcard over it, in scope or out. A program that only lists a related host,
-  // or is only named like the domain, is no verdict.
+  // or is only named like the domain, is no verdict. One that lists hosts below it says so.
   function scopeTag(r) {
     if (r.match_type !== 'domain' || r.old_scope) return '';
     if (r.match_kind === 'guess') return tag('Name match', `No program lists this host. This one is named like ${r.matched_domain}: see whether the host is in its scope before testing.`);
+    if (r.match_kind === 'below') {
+      return r.in_scope_hosts ? '<span class="as-in" title="The program lists hosts of this domain in its scope, not the domain itself.">Subdomain in scope</span>'
+        : '<span class="as-out" title="The program lists hosts of this domain only as out of scope.">Subdomain out of scope</span>';
+    }
     if (r.match_kind === 'related' || typeof r.in_scope !== 'boolean') return tag('Related', 'The program lists a parent host or a wildcard of this one: read how its scope is worded.');
     return r.in_scope ? '<span class="as-in">In scope</span>' : '<span class="as-out">Out of scope</span>';
+  }
+
+  // The host that matched, and how many more hosts below the domain are in scope.
+  function matchedHost(r) {
+    const more = (r.in_scope_hosts || 0) - 1;
+    return `${r.old_scope ? `listed ${r.matched_domain} when its scope was last read` : `lists ${r.matched_domain}`}${r.match_kind === 'below' && more > 0 ? ` and ${more} more in scope` : ''}`;
   }
 
   function resultsHTML({ query, results, root }) {
@@ -51,7 +61,7 @@
     return `<p class="fx-muted">${results.length === 1 ? '1 program' : `${results.length} programs`} for “${esc(query)}”${root ? `; none lists the host itself, these belong to ${esc(root)}` : ''}</p>
       <ul class="as-results">${results.map((r) => {
     const about = [
-      r.match_type === 'domain' && r.match_kind !== 'guess' && (r.old_scope ? `listed ${r.matched_domain} when its scope was last read` : `lists ${r.matched_domain}`), r.rewards, r.safe_harbor && `safe harbor: ${r.safe_harbor}`,
+      r.match_type === 'domain' && r.match_kind !== 'guess' && matchedHost(r), r.rewards, r.safe_harbor && `safe harbor: ${r.safe_harbor}`,
       (r.accounts || []).length && `seen by ${r.accounts.join(', ')}`, // which account can submit there
     ].filter(Boolean).join(' · ');
     const [state, why] = STATUS[r.status] || [];

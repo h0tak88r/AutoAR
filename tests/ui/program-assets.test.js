@@ -79,6 +79,8 @@ test('a program that takes no reports now is found, and marked', async () => {
   const results = [
     { ...at, in_scope: true }, { ...at, in_scope: true, status: 'paused' }, { ...at, source: 'bc', status: 'paused', old_scope: true },
     { ...at, source: 'h1', status: 'gone', old_scope: true }, { ...at, source: 'h1', match_type: 'keyword', status: 'closed' }, { ...at, source: 'it', match_type: 'keyword', status: EVIL },
+    { ...at, match_kind: 'below', matched_domain: 'www.acme.example', in_scope_hosts: 1 }, { ...at, match_kind: 'below', matched_domain: 'www.acme.example', in_scope_hosts: 3 },
+    { ...at, match_kind: 'below', matched_domain: 'dev.acme.example' },
   ];
   const p = await page({ files: ['program-lookup.js'], api: { '/api/assets/program-lookup': { query: 'acme.example', results }, '/api/assets/catalog-status': { programs: 3, domains: 9 } } });
   const form = { elements: { q: { value: 'acme.example', focus() {} } }, addEventListener(_, fn) { this.submit = fn; } };
@@ -95,6 +97,9 @@ test('a program that takes no reports now is found, and marked', async () => {
     'Acme HackerOne No longer listed listed acme.example when its scope was last read',
     'Acme HackerOne Closed',
     'Acme Intigriti',
+    'Acme YesWeHack lists www.acme.example Subdomain in scope',
+    'Acme YesWeHack lists www.acme.example and 2 more in scope Subdomain in scope',
+    'Acme YesWeHack lists dev.acme.example Subdomain out of scope',
   ]);
   assert.doesNotMatch(found.innerHTML, /<img|undefined/);
 });

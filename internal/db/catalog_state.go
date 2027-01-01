@@ -66,20 +66,26 @@ func SearchHiddenByDomain(q string, limit int) ([]CatalogDomainMatch, error) {
 	if host == "" {
 		return nil, nil
 	}
-	c, err := programScopeAssetsDB()
-	if err != nil {
-		return nil, err
-	}
 	keys := catalogDomainCandidates(host)
 	args := make([]any, len(keys))
 	for i, k := range keys {
 		args[i] = k
 	}
+	rows, err := hiddenCatalogRows(`a.asset_key IN (?`+strings.Repeat(", ?", len(keys)-1)+`)`, args...)
+	return ClassifyCatalogMatches(host, rows, limit), err
+}
+
+// hiddenCatalogRows reads the last known hosts of those programs, as cond selects them.
+func hiddenCatalogRows(cond string, args ...any) ([]CatalogDomainMatch, error) {
+	c, err := programScopeAssetsDB()
+	if err != nil {
+		return nil, err
+	}
 	var rows []CatalogDomainMatch
 	ids := map[string]int64{}
 	err = c.query(`SELECT a.platform, a.handle, a.program_name, a.program_url, a.asset_key, a.in_scope, COALESCE(p.status, '`+CatalogGone+`')
 		FROM program_scope_assets a LEFT JOIN bbp_catalog_programs p ON p.source = a.platform AND lower(p.handle) = lower(a.handle)
-		WHERE a.asset_key IN (?`+strings.Repeat(", ?", len(keys)-1)+`) AND a.platform IN `+platformPrograms+`
+		WHERE `+cond+` AND a.platform IN `+platformPrograms+`
 			AND (p.id IS NULL AND a.present = 0
 				OR p.status <> 'active' AND NOT EXISTS (SELECT 1 FROM bbp_catalog_domains d WHERE d.program_id = p.id))
 		ORDER BY a.platform, a.handle LIMIT 1000`, func(r rowScanner) error {
@@ -96,7 +102,7 @@ func SearchHiddenByDomain(q string, limit int) ([]CatalogDomainMatch, error) {
 		rows = append(rows, m)
 		return nil
 	}, args...)
-	return ClassifyCatalogMatches(host, rows, limit), err
+	return rows, err
 }
 
 // SearchGoneByKeyword finds the programs with q in their name that their platform no

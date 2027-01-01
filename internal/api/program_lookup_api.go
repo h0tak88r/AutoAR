@@ -23,11 +23,12 @@ type lookupResult struct {
 	OffersBounty  bool     `json:"offers_bounty"`
 	MatchType     string   `json:"match_type"` // "keyword" or "domain"
 	MatchedDomain string   `json:"matched_domain,omitempty"`
-	MatchKind     string   `json:"match_kind,omitempty"` // domain matches: exact | wildcard | related | guess
-	InScope       *bool    `json:"in_scope,omitempty"`   // set for exact/wildcard domain matches; nil for related
-	Status        string   `json:"status,omitempty"`     // paused, closed, gone (its platform lists it no more); "" = it takes reports
-	OldScope      bool     `json:"old_scope,omitempty"`  // the platform hides the scope now: matched on the last one that was read
-	Accounts      []string `json:"accounts,omitempty"`   // your account labels that can see this program
+	MatchKind     string   `json:"match_kind,omitempty"`     // domain matches: exact | wildcard | related | below | guess
+	InScope       *bool    `json:"in_scope,omitempty"`       // set for exact/wildcard domain matches; nil for related
+	InScopeHosts  int      `json:"in_scope_hosts,omitempty"` // below: how many of its hosts under the searched one are in scope
+	Status        string   `json:"status,omitempty"`         // paused, closed, gone (its platform lists it no more); "" = it takes reports
+	OldScope      bool     `json:"old_scope,omitempty"`      // the platform hides the scope now: matched on the last one that was read
+	Accounts      []string `json:"accounts,omitempty"`       // your account labels that can see this program
 }
 
 // lookupStatus is the status of a program that takes no reports now.
@@ -101,9 +102,33 @@ func apiProgramLookup(c *gin.Context) {
 				MatchType: "domain", MatchedDomain: m.MatchedDomain, MatchKind: m.MatchKind, Status: m.Status, OldScope: true,
 			})
 		}
+
+		// A program that lists only hosts below the one searched for, as
+		// www.example.com for example.com. It is no verdict on the host itself.
+		below, err := db.SearchCatalogBelow(q, limit)
+		if err != nil {
+			log.Printf("[program-lookup] the programs with a host below: %v", err)
+		}
+		hiddenBelow, err := db.SearchHiddenBelow(q, limit)
+		if err != nil {
+			log.Printf("[program-lookup] the hidden programs with a host below: %v", err)
+		}
+		for i, m := range append(below, hiddenBelow...) {
+			k := "d|" + m.Source + "|" + m.Handle
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, lookupResult{
+				Source: m.Source, Company: m.Company, Handle: m.Handle, URL: scopemod.PublicProgramURL(m.URL),
+				Rewards: m.Rewards, SafeHarbor: m.SafeHarbor, OffersBounty: m.OffersBounty,
+				MatchType: "domain", MatchedDomain: m.MatchedDomain, MatchKind: m.MatchKind, InScopeHosts: m.InScopeHosts,
+				Status: lookupStatus(m.Status), OldScope: i >= len(below),
+			})
+		}
 	}
 
-	// No catalog entry for the host or any parent: look for programs named
+	// No catalog entry for the host, a parent or a host below: look for programs named
 	// like its root domain (888kiss.aliexpress.com → "aliexpress"). These
 	// name the likely owner; they are not a scope verdict.
 	rootDomain := ""
