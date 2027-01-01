@@ -29,7 +29,7 @@ func init() {
 		if !mcpToolAllowed(role, name) {
 			return fmt.Sprintf("error: tool %q is not available to members", name)
 		}
-		res := mcpCallToolRole(role, name, args)
+		res := mcpCallToolAs(role, caller.User, name, args)
 		return res["content"].([]map[string]any)[0]["text"].(string)
 	})
 }

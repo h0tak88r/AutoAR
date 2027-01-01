@@ -820,6 +820,11 @@ func mcpCallTool(name string, args map[string]any) map[string]any {
 // private scan or a finding from one (see mcp_private.go). The tool allowlist
 // itself is checked by the caller, on the name the client sent.
 func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
+	return mcpCallToolAs(role, "", name, args)
+}
+
+// mcpCallToolAs is mcpCallToolRole for a caller with a name, which is whose bell it reads.
+func mcpCallToolAs(role, actor, name string, args map[string]any) map[string]any {
 	if role != mcpRoleAdmin {
 		if res := mcpMemberPrivateGuard(name, args); res != nil {
 			return res
@@ -859,7 +864,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if name == "engagements" && act == "add" && getStr("kind") == "" {
 			args["kind"] = "engagement"
 		}
-		return mcpCallToolRole(role, target, args)
+		return mcpCallToolAs(role, actor, target, args)
 	}
 
 	switch name {
@@ -1250,7 +1255,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(text)
 
 	case "list_notifications":
-		view, err := notificationsFor(role == mcpRoleAdmin)
+		view, err := notificationsFor(mcpReader(role, actor), role == mcpRoleAdmin)
 		if err != nil {
 			return mcpErr(err)
 		}
@@ -1271,7 +1276,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText("notification created")
 
 	case "mark_notification_read":
-		view, err := notificationsFor(role == mcpRoleAdmin)
+		view, err := notificationsFor(mcpReader(role, actor), role == mcpRoleAdmin)
 		if err != nil {
 			return mcpErr(err)
 		}
@@ -2136,16 +2141,16 @@ func mcpHandle(c *gin.Context) {
 		if role == mcpRoleMember && mcpMemberNoted[name] {
 			auditActor("mcp-member:"+mcpMemberLabel(memberID), "mcp.member.call", name, argStr(args, "action"))
 		}
+		actor := "mcp-admin"
+		if role == mcpRoleMember {
+			actor = "mcp-member:" + mcpMemberLabel(memberID)
+		}
 		if fn := mcpRoleTools[name]; fn != nil {
 			// Role-aware tools get the bearer-derived role (never an argument).
-			actor := "mcp-admin"
-			if role == mcpRoleMember {
-				actor = "mcp-member:" + mcpMemberLabel(memberID)
-			}
 			resp["result"] = fn(role, actor, mcpBaseURL(c), args)
 			break
 		}
-		resp["result"] = mcpCallToolRole(role, name, args)
+		resp["result"] = mcpCallToolAs(role, actor, name, args)
 	default:
 		resp["error"] = gin.H{"code": -32601, "message": "method not found: " + req.Method}
 	}

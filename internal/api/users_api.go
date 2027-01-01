@@ -141,10 +141,10 @@ func apiCreateUser(c *gin.Context) {
 	c.JSON(http.StatusCreated, createUserResponse{User: u, RoleForced: forced})
 }
 
-// PUT /api/users/:id — update role, disabled flag, and/or reset password (admin
-// only). Any field is optional; only provided fields change. Everything is
-// validated before anything is written, and any change ends the target's
-// existing sessions.
+// PUT /api/users/:id — update role, disabled flag, names on the platforms, and/or
+// reset password (admin only). Any field is optional; only provided fields change.
+// Everything is validated before anything is written, and any change but that of the
+// names ends the target's existing sessions.
 func apiUpdateUser(c *gin.Context) {
 	id := parseUserID(c.Param("id"))
 	if id == 0 {
@@ -155,6 +155,8 @@ func apiUpdateUser(c *gin.Context) {
 		Role     *string `json:"role"`
 		Disabled *bool   `json:"disabled"`
 		Password *string `json:"password"`
+		// The usernames the person has on the platforms; an empty list takes them away.
+		PlatformNames *[]string `json:"platform_names"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid JSON body"})
@@ -209,6 +211,17 @@ func apiUpdateUser(c *gin.Context) {
 		}
 	}
 
+	if body.PlatformNames != nil {
+		if err := db.SetUserPlatformNames(id, *body.PlatformNames); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not save the names"})
+			return
+		}
+		if u, err = db.GetUserByID(id); err != nil || u == nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "user not found"})
+			return
+		}
+		audit(c, "user.update", u.Username, "names on the platforms: "+firstNonEmptyStr(strings.Join(u.PlatformNames, ", "), "none"))
+	}
 	if !roleChange && !disabledChange && body.Password == nil {
 		c.JSON(http.StatusOK, u)
 		return

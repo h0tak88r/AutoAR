@@ -629,6 +629,7 @@ func (p *PostgresDB) InitSchema() error {
 	_ = p.addColumn("bbp_accounts", "money_share", `INTEGER NOT NULL DEFAULT 100`)
 	// Migrate users: per-user session revocation cutoff (unix seconds).
 	_ = p.addColumn("users", "tokens_valid_after", `BIGINT NOT NULL DEFAULT 0`)
+	_ = p.addColumn("users", "platform_names", `TEXT NOT NULL DEFAULT ''`)
 	// Migrate bbp_catalog_programs: add status column for pause/unpause tracking.
 	_ = p.addColumn("bbp_catalog_programs", "status", `TEXT NOT NULL DEFAULT 'active'`)
 
@@ -2710,15 +2711,16 @@ func (p *PostgresDB) GetScanNode(id int64) (*ScanNode, error) {
 func scanPgUser(row interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var last *time.Time
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.CreatedAt, &u.UpdatedAt, &last, &u.TokensValidAfter); err != nil {
+	var names string
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.CreatedAt, &u.UpdatedAt, &last, &u.TokensValidAfter, &names); err != nil {
 		return nil, err
 	}
-	u.LastLoginAt = last
+	u.LastLoginAt, u.PlatformNames = last, splitNames(names)
 	return &u, nil
 }
 
 func (p *PostgresDB) ListUsers() ([]User, error) {
-	rows, err := p.pool.Query(p.ctx, `SELECT id, username, password_hash, role, disabled, created_at, updated_at, last_login_at, tokens_valid_after FROM users ORDER BY username`)
+	rows, err := p.pool.Query(p.ctx, `SELECT id, username, password_hash, role, disabled, created_at, updated_at, last_login_at, tokens_valid_after, platform_names FROM users ORDER BY username`)
 	if err != nil {
 		return nil, err
 	}
@@ -2735,12 +2737,12 @@ func (p *PostgresDB) ListUsers() ([]User, error) {
 }
 
 func (p *PostgresDB) GetUserByID(id int64) (*User, error) {
-	row := p.pool.QueryRow(p.ctx, `SELECT id, username, password_hash, role, disabled, created_at, updated_at, last_login_at, tokens_valid_after FROM users WHERE id = $1`, id)
+	row := p.pool.QueryRow(p.ctx, `SELECT id, username, password_hash, role, disabled, created_at, updated_at, last_login_at, tokens_valid_after, platform_names FROM users WHERE id = $1`, id)
 	return scanPgUser(row)
 }
 
 func (p *PostgresDB) GetUserByUsername(username string) (*User, error) {
-	row := p.pool.QueryRow(p.ctx, `SELECT id, username, password_hash, role, disabled, created_at, updated_at, last_login_at, tokens_valid_after FROM users WHERE username = $1`, username)
+	row := p.pool.QueryRow(p.ctx, `SELECT id, username, password_hash, role, disabled, created_at, updated_at, last_login_at, tokens_valid_after, platform_names FROM users WHERE username = $1`, username)
 	return scanPgUser(row)
 }
 
@@ -2762,6 +2764,12 @@ func (p *PostgresDB) UpdateUserRole(id int64, role string) error {
 
 func (p *PostgresDB) SetUserDisabled(id int64, disabled bool) error {
 	_, err := p.pool.Exec(p.ctx, `UPDATE users SET disabled = $2, updated_at = NOW() WHERE id = $1`, id, disabled)
+	return err
+}
+
+// SetUserPlatformNames keeps the usernames a user has on the platforms.
+func (p *PostgresDB) SetUserPlatformNames(id int64, names []string) error {
+	_, err := p.pool.Exec(p.ctx, `UPDATE users SET platform_names = $2, updated_at = NOW() WHERE id = $1`, id, joinNames(names))
 	return err
 }
 

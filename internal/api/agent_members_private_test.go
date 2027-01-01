@@ -344,12 +344,12 @@ func TestMemberBellHidesMoney(t *testing.T) {
 		t.Errorf("a member sees %q, %d unread", titles, unread)
 	}
 	req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]bool{"all": true})
-	mcpCallToolRole(mcpRoleMember, "mark_notification_read", map[string]any{"all": true})
+	mcpCallToolAs(mcpRoleMember, "mcp-member:mbr", "notifications", map[string]any{"action": "read", "all": true})
 	if _, unread := feed(env.member); unread != 0 {
 		t.Errorf("%d unread for the member after reading all", unread)
 	}
-	if titles, unread := feed(env.admin); len(titles) != 7 || unread != 2 {
-		t.Errorf("the admin sees %q, %d unread, want 7 and 2", titles, unread)
+	if titles, unread := feed(env.admin); len(titles) != 7 || unread != 7 {
+		t.Errorf("the admin sees %q, %d unread, want 7 and 7", titles, unread)
 	}
 	req(t, r, http.MethodPost, "/api/notifications/read", env.admin, map[string]bool{"all": true})
 	if _, unread := feed(env.admin); unread != 0 {
@@ -477,22 +477,24 @@ func TestMemberNotificationsAreTheirOwn(t *testing.T) {
 		t.Errorf("the admin reads a notice: %v", res)
 	}
 
-	// "All" reaches a member's older notices too, and still none of the admin's.
+	// "All" reaches a member's older notices too, and nobody else's marks.
 	for range 210 {
 		create(db.Notification{Kind: "port_change", Title: "a port opened"})
 	}
-	for _, all := range []func(){
+	for i, all := range []func(){
 		func() {
 			req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]bool{"all": true})
 		},
-		func() { mcpCallToolRole(mcpRoleMember, "mark_notification_read", map[string]any{"all": true}) },
+		func() {
+			mcpCallToolAs(mcpRoleMember, "mcp-member:mbr", "notifications", map[string]any{"action": "read", "all": true})
+		},
 	} {
 		all()
 		if _, unread := feed(env.member); unread != 0 {
 			t.Errorf("%d unread for the member after reading all", unread)
 		}
-		if _, now := feed(env.admin); now != before-2 {
-			t.Errorf("%d unread for the admin, want %d", now, before-2)
+		if _, now := feed(env.admin); now != before-1+210+i {
+			t.Errorf("%d unread for the admin, want %d", now, before-1+210+i)
 		}
 		create(db.Notification{Kind: "port_change", Title: "a port opened"}) // for the next round
 	}
