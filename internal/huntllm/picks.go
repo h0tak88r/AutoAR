@@ -109,6 +109,7 @@ func ValidPick(p Pick) bool {
 func planModel(agent, usual string) string {
 	p, picked := Picks()[agent]
 	switch {
+	case brain.OnlyActive():
 	case picked && p.Provider == brain.ClaudeCodeID:
 		return p.Model
 	case !picked && isClaude(usual):
@@ -130,10 +131,18 @@ func (s step) ownPause() string {
 	return s.provider + "/" + s.model
 }
 
+// shutOut reports whether a provider may not answer because another one is the only one.
+func shutOut(provider string) bool { return brain.OnlyActive() && provider != brain.Active().ID }
+
+func onlyReason() string { return "AutoAR uses only " + brain.Active().Name }
+
 // PickTrouble says why a pick does not answer right now, "" when nothing is known against it.
 func (g *Gateway) PickTrouble(p Pick) string {
 	if p.Provider == OwnProfile {
 		return ""
+	}
+	if shutOut(p.Provider) {
+		return onlyReason()
 	}
 	if p.Provider == brain.ClaudeCodeID {
 		return g.claudeBlocked(p.Model)

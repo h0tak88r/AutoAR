@@ -1163,7 +1163,9 @@
  const fallbackIds = String(data.fallback || '').split(',').filter(Boolean);
  const nameOf = (id) => (list.find((p) => p.id === id) || { name: id }).name;
 
- const inChain = (p) => `${p.active ? chip('active', 'ok') : ''} ${p.fallback ? chip(`fallback ${fallbackIds.indexOf(p.id) + 1}`) : ''}`;
+ const only = !!data.only_active;
+ const activeName = escValue(nameOf(data.active));
+ const inChain = (p) => `${p.active ? chip(only ? 'only this one' : 'active', 'ok') : ''} ${p.fallback ? chip(`fallback ${fallbackIds.indexOf(p.id) + 1}`) : ''}`;
  const rows = list.filter((p) => !p.free).map((p) => {
  const id = escValue(p.id);
  const whose = 'For AI that an admin starts. Members, MCP and background jobs use the other providers.';
@@ -1202,10 +1204,15 @@
  key: 'ai-active', tile: icon('zap'), name: 'Active provider', chips: data.available ? '' : chip('no key', 'warn'), about: 'The AutoAR Agent, reports, CVE Radar and monitor suggestions.',
  act: `<select id="ai-provider-select" aria-label="Active provider">${options}</select>`,
  })}${row({
- key: 'ai-fallback', tile: icon('link'), name: 'Fallback', chips: fallbackIds.length ? '' : chip('Off'), about: escValue(fallbackIds.map(nameOf).join(', then ')),
+ key: 'ai-fallback', tile: icon('link'), name: 'Fallback', chips: fallbackIds.length && !only ? '' : chip('Off'), about: only ? 'Not used while only the active provider answers.' : escValue(fallbackIds.map(nameOf).join(', then ')),
  edit: fields(field({ id: 'ai-fallback-input', label: 'Provider IDs in the order to try', value: data.fallback || '', hint: shared.filter((p) => !p.active).map((p) => p.id).slice(0, 2).join(',') }))
  + `<p class="st-note"><span>IDs: ${shared.map((p) => `<code>${escValue(p.id)}</code>`).join(' ')}</span>. Empty: no fallback. One without a key is left out.</p>`
  + actions('<button class="btn btn-primary btn-sm" type="button" data-ai-save-fallback="1">Save</button>'),
+ })}${row({
+ key: 'ai-only', tile: icon('target'), name: `Use only ${activeName}`, chips: only && !data.active_runs ? chip('AutoAi cannot run', 'warn') : '',
+ about: only && !data.active_runs ? `${activeName} cannot run AutoAi's agents. Choose another active provider, or the runs wait.`
+ : `Every AI call goes to ${activeName}, those of AutoAi runs and of admins too. No fallback, no Claude plan. When it does not answer, nothing else does.`,
+ end: `<input type="checkbox" role="switch" class="st-switch" id="ai-only-active" aria-label="Use only the active provider" ${only ? 'checked' : ''}>`,
  })}${free ? row({
  key: 'ai-free', tile: icon('gem'), name: 'Free models', chips: inChain(free),
  about: free.key_set ? '<span id="ai-free-now">Switches to the next one when a model fails.</span>' : 'Needs a key of OpenCode, Command Code or OpenRouter.',
@@ -1240,6 +1247,8 @@
  host.querySelectorAll('[data-ai-moat]').forEach((box) => box.addEventListener('change', () => saveMOAT(box)));
  const active = host.querySelector('#ai-provider-select');
  if (active) active.addEventListener('change', () => activateAIProvider(active));
+ const sole = host.querySelector('#ai-only-active');
+ if (sole) sole.addEventListener('change', () => saveOnlyActive(sole, nameOf(data.active)));
  const fb = host.querySelector('[data-ai-save-fallback]');
  if (fb) fb.addEventListener('click', () => saveAIFallback(fb));
  }
@@ -1279,6 +1288,19 @@
  try {
  await saveAISetting({ ai_free_training: on });
  window.showToast('success', 'Saved', on ? 'Models that train on what you send are used too.' : 'Only models that do not train on what you send are used.');
+ } catch (e) {
+ box.checked = !on;
+ box.disabled = false;
+ window.showToast('error', 'Save failed', e.message || String(e));
+ }
+ }
+
+ async function saveOnlyActive(box, name) {
+ const on = box.checked;
+ box.disabled = true;
+ try {
+ await saveAISetting({ ai_only_active: on });
+ window.showToast('success', 'Saved', on ? `Only ${name} answers now, also in the AutoAi runs under way.` : 'The fallback, your Claude plan and the other providers answer again.');
  } catch (e) {
  box.checked = !on;
  box.disabled = false;
@@ -1334,7 +1356,9 @@
  about: 'How often the planner and the Dreamer of one AutoAi run may ask your Claude plan. After that they use DeepSeek, and the run says so. 0 is no limit.',
  edit: fields(`<div class="st-in"><input type="text" inputmode="numeric" id="ai-hunt_planner_max_calls" aria-label="Planning calls per AutoAi run" value="${escValue(limit.model === limit.default_model ? '' : limit.model)}" placeholder="${escValue(limit.default_model)}" autocomplete="off" class="form-control premium-input"></div>`)
  + actions('<button class="btn btn-primary btn-sm" type="button" id="ai-hunt-calls-save">Save</button>'),
- })}`), { about: `You choose the provider and the model of each agent on the ${AGENTS_PAGE}. ${on.length
+ })}`), { about: `You choose the provider and the model of each agent on the ${AGENTS_PAGE}. ${data.only_active
+ ? 'Now all of them run on the active provider alone, whatever is chosen there. Only a model that you added on the page LLM still answers by itself.'
+ : on.length
  ? `The agents on Automatic run on ${on.length > 1 ? `your plans: AutoAi runs ask ${askedInTurn(on)}` : `your ${HUNT_PLANS[on[0]][1]} plan`}. When a key is at its limit, the next one goes on. When none is left, your other providers do.`
  : `On Automatic, the planner runs <code>${escValue(usual('hunt_planner_model'))}</code>, the Dreamer <code>${escValue(usual('hunt_brainstorm_model'))}</code> and the others ${worker.startsWith('claude-') ? `<code>${escValue(worker)}</code>` : 'DeepSeek V4.1 Flash'}. Claude models use your Claude plan, only in AutoAi runs an admin started. DeepSeek runs on the first of Command Code, OpenScale, Vercel, OpenRouter, OpenCode and DeepSeek with a working key. A run waits up to 2 minutes while an Unlimited plan of OpenScale is busy, before the next one answers.`}` });
  host.appendChild(part);

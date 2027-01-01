@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -545,5 +546,27 @@ func TestTruncateKeepsWholeCharacters(t *testing.T) {
 	}
 	if s := truncate("caf\xe9 closed", 100); s != "caf closed" {
 		t.Errorf("not UTF-8: %q", s)
+	}
+}
+
+// With the switch on nobody but the active provider answers: no fallback, and no Claude plan
+// for an admin's call.
+func TestOnlyActiveProvider(t *testing.T) {
+	_, fallback := fallbackServers(t, http.StatusUnauthorized, `{"error":{"message":"Authentication Fails"}}`)
+	ctx := WithAdmin(context.Background())
+	t.Setenv(ClaudeCodeTokenEnv, "cc-fixture")
+	t.Setenv(FallbackEnv, "commandcode")
+	t.Setenv(ClaudeCodeBinEnv, filepath.Join(t.TempDir(), "missing"))
+	_, err := Complete(ctx, "", "x", Options{})
+	if err != nil || atomic.LoadInt32(fallback) != 1 {
+		t.Fatalf("without the switch the fallback answers: %v, %d calls", err, atomic.LoadInt32(fallback))
+	}
+	t.Setenv(OnlyActiveEnv, "on")
+	_, err = Complete(ctx, "", "x", Options{})
+	if err == nil || strings.Contains(err.Error(), "Claude") || atomic.LoadInt32(fallback) != 1 {
+		t.Errorf("with it: %v, the fallback had %d calls", err, atomic.LoadInt32(fallback))
+	}
+	if len(Chain()) != 1 || len(Fallbacks()) == 0 {
+		t.Errorf("chain %d, saved fallbacks %d", len(Chain()), len(Fallbacks()))
 	}
 }

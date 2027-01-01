@@ -98,6 +98,9 @@ const (
 	// FallbackEnv lists providers (comma-separated IDs) tried in order when the
 	// active provider fails. Empty means no fallback.
 	FallbackEnv = "AI_FALLBACK"
+	// OnlyActiveEnv ("on") sends every AI call to the active provider and to nothing else, the
+	// calls of AutoAi runs too: no fallback and no Claude plan, whatever keys are saved.
+	OnlyActiveEnv = "AI_ONLY_ACTIVE"
 	// DefaultProviderID is used when AI_PROVIDER is unset or unknown.
 	DefaultProviderID = "deepseek"
 	// DefaultTimeout bounds one completion when Options.Timeout is 0 and the provider
@@ -364,8 +367,14 @@ func Fallbacks() []Provider {
 	return out
 }
 
-// Chain is the active provider followed by its fallbacks.
+// OnlyActive reports whether the active provider alone may answer.
+func OnlyActive() bool { return os.Getenv(OnlyActiveEnv) == "on" }
+
+// Chain is the active provider followed by its fallbacks, unless it is the only one.
 func Chain() []Provider {
+	if OnlyActive() {
+		return []Provider{Active()}
+	}
 	return append([]Provider{Active()}, Fallbacks()...)
 }
 
@@ -469,10 +478,10 @@ func Chat(ctx context.Context, system string, messages []Message, opt Options) (
 // ChatReply is Chat with native tool calls (see Options.Tools). It tries the
 // active provider, then each configured fallback (AI_FALLBACK) in turn; the
 // returned error lists every provider's failure. A call an admin started
-// (WithAdmin) tries Claude Code first when its token is saved.
+// (WithAdmin) tries Claude Code first when its token is saved, unless OnlyActive.
 func ChatReply(ctx context.Context, system string, messages []Message, opt Options) (Reply, error) {
 	chain := Chain()
-	if IsAdmin(ctx) && claudeCodeProvider.Configured() {
+	if IsAdmin(ctx) && !OnlyActive() && claudeCodeProvider.Configured() {
 		chain = append([]Provider{claudeCodeProvider}, chain...)
 	}
 	var errs []error

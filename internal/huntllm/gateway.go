@@ -236,7 +236,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	if pick, ok := SplitPick(req.model); ok {
 		req.picked, req.model = true, pick.Model
-		if s := pick.step(); s.provider != brain.ClaudeCodeID {
+		if s := pick.step(); s.provider != brain.ClaudeCodeID && !shutOut(s.provider) {
 			req.first = &s
 		}
 	}
@@ -307,7 +307,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 // that is used up.
 func planModels(h http.Header, req *request) (models []string, limit int) {
 	model := req.model
-	if req.only != nil || req.first != nil || !isClaude(model) || h.Get(HeaderRole) != "admin" || OnPlan() && !req.picked {
+	if brain.OnlyActive() || req.only != nil || req.first != nil || !isClaude(model) || h.Get(HeaderRole) != "admin" || OnPlan() && !req.picked {
 		return nil, 0
 	}
 	_, _, worker := Models()

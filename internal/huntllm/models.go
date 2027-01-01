@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/h0tak88r/AutoAR/internal/brain"
 )
 
 // Settings keys for the models of the engine's agents that nobody chose one for (Picks).
@@ -41,6 +43,13 @@ const (
 // Models returns the model ids for the planner, the brainstormer and the
 // workers: the saved setting, or the default while it is empty or unusable.
 func Models() (planner, brainstorm, worker string) {
+	if brain.OnlyActive() {
+		only := DefaultWorkerModel
+		if s := onlyStep(); ValidPick(Pick{Provider: s.provider, Model: s.model}) {
+			only = s.provider + ":" + s.model
+		}
+		return only, only, only
+	}
 	if OnPlan() {
 		return DefaultWorkerModel, DefaultWorkerModel, DefaultWorkerModel
 	}
