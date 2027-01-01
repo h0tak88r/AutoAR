@@ -164,8 +164,10 @@ func checkTemplateLoads(template string) error {
 func scanTemplatePath(ref string) (string, error) {
 	saved, err := realPath(filepath.Join(utils.GetResultsDir(), "global-subdomains", "templates"))
 	if err == nil {
-		if p, err := realPath(ref); err == nil && p != saved && withinAny(p, saved) {
-			return p, nil
+		if p, err := realPath(ref); err == nil && p != saved {
+			if p, ok := pathBelow(p, saved); ok {
+				return p, nil
+			}
 		}
 	}
 	return nucleiTemplatePath(ref)

@@ -1415,13 +1415,14 @@ func nucleiWatchStage(scanID string, fresh []pdcpTemplate, allowUnmerged bool) (
 			logger.GetLogger().Infof("[NUCLEI-WATCH] %s not staged: %s", t.ID, why)
 			continue
 		}
+		t.Raw = fixedTemplate(t.Raw) // a copy: the caller goes by the published one
 		base := nucleiWatchStageName(t, usedNames)
 		dest := filepath.Join(dir, base)
 		if rel, rerr := filepath.Rel(dir, dest); rerr != nil || rel != base {
 			logger.GetLogger().Infof("[NUCLEI-WATCH] %s: staged name %q escapes the template dir, skipping", t.ID, base)
 			continue
 		}
-		if werr := os.WriteFile(dest, []byte(fixedTemplate(t.Raw)), 0o600); werr != nil {
+		if werr := os.WriteFile(dest, []byte(t.Raw), 0o600); werr != nil {
 			logger.GetLogger().Infof("[NUCLEI-WATCH] write %s failed: %v", base, werr)
 			continue
 		}
