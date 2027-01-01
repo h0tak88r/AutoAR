@@ -76,7 +76,7 @@ func (g *Gateway) Outages() map[string]Outage {
 			models = append(models, p.Model)
 		}
 	}
-	if !slices.ContainsFunc(models, isClaude) {
+	if brain.OnlyActive() || !slices.ContainsFunc(models, isClaude) {
 		return out // no hunt asks the plan
 	}
 	for _, m := range models {

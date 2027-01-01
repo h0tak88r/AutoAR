@@ -31,6 +31,9 @@ func (g *Gateway) claudeKey() string {
 
 // claudeBlocked says why the plan can't answer for model right now, "" if it can.
 func (g *Gateway) claudeBlocked(model string) string {
+	if brain.OnlyActive() {
+		return onlyReason()
+	}
 	switch err := brain.ClaudeCodeReady(); {
 	case brain.IsNotConfigured(err):
 		return "no Claude token is saved in Settings"

@@ -93,7 +93,7 @@ func apiAIProviders(c *gin.Context) {
 			KeyEnv:        p.KeyEnv,
 			ListsModels:   p.SupportsModelList(),
 			Active:        p.ID == active.ID,
-			Fallback:      isFallback[p.ID],
+			Fallback:      isFallback[p.ID] && !brain.OnlyActive(),
 			DefaultChoice: p.ID == brain.DefaultProviderID,
 			AdminOnly:     p.AdminOnly(),
 			Free:          p.Free(),
@@ -123,6 +123,8 @@ func apiAIProviders(c *gin.Context) {
 		"available":        active.Configured(),
 		"chain_available":  brain.Available(),
 		"fallback":         strings.Join(fallbackIDs, ","),
+		"only_active":      brain.OnlyActive(),
+		"active_runs":      active.TakesChat(), // it can answer AutoAi's agents
 		"providers":        out,
 	})
 }

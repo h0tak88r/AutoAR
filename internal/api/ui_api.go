@@ -306,6 +306,7 @@ type UpdateSettingsBody struct {
 	MillionSeekModel *string `json:"millionseek_model,omitempty"`
 	CommandCodeMOAT  *bool   `json:"commandcode_moat,omitempty"` // pay from its credits, not from the plan
 	AIFallback       *string `json:"ai_fallback,omitempty"`
+	AIOnlyActive     *bool   `json:"ai_only_active,omitempty"`   // the active provider and nothing else
 	AIFreeTraining   *bool   `json:"ai_free_training,omitempty"` // free models that train on what they get
 	// Claude Code (admin-only): the `claude setup-token` token and model alias.
 	ClaudeCodeToken string  `json:"claude_code_token"`
@@ -690,6 +691,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveSwitch(huntllm.VercelEnv, body.HuntVercel)
 	saveSwitch(huntllm.MillionSeekEnv, body.HuntMillionSeek)
 	saveSwitch(brain.MOATEnv, body.CommandCodeMOAT)
+	saveSwitch(brain.OnlyActiveEnv, body.AIOnlyActive)
 
 	// Scan phase timeouts — persist to DB (survives redeployments) AND apply
 	// immediately in this process via os.Setenv (fallback for non-DB reads).
