@@ -8,7 +8,7 @@
   const API = '/api/hunt/engine/quick';
   const SIZE = 50;
   const STATES = { running: 'Running', queued: 'Queued', checking: 'Checking', done: 'Done', skipped: 'Skipped', failed: 'Failed' };
-  const KINDS = { subdomain: 'New subdomain', scope: 'New in scope', manual: 'Added by hand' };
+  const KINDS = { subdomain: 'New subdomain', scope: 'New in scope', manual: 'Added by hand', hit: 'Nuclei hit' };
   const SEVERITIES = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low' };
   const NONE = {
     '': 'No other quick runs yet.', running: 'No quick run is active.', queued: 'No quick run is waiting for its turn.', checking: 'No address is being checked.',
@@ -199,10 +199,10 @@
   function emptyHTML() {
     if (state.q) return say('No quick run matches.');
     if (state.tab || Object.values(state.data.counts || {}).some((n) => num(n) > 0)) return say(NONE[state.tab]);
-    const { subdomains, scope } = state.settings;
-    const what = [subdomains && 'new live subdomains', scope && 'addresses newly added to a scope'].filter(Boolean).join(' and ');
+    const { subdomains, scope, hits } = state.settings;
+    const what = new Intl.ListFormat('en').format([subdomains && 'new live subdomains', scope && 'addresses newly added to a scope', hits && 'high and critical nuclei hits'].filter(Boolean));
     return say('No quick runs yet', what ? `AutoAR looks for ${what}. What it finds appears here.`
-      : 'Switch on New subdomains or New scope, and the new addresses that AutoAR finds and tests appear here. Or start one yourself with Quick run.');
+      : 'Switch on New subdomains, New scope or Nuclei hits, and what AutoAR finds and tests appears here. Or start one yourself with Quick run.');
   }
 
   function tableHTML(rows) {

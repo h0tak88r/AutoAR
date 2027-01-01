@@ -635,7 +635,11 @@ func corpusOf(in Input) string {
 	for _, a := range in.Material.Accounts {
 		b.WriteString(strings.Join([]string{a.Login, a.LoginURL, a.Note}, "\n") + "\n")
 	}
-	for _, e := range in.Material.Exchanges {
+	list := in.Material.Exchanges
+	if in.Hit != nil && in.Hit.Control != nil {
+		list = append(slices.Clone(list), *in.Hit.Control)
+	}
+	for _, e := range list {
 		b.WriteString(strings.Join([]string{e.URL, e.ReqHead, e.ReqBody, e.RespHead, e.RespBody}, "\n") + "\n")
 		if u, err := url.PathUnescape(e.URL); err == nil {
 			b.WriteString(u + "\n")

@@ -230,7 +230,7 @@ func quickTakeProgram(h *db.QuickHunt) {
 	if h.Platform != "ha" {
 		return
 	}
-	if p, herr := huntProgramFor(quickProgramRef(h)); herr == nil && p.verdict(h.Target) != "unknown" {
+	if p, herr := huntProgramFor(quickProgramRef(h)); herr == nil && p.verdict(quickAddress(h)) != "unknown" {
 		return
 	}
 	scope, ok := quickRelayedScope(h.Handle)

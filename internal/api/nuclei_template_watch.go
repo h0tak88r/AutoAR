@@ -1415,6 +1415,7 @@ func nucleiWatchStage(scanID string, fresh []pdcpTemplate, allowUnmerged bool) (
 			logger.GetLogger().Infof("[NUCLEI-WATCH] %s not staged: %s", t.ID, why)
 			continue
 		}
+		t.Raw = fixedTemplate(t.Raw) // a copy: the caller goes by the published one
 		base := nucleiWatchStageName(t, usedNames)
 		dest := filepath.Join(dir, base)
 		if rel, rerr := filepath.Rel(dir, dest); rerr != nil || rel != base {

@@ -628,14 +628,18 @@ func wakeWriteups() {
 	}
 }
 
-func runFindingWriteup(w *db.FindingWriteup) {
+func runFindingWriteup(w *db.FindingWriteup) { runWriteupWithin(context.Background(), w) }
+
+// runWriteupWithin is one turn of a report. When parent ends first, the report goes back
+// into the queue.
+func runWriteupWithin(parent context.Context, w *db.FindingWriteup) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[reports] finding %d: %v", w.FindingID, r)
 			_ = db.FinishFindingWriteup(w.FindingID, "AutoAR could not write this report.")
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), writeupTurn)
+	ctx, cancel := context.WithTimeout(parent, writeupTurn)
 	defer cancel()
 	if claudeMayWrite(w) {
 		ctx = brain.WithAdmin(ctx)
@@ -645,6 +649,10 @@ func runFindingWriteup(w *db.FindingWriteup) {
 	case err == nil:
 		return
 	case errors.Is(err, db.ErrFindingNotFound):
+	case parent.Err() != nil:
+		if err = askWriteup(w.FindingID, w.Ask, w.ByAdmin); err == nil {
+			return
+		}
 	case errors.Is(err, db.ErrFindingReportChanged):
 		if err = writeupAgain(w); err == nil {
 			return
@@ -746,6 +754,12 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 				e.RespHead, e.RespBody = hide(e.RespHead), hide(e.RespBody)
 			}
 		}
+		if in.Hit != nil && severe(f, "medium") {
+			withControl(ctx, f, in.Hit, in.Material.Exchanges)
+			if c := in.Hit.Control; c != nil {
+				c.RespHead, c.RespBody = hide(c.RespHead), hide(c.RespBody)
+			}
+		}
 		if !in.Unchecked { // nobody reads that search of a report that is not checked
 			in.Search = findSimilar(ctx, f, in, hide)
 			in.Dedup = in.Search(parts.base)
@@ -763,6 +777,9 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 	}
 	if err := storeWriteup(w, f, res, parts, before); err != nil {
 		return err
+	}
+	if w.Ask == db.WriteupHit && res.NotShown == "" {
+		quickNoticeHit(f.ID)
 	}
 	if parts.hunt.EngineID > 0 && res.NoAI == "" && w.Ask != db.WriteupDraft {
 		if err := askHuntForGaps(ctx, f, parts.hunt, res); err != nil {

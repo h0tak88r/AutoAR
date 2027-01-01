@@ -373,12 +373,12 @@ launch:
 			}
 		}
 		// Same gate as runGlobalNucleiScan: no per-hit alerts for info/unknown
-		// severities, at most pipelineHitWebhookBudget per run — and sent off the
-		// engine's callback goroutine. The synchronous send (up to 4×10s of 429
-		// retries per hit) stalled the nuclei executor on every match.
+		// severities, at most pipelineHitWebhookBudget per run — and reviewed and
+		// sent off the engine's callback goroutine, which they would stall.
 		sev := strings.ToLower(event.Info.SeverityHolder.Severity.String())
-		if sev != "info" && sev != "unknown" && webhookBudget.Add(1) <= pipelineHitWebhookBudget {
-			utils.SafeGo("root-pipeline:hit-webhook", func() { utils.SendDiscordText(utils.DiscordHitKind(sev), msg) })
+		if kind := utils.DiscordHitKind(sev); sev != "info" && sev != "unknown" && !falseHost(event.TemplateID, matched) &&
+			utils.DiscordConfigured(kind) && webhookBudget.Add(1) <= pipelineHitWebhookBudget {
+			tellHit(scanID, event, msg, func(c utils.DiscordCard) { utils.QueueDiscord(kind, c) })
 		}
 		stdLog(scanID, "[VULN] %s [%s] on %s", event.Info.Name, event.Info.SeverityHolder.Severity.String(), matched)
 	})

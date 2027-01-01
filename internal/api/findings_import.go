@@ -77,6 +77,7 @@ func (q *scanImportQueue) next() (scanImport, bool) {
 	return j, true
 }
 
+// runScanImport imports one scan and tells Discord when it is over.
 func runScanImport(j scanImport) {
 	hits, created := ingestScanFindings(j.ScanID, j.IncludeInfo)
 	log.Printf("[findings] %s (%s): hits=%d new=%d", j.ScanID, j.Reason, hits, created)
@@ -85,10 +86,14 @@ func runScanImport(j scanImport) {
 	}
 }
 
+// newFindingsMu keeps a scan that finishes twice from telling the same findings twice.
+var newFindingsMu sync.Mutex
+
 // sendNewFindings posts one message to the channel for new findings with what a finished
 // scan was the first to find. A scan that ran out of time can be resumed and then
 // finishes again: that message has only what came after the first one. A scan with
-// a webhook of its own tells that one.
+// a webhook of its own tells that one. The AI reviews the hits in the message
+// before it goes out, so every line carries its Ai-Review value.
 func sendNewFindings(scanID string) {
 	own := utils.ScanWebhook(scanID) != ""
 	if !own && !utils.DiscordConfigured("findings_new") {
@@ -99,7 +104,8 @@ func sendNewFindings(scanID string) {
 	if err == nil && total > 0 {
 		var scan *db.ScanRecord
 		if scan, err = db.GetScan(scanID); err == nil {
-			card := triage.ScanCard(scan, total, worst, publicOrigin())
+			reviews := aiReviewFindings(scanID, worst, total)
+			card := triage.ScanCard(scan, total, worst, publicOrigin(), reviews)
 			if own {
 				utils.QueueScanDiscord(scanID, "findings_new", card)
 			} else {
@@ -163,7 +169,16 @@ func StartFindingsImport() {
 	go func() {
 		for {
 			if j, ok := scanImports.next(); ok {
+				tell := j.Finished
+				j.Finished = false
 				utils.GuardedRun("findings:import", func() { runScanImport(j) })
+				if tell { // its message waits for the AI, the next import does not
+					utils.SafeGo("findings:tell", func() {
+						newFindingsMu.Lock()
+						defer newFindingsMu.Unlock()
+						sendNewFindings(j.ScanID)
+					})
+				}
 			} else {
 				<-scanImports.wake
 			}
