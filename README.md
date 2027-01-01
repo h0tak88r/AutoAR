@@ -22,6 +22,7 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 - **Live check of hits:** with **AutoAi ▸ Quick runs ▸ Nuclei hits** (off at first) a run of at most an hour tests a high or critical hit, and its result is a comment on the finding.
 - **Only one AI provider:** **Use only …** in **Settings ▸ AI Providers** (off at first) sends every AI call to the active provider, those of AutoAi runs and of admins too: no fallback and no Claude plan. The keys stay saved.
 - **CVE-2026-162896** runs in a stricter version of AutoAR's own, because the published template matches sites without OAuth2 Proxy.
+- **No very low findings in a Bug hunt:** every AutoAi run is a Bug hunt unless a person picks Pentest. XS-Leaks, timing oracles, missing headers and the like are refused when they are recorded, and the same flaw on another route joins the first finding. Runs that exist keep their mode.
 
 ## New in 7.35.0
 
