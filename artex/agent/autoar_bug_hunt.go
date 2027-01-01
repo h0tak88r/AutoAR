@@ -143,6 +143,9 @@ func (t *ToolSet) variantOf(in db.RecordFindingInput) (findingFingerprintMatch, 
 		return none, false
 	}
 	nodes, err := t.ts.ListByKind(db.KindFinding, 500)
+	if err == nil {
+		err = t.ts.PopulateFindingTrafficIDs(nodes) // the ids of the findings, which the nodes do not have
+	}
 	if err != nil {
 		slog.Warn("[dedup] the finding that a report is a variant of was not read", "err", err)
 		return none, false
@@ -154,6 +157,13 @@ func (t *ToolSet) variantOf(in db.RecordFindingInput) (findingFingerprintMatch, 
 	if at < 0 || nodes[at].FindingID <= 0 {
 		return none, false
 	}
+	n := nodes[at]
+	meta, err := t.ts.FindingDedupMetadata([]int64{n.FindingID})
+	m, known := meta[n.FindingID]
+	if err != nil || !known {
+		slog.Warn("[dedup] the state of the finding that a report is a variant of was not read", "finding_id", n.FindingID, "err", err)
+		return none, false
+	}
 	var was struct {
 		VulnClass string `json:"vulnclass"`
 		Name      string `json:"name"`
@@ -163,9 +173,7 @@ func (t *ToolSet) variantOf(in db.RecordFindingInput) (findingFingerprintMatch, 
 			PoC string `json:"poc"`
 		} `json:"evidence"`
 	}
-	n := nodes[at]
-	status := findingPayloadStatus(n)
-	if json.Unmarshal(n.Payload, &was) != nil || isDismissedFindingStatus(status) || status == db.FindingFixed || status == db.FindingResolved ||
+	if json.Unmarshal(n.Payload, &was) != nil || isDismissedFindingStatus(m.Status) || isDismissedFindingStatus(findingPayloadStatus(n)) || m.Status == db.FindingFixed || m.Status == db.FindingResolved ||
 		!variantJoins(in, db.RecordFindingInput{VulnClass: was.VulnClass, Name: was.Name, Severity: was.Severity, Summary: was.Summary, Evidence: was.Evidence.PoC}) {
 		return none, false
 	}
