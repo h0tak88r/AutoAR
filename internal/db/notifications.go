@@ -22,7 +22,6 @@ var notifSchema = []string{
 		read_at BIGINT NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC)`,
-	`ALTER TABLE notifications ADD COLUMN IF NOT EXISTS report TEXT NOT NULL DEFAULT ''`,
 	`CREATE TABLE IF NOT EXISTS notification_reads (
 		notification_id BIGINT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
 		reader TEXT NOT NULL,
@@ -43,8 +42,6 @@ type Notification struct {
 	Link      string `json:"link,omitempty"`
 	CreatedAt int64  `json:"created_at"`
 	ReadAt    int64  `json:"read_at,omitempty"`
-	// Report is the report on a platform that this is news of (SubmissionKey).
-	Report string `json:"-"`
 }
 
 // CreateNotification adds one notification (de-duplication is the caller's job).
@@ -56,17 +53,16 @@ func CreateNotification(n Notification) error {
 	if n.CreatedAt == 0 {
 		n.CreatedAt = time.Now().UTC().Unix()
 	}
-	return c.exec(`INSERT INTO notifications (kind, title, body, link, created_at, read_at, report) VALUES (?,?,?,?,?,0,?)`,
-		n.Kind, n.Title, n.Body, n.Link, n.CreatedAt, n.Report)
+	return c.exec(`INSERT INTO notifications (kind, title, body, link, created_at, read_at) VALUES (?,?,?,?,?,0)`,
+		n.Kind, n.Title, n.Body, n.Link, n.CreatedAt)
 }
 
 // NotificationView is the feed as one reader sees it: a notice with a hidden
-// kind or link, or about a hidden report, is not listed, not counted and not marked.
+// kind or link is not listed, not counted and not marked.
 // The zero value is the whole feed.
 type NotificationView struct {
-	HideKinds   []string
-	HideLinks   []string
-	HideReports []string // SubmissionKey; "" is the news from before reports were kept with it
+	HideKinds []string
+	HideLinks []string
 	// Reader is whose read marks these are. Without one, a mark counts for everybody.
 	Reader string
 }
@@ -88,13 +84,6 @@ func (v NotificationView) where() (string, []any) {
 			args = append(args, s)
 		}
 	}
-	if n := len(v.HideReports); n > 0 {
-		cond += " AND NOT (kind = ? AND report IN (" + strings.TrimSuffix(strings.Repeat("?,", n), ",") + "))"
-		args = append(args, SubmissionNotifKind)
-		for _, s := range v.HideReports {
-			args = append(args, s)
-		}
-	}
 	return cond, args
 }
 
@@ -109,10 +98,10 @@ func (v NotificationView) List(limit int) ([]Notification, int, error) {
 	}
 	cond, args := v.where()
 	out := []Notification{}
-	if err := c.query(`SELECT id, kind, title, body, link, created_at, `+notifReadAt+`, report FROM notifications WHERE `+cond+` ORDER BY created_at DESC, id DESC LIMIT ?`,
+	if err := c.query(`SELECT id, kind, title, body, link, created_at, `+notifReadAt+` FROM notifications WHERE `+cond+` ORDER BY created_at DESC, id DESC LIMIT ?`,
 		func(r rowScanner) error {
 			var n Notification
-			if err := r.Scan(&n.ID, &n.Kind, &n.Title, &n.Body, &n.Link, &n.CreatedAt, &n.ReadAt, &n.Report); err != nil {
+			if err := r.Scan(&n.ID, &n.Kind, &n.Title, &n.Body, &n.Link, &n.CreatedAt, &n.ReadAt); err != nil {
 				return err
 			}
 			out = append(out, n)
@@ -166,38 +155,6 @@ func (v NotificationView) MarkAllRead() error {
 
 // SubmissionNotifKind is the kind of the news about a report on a platform.
 const SubmissionNotifKind = "submission"
-
-// ReportPeople are the usernames on a report: who sent it, whose account AutoAR reads it
-// with, and the others.
-type ReportPeople struct {
-	Reporter, Me string
-	People       []string
-}
-
-// NotificationReports are the people of every report that there is news of, by its
-// SubmissionKey. Nobody is known for one that AutoAR has no longer.
-func NotificationReports() (map[string]ReportPeople, error) {
-	if _, err := platformSubmissionsDB(); err != nil {
-		return nil, err
-	}
-	c, err := notifDB()
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]ReportPeople{}
-	return out, c.query(`SELECT n.report, COALESCE(s.reporter, ''), COALESCE(s.me, ''), COALESCE(s.people, '')
-		FROM (SELECT DISTINCT report FROM notifications WHERE kind = ?) n LEFT JOIN platform_submissions s ON s.platform || ':' || s.report_id = n.report`,
-		func(r rowScanner) error {
-			var key, people string
-			var p ReportPeople
-			if err := r.Scan(&key, &p.Reporter, &p.Me, &people); err != nil {
-				return err
-			}
-			p.People = splitNames(people)
-			out[key] = p
-			return nil
-		}, SubmissionNotifKind)
-}
 
 // ListNotifications returns the newest notifications and the unread count.
 func ListNotifications(limit int) ([]Notification, int, error) {

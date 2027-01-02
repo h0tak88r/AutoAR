@@ -181,9 +181,6 @@ func ListPlatformSubmissions() ([]PlatformSubmission, error) {
 	return out, err
 }
 
-// SubmissionKey names a report across the platforms.
-func SubmissionKey(platform, reportID string) string { return platform + ":" + reportID }
-
 // The usernames on a report, stored one per line.
 func joinNames(names []string) string { return strings.Join(names, "\n") }
 
@@ -360,12 +357,6 @@ func MoveReport(platform, from, to, link string) error {
 			link, key+strings.ToLower(from), key+strings.ToLower(to), id); err != nil {
 			return err
 		}
-	}
-	if _, err := notifDB(); err != nil {
-		return err
-	}
-	if err := c.exec(`UPDATE notifications SET report = ? WHERE report = ?`, SubmissionKey(platform, to), SubmissionKey(platform, from)); err != nil {
-		return err
 	}
 	return c.exec(`UPDATE platform_submissions SET report_id = ?, url = ? WHERE platform = ? AND report_id = ?`, to, link, platform, from)
 }

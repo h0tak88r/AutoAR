@@ -16,6 +16,10 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.36.2
+
+- **News of reports only for admins:** a new state, severity, bounty or comment on a report shows on the bell of admins, whoever sent the report. Members keep the rest of their bell. The usernames on the platforms in **Settings ▸ Users** are gone, because only this used them.
+
 ## New in 7.36.0
 
 - **Ai-Review before Discord:** AutoAR's AI looks at a nuclei hit before its message goes out. Live alerts, the summary of a scan and a finding sent to Discord say `Ai-Review: valid`, `DP` (not the bug) or `Not-Sure`. AutoAR also asks the host without the payload, and the AI compares both answers.
@@ -366,7 +370,7 @@ AutoAR has two roles. **Admins** reach everything. **Members** have everything t
 
 - **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and files, and launch, stop, pause, resume, rescan, edit and delete scans.
 - **Everything else is shared too**, with what is stored there: Findings, AutoAi, the AutoAR Agent, Tasks, Assets, Test accounts, CVE Radar, Monitor, Security Lab, Blind XSS, found secrets, program credentials, and in Settings the platform accounts, AI providers with their keys, notifications, scan nodes, proxies and the connected Gmail. Add only people you trust with all of it.
-- **Admin only.** The four pages, and what would lead into them: the activity log, the backups with their storage account, what you earned on a program, the MCP servers of the hunt engine, and the shell of the AutoAR Agent. The same holds through a member MCP token.
+- **Admin only.** The four pages, and what would lead into them: the activity log, the backups with their storage account, what you earned on a program, the news of reports on the bell, the MCP servers of the hunt engine, and the shell of the AutoAR Agent. The same holds through a member MCP token.
 
 An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), the finding counts and linked findings of Engagements, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
 

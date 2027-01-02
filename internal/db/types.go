@@ -267,7 +267,6 @@ type DB interface {
 	UpdateUserPassword(id int64, passwordHash string) error
 	UpdateUserRole(id int64, role string) error
 	SetUserDisabled(id int64, disabled bool) error
-	SetUserPlatformNames(id int64, names []string) error
 	TouchUserLogin(id int64) error
 	DeleteUser(id int64) error
 	CountUsers() (int, error)
@@ -337,9 +336,6 @@ type User struct {
 	// cutoff: tokens with an iat before it are rejected. Bumped on logout,
 	// password change, disable and role change.
 	TokensValidAfter int64 `json:"-"`
-	// PlatformNames are the usernames this person has on the platforms, next to Username:
-	// the news of the reports with one of them is theirs.
-	PlatformNames []string `json:"platform_names,omitempty"`
 }
 
 // AuditEvent is one entry in the admin activity log: who (Actor) did what
