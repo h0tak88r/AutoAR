@@ -81,17 +81,16 @@ const routeTries = 3
 
 // probeBases asks every URL, over dial when there is one.
 func probeBases(ctx context.Context, bases []string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) []InfraExposure {
-	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // probing third-party hosts, not trusting them
-		MaxIdleConnsPerHost: 2,
-		DialContext:         dial,
-	}
-	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Timeout:       8 * time.Second,
-		Transport:     tr,
+		Timeout: 8 * time.Second,
+		Transport: &http.Transport{
+			DialContext:         dial,
+			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // probing third-party hosts, not trusting them
+			MaxIdleConnsPerHost: 2,
+		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	defer client.CloseIdleConnections()
 	var (
 		mu  sync.Mutex
 		out []InfraExposure
