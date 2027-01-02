@@ -252,9 +252,9 @@ func taskListHidePrivate(list []TaskEngagement, hide bool) []TaskEngagement {
 	return out
 }
 
-// memberHiddenNotificationKinds are notifications a member never sees: money, and the
-// schedules that an admin keeps private.
-var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", privateScheduleNotifKind}
+// memberHiddenNotificationKinds are notifications a member never sees: the news of reports,
+// money, and the schedules that an admin keeps private.
+var memberHiddenNotificationKinds = []string{db.SubmissionNotifKind, "money_statement", "money_budget", privateScheduleNotifKind}
 
 // notifFindingLinkRE matches the addresses that open a finding of AutoAR. Hunts
 // and other pages have an id of their own.

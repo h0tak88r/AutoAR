@@ -218,7 +218,7 @@ func submissionsAnnounce(c db.SubmissionChange) {
 	} else if ids := linked[strings.ToLower(s.ReportID)]; len(ids) > 0 {
 		link = fmt.Sprintf("/findings?id=%d", ids[0])
 	}
-	_ = db.CreateNotification(db.Notification{Kind: db.SubmissionNotifKind, Title: name + " report: " + submissionsNews(c, ""), Body: body, Link: link, Report: db.SubmissionKey(s.Platform, s.ReportID)})
+	_ = db.CreateNotification(db.Notification{Kind: db.SubmissionNotifKind, Title: name + " report: " + submissionsNews(c, ""), Body: body, Link: link})
 	card := utils.DiscordCard{Title: utils.DiscordEscapeTrunc(s.Title, 200), URL: link, Level: "info",
 		Text: submissionsNews(c, "**"), Fields: []utils.DiscordField{{Name: "Platform", Value: name}}}
 	if s.Program != "" {
