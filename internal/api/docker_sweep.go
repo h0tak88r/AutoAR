@@ -186,7 +186,7 @@ func dockerSweepDomains(o dockerSweep) ([]dockerDomain, dockerSkipped, error) {
 	roots := map[string]*candidate{}
 	for _, a := range assets {
 		host := bulkScanScopeHost(a.Asset)
-		root := utils.RootDomain(host)
+		root := utils.RootDomain(strings.TrimPrefix(utils.HostOf(a.Asset), "*.")) // without the name that host asks for a wildcard
 		if !realRootDomain(root) || sharedHosting[root] && !strings.Contains(strings.ToLower(a.Handle), dockerhunt.BrandLabel(root)) {
 			continue
 		}
@@ -412,7 +412,10 @@ func runDockerSweep(scanID string, o dockerSweep) (ended error) {
 	if github == "" {
 		stdLog(scanID, "[WARN] No GitHub token in Settings: images on GHCR are only looked up for the first domains")
 	}
+	route := &nodeRoute{scanID: scanID}
+	defer route.close()
 	opts := dockerhunt.Options{
+		Route:    route.get,
 		NoVerify: o.NoVerify, Strict: true, MaxNamespaces: 5, MaxLookups: 8, MaxRepos: 50, MaxTags: 3, MaxDeep: 5,
 		Clients:     dockerhunt.NewClients(hubUser, hubToken, github),
 		HostAllowed: func(host string) bool { return triageScopeFor(host).Status == "in" },

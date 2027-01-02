@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -44,21 +46,50 @@ const maxInfraHosts = 1000
 
 // probeInfra checks the root domain's live hosts (and the Docker ports the
 // ports scan recorded for them) with read-only GETs.
-func probeInfra(ctx context.Context, root string, allowed func(host string) bool) []InfraExposure {
+func probeInfra(ctx context.Context, root string, opts Options) ([]InfraExposure, error) {
+	allowed := opts.HostAllowed
 	bases := infraBases(root, allowed)
 	if len(bases) == 0 {
 		if allowed == nil {
 			logf("[DOCKER] No live hosts stored for %s; run livehosts first to probe for exposed registries", root)
 		}
-		return nil
+		return nil, nil
 	}
 	logf("[DOCKER] Probing %d base URL(s) on %s for exposed Docker registries, Engine APIs, Harbor and Portainer", len(bases), root)
+	if opts.Route == nil {
+		return probeBases(ctx, bases, nil), nil
+	}
+	for range routeTries {
+		route, err := opts.Route(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if out := probeBases(ctx, bases, route.Dial); !route.Lost() {
+			return out, nil
+		}
+	}
+	return nil, errors.New("the way to the hosts broke off each time")
+}
+
+// Route is a way to the target's hosts that is not this server's own address.
+type Route struct {
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	Lost func() bool // it broke: hosts that did not answer may well be there
+}
+
+const routeTries = 3
+
+// probeBases asks every URL, over dial when there is one.
+func probeBases(ctx context.Context, bases []string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) []InfraExposure {
+	tr := &http.Transport{
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // probing third-party hosts, not trusting them
+		MaxIdleConnsPerHost: 2,
+		DialContext:         dial,
+	}
+	defer tr.CloseIdleConnections()
 	client := &http.Client{
-		Timeout: 8 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // probing third-party hosts, not trusting them
-			MaxIdleConnsPerHost: 2,
-		},
+		Timeout:       8 * time.Second,
+		Transport:     tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	var (

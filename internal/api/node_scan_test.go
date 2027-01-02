@@ -159,8 +159,10 @@ type testNode struct {
 	images   map[string]bool
 	commands []string
 	running  map[string]*os.Process
-	wrong    string // what docker says instead of answering
-	real     bool   // runs the commands, with the docker of this computer
+	wrong    string   // what docker says instead of answering
+	web      string   // where its -L leads; "": it forwards nothing
+	asked    []string // the addresses it was asked for
+	real     bool     // runs the commands, with the docker of this computer
 }
 
 func startTestNode(t *testing.T) *testNode {
@@ -216,6 +218,10 @@ func (n *testNode) serve(c net.Conn) {
 	defer conn.Close()
 	go n.forward(conn, reqs)
 	for nc := range chans {
+		if nc.ChannelType() == "direct-tcpip" {
+			go n.connect(nc)
+			continue
+		}
 		if nc.ChannelType() != "session" {
 			nc.Reject(ssh.UnknownChannelType, "")
 			continue
@@ -239,6 +245,40 @@ func (n *testNode) serve(c net.Conn) {
 			}
 		}()
 	}
+}
+
+// connect is the -L of an SSH server. Every name leads to the server at n.web.
+func (n *testNode) connect(nc ssh.NewChannel) {
+	var to struct {
+		Host       string
+		Port       uint32
+		OriginAddr string
+		OriginPort uint32
+	}
+	n.mu.Lock()
+	web := n.web
+	n.mu.Unlock()
+	if ssh.Unmarshal(nc.ExtraData(), &to) != nil || web == "" {
+		nc.Reject(ssh.Prohibited, "administratively prohibited")
+		return
+	}
+	c, err := net.Dial("tcp", web)
+	if err != nil {
+		nc.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	n.mu.Lock()
+	n.asked = append(n.asked, net.JoinHostPort(to.Host, strconv.Itoa(int(to.Port))))
+	n.mu.Unlock()
+	ch, rs, err := nc.Accept()
+	if err != nil {
+		c.Close()
+		return
+	}
+	go ssh.DiscardRequests(rs)
+	go func() { io.Copy(c, ch); c.Close() }()
+	io.Copy(ch, c)
+	ch.Close()
 }
 
 // forward is the -R of an SSH server.

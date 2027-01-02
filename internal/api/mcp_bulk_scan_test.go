@@ -82,6 +82,7 @@ func sweepScopes(t *testing.T) {
 			asset("cantina", "prog-a", "https://app.alpha.com/robots.txt", true),
 			asset("cantina", "prog-a", "robots.txt", true),
 			{Platform: "cantina", Handle: "prog-a", Asset: "*.beta.com", AssetType: "WILDCARD", InScope: true},
+			{Platform: "cantina", Handle: "prog-a", Asset: "*.github.io", AssetType: "WILDCARD", InScope: true}, // no domain of anybody
 			asset("cantina", "prog-oos", "out.gamma.com", false),
 			asset("cantina", "prog-paused", "app.delta.com", true),
 		},
