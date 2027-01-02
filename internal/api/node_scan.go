@@ -75,8 +75,8 @@ func enabledScanNodes() ([]db.ScanNode, error) {
 // onScanNode is the work of a scan: on a node when there are any, else fn.
 func onScanNode(info *ScanInfo, resume bool, fn func() error) func() error {
 	return func() error {
-		if strings.EqualFold(info.ScanType, "nuclei") || commandFlag(info.Command, "passive") {
-			return fn()
+		if strings.EqualFold(info.ScanType, "nuclei") || commandFlag(info.Command, "passive") || isDockerSweep(info.ScanType, info.Command) {
+			return fn() // these need the scope and the hosts of this server
 		}
 		nodes, err := enabledScanNodes()
 		if err != nil {

@@ -46,10 +46,15 @@ func parseDockerNamespaces(s string) ([]string, error) {
 // or one namespace; namespaces adds namespaces the operator knows are the
 // target's (bare names are Docker Hub, ghcr.io/x and quay.io/x the others); no_verify
 // stops TruffleHog from testing found keys (for programs that forbid using
-// leaked credentials).
+// leaked credentials). all=true scans every in-scope program (docker_sweep.go), or those
+// of one platform, or one program.
 func scanDocker(c *gin.Context) {
 	var req ScanRequest
 	if !bindOrBad(c, &req) {
+		return
+	}
+	if req.All != nil && *req.All {
+		startDockerSweep(c, req)
 		return
 	}
 	target := ""
@@ -66,7 +71,7 @@ func scanDocker(c *gin.Context) {
 		namespaces = ns
 	}
 	if target == "" && len(namespaces) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "domain (a root domain or a namespace) is required"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "domain (a root domain or a namespace) is required, or all=true for every in-scope program"})
 		return
 	}
 	if target == "" {

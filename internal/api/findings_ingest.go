@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/scanner/dockerhunt"
 	"github.com/h0tak88r/AutoAR/internal/triage"
 )
 
@@ -127,6 +128,9 @@ func findingFromRow(scanID string, r parsedFinding) (triage.Finding, bool) {
 		if b, err := json.Marshal(r.Raw); err == nil {
 			f.Response = clipStr(string(b), 6000) // the module's own record is the evidence
 		}
+	}
+	if t, _ := r.Raw[dockerhunt.TargetKey].(string); t != "" {
+		f.Host = t // whose image it is; the address is the registry's
 	}
 	if module == swaggerScan {
 		swaggerEvidence(&f, r.Raw)

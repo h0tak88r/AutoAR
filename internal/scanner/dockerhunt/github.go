@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,39 @@ type githubClient struct {
 	token   string
 	mu      sync.Mutex
 	limited bool
+	wait    bool      // leave githubReserve requests to others and wait for the next hour
+	resume  time.Time // with wait: no request before
+}
+
+// githubReserve is what a sweep leaves of the 5,000 requests that GitHub allows an hour.
+const githubReserve = 1500
+
+// noteLimit keeps when a client that waits may go on.
+func (g *githubClient) noteLimit(h http.Header) {
+	left, err := strconv.Atoi(h.Get("X-RateLimit-Remaining"))
+	reset, err2 := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64)
+	if !g.wait || err != nil || err2 != nil || left >= githubReserve {
+		return
+	}
+	g.mu.Lock()
+	g.resume = time.Unix(reset, 0).Add(time.Second)
+	g.mu.Unlock()
+}
+
+// waitTurn sleeps until the client may send again, an hour at most.
+func (g *githubClient) waitTurn(ctx context.Context) error {
+	g.mu.Lock()
+	d := time.Until(g.resume)
+	g.mu.Unlock()
+	if d <= 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(min(d, time.Hour)):
+		return nil
+	}
 }
 
 func newGitHubClient(token string) *githubClient {
@@ -40,6 +74,9 @@ func (g *githubClient) get(ctx context.Context, path string, v any) (int, error)
 	g.mu.Unlock()
 	if limited {
 		return 0, errGitHubLimit
+	}
+	if err := g.waitTurn(ctx); err != nil {
+		return 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, githubAPI+path, nil)
 	if err != nil {
@@ -57,8 +94,12 @@ func (g *githubClient) get(ctx context.Context, path string, v any) (int, error)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	resp.Body.Close()
+	g.noteLimit(resp.Header)
 	if (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) &&
 		resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		if g.wait {
+			return resp.StatusCode, errGitHubLimit // the next call waits
+		}
 		g.mu.Lock()
 		g.limited = true
 		g.mu.Unlock()

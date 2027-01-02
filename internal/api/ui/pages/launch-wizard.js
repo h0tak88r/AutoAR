@@ -72,7 +72,7 @@
  blurb: 'Probe one bucket name/region for open access.' },
  { id: 'github', cat: 'Cloud & code', title: 'GitHub Repo', accent: '#94a3b8', badge: 'per-repo',
  blurb: 'Hunt secrets/keys in one GitHub repository.' },
- { id: 'docker', cat: 'Cloud & code', title: 'Docker Exposure', accent: '#2496ed', badge: 'per-domain',
+ { id: 'docker', cat: 'Cloud & code', title: 'Docker Exposure', accent: '#2496ed', badge: 'domain or all programs',
  blurb: 'Find the company\u2019s public images on Docker Hub, GHCR and Quay, flag risky build steps (COPY id_rsa, ENV *_TOKEN), scan layers with TruffleHog, and probe its hosts for open registries, Docker APIs, Harbor and Portainer.' },
  // ── Workflows ──
  { id: 'domain_run', cat: 'Workflows', title: 'Domain Workflow', accent: '#10b981', badge: 'heavy',
@@ -105,6 +105,7 @@
   const field = (label, html) => `<label class="ff-field wiz-field"><span>${esc(label)}</span>${html}</label>`;
   const number = (id, value, min, max) => `<input type="number" id="${id}" value="${value}" min="${min}" max="${max}">`;
 
+ const DOCKER_PLATFORMS = [['', 'every platform'], ['h1', 'HackerOne'], ['bc', 'Bugcrowd'], ['ywh', 'YesWeHack'], ['it', 'Intigriti'], ['bizone', 'BI.ZONE'], ['cantina', 'Cantina'], ['immunefi', 'Immunefi'], ['sa', 'bugbounty.sa']];
  const webhookField = () => field('Send this scan\u2019s alerts to its own webhook (optional)', '<input id="wiz-webhook" type="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/\u2026">');
 
  const NUCLEI_MODES = [['full', 'full: all templates'], ['cves', 'cves: CVE templates'], ['panels', 'panels: login panels'], ['default-logins', 'default-logins'], ['vulnerabilities', 'vulnerabilities (non-CVE)']];
@@ -140,6 +141,8 @@
  github: () => input('wiz-repo', 'Repository (owner/name)'),
  docker: () => input('wiz-domain', 'Root domain (e.g. example.com) or a namespace (acme, ghcr.io/acme, quay.io/acme)') +
  input('wiz-namespaces', 'Known namespaces, comma-separated: acme (Docker Hub), ghcr.io/acme, quay.io/acme (optional)') +
+ check('wiz-docker-all', 'Every in-scope domain of every program, in one scan (leave the fields above blank; paused programs are skipped)') +
+ select('wiz-docker-platform', DOCKER_PLATFORMS, 'width:260px') +
  check('wiz-noverify', 'Don\u2019t verify found keys (program forbids using leaked credentials)'),
  ffuf: () =>
  input('wiz-target', 'Target URL (e.g. https://example.com/FUZZ)') +
@@ -357,9 +360,14 @@
  payload = { repo: val('wiz-repo') };
  break;
  case 'docker':
- if (!domain && !val('wiz-namespaces')) throw new Error('A root domain or a namespace is required');
  endpoint = '/scan/docker';
+ if (chk('wiz-docker-all')) {
+ if (domain || val('wiz-namespaces')) throw new Error('Leave the domain and the namespaces blank to scan every program');
+ payload = { all: true, platform: val('wiz-docker-platform') || undefined };
+ } else {
+ if (!domain && !val('wiz-namespaces')) throw new Error('A root domain or a namespace is required (or tick the every-program box)');
  payload = { domain };
+ }
  if (val('wiz-namespaces')) payload.namespaces = val('wiz-namespaces');
  if (chk('wiz-noverify')) payload.no_verify = true;
  break;

@@ -169,7 +169,7 @@
  if (noPhaseYet && (hostsTotal || waitsForTurn)) {
  const share = hostsTotal ? Math.floor((hostsDone / hostsTotal) * 100) : 0;
  const n = (v) => v.toLocaleString('en-US');
- const said = [runsFirst ? 'Runs next, when a running full scan is done with its batch' : waitsForTurn ? 'Waiting for its turn' : '', hostsTotal ? `${n(hostsDone)} of ${n(hostsTotal)} hosts done (${share}%)` : ''].filter(Boolean).join(' · ');
+ const said = [runsFirst ? 'Runs next, when a running full scan is done with its batch' : waitsForTurn ? 'Waiting for its turn' : '', hostsTotal ? `${n(hostsDone)} of ${n(hostsTotal)} ${/docker/.test(s.scan_type || '') ? 'domains' : 'hosts'} done (${share}%)` : ''].filter(Boolean).join(' · ');
  progressBlock = `
  <div style="margin-top:10px;background:var(--bg-raise);border-radius:6px;height:6px;overflow:hidden">
  <div style="height:100%;width:${share}%;background:var(--accent-cyan);border-radius:6px;transition:width .4s ease"></div>

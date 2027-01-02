@@ -243,6 +243,9 @@ func checkpointedScanResume(rec *db.ScanRecord) (func() error, string) {
 	if fn := checkpointResumeFunc(rec.ScanType, rec.Target, rec.Command); fn != nil {
 		return fn, ""
 	}
+	if isDockerSweep(rec.ScanType, rec.Command) {
+		return func() error { return runDockerSweep(rec.ScanID, dockerSweepOf(rec.Command)) }, ""
+	}
 	if !strings.EqualFold(rec.ScanType, "nuclei") {
 		return nil, "no resume support for " + rec.ScanType + " scans"
 	}

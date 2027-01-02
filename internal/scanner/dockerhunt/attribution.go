@@ -2,6 +2,7 @@ package dockerhunt
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/utils"
@@ -10,9 +11,9 @@ import (
 
 // Confidence that a Docker Hub namespace belongs to the target.
 const (
-	ConfHigh   = "high"   // the namespace profile or its images name the target's domain, or the operator named it
+	ConfHigh   = "high"   // the namespace profile names the target's domain, its images do and it has the company name, or the operator named it
 	ConfMedium = "medium" // the namespace is the company name or a common variant of it
-	ConfLow    = "low"    // only a keyword search hit
+	ConfLow    = "low"    // only a keyword search hit, or a repo of somebody else that mentions the domain
 )
 
 // namespaceSuffixes are the endings companies add when their plain name is
@@ -121,6 +122,16 @@ func isLabelChar(c byte) bool {
 }
 
 func isHostChar(c byte) bool { return isLabelChar(c) || c == '.' }
+
+// mentionConf rates a namespace with a repo whose description names the target's domain.
+// Anybody can write about a company ("inspired by https://example.com"): it only counts
+// for a namespace that has the company's name too.
+func mentionConf(ns, brand string) string {
+	if slices.Contains(NamespaceCandidates(brand), strings.ToLower(ns)) || searchNamespaceMatches(ns, brand) {
+		return ConfHigh
+	}
+	return ConfLow
+}
 
 // searchNamespaceMatches: a search hit's namespace is kept (as a low-confidence
 // lead) only when it contains the brand label. Labels shorter than 4

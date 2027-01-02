@@ -2,6 +2,7 @@ package dockerhunt
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,7 +17,9 @@ const (
 	fileInventory = "docker-inventory.json"
 	fileHistory   = "docker-build-history-findings.json"
 	fileSecrets   = "docker-layer-secrets.json"
-	fileInfra     = "docker-exposed-infra.json"
+	// Keys that no provider confirmed, or that nobody tested: to look through, no findings.
+	fileUnconfirmed = "docker-inventory-unconfirmed-keys.json"
+	fileInfra       = "docker-exposed-infra.json"
 )
 
 type finding struct {
@@ -58,17 +61,7 @@ func writeOutputs(res *Result) {
 		return
 	}
 	target := firstNonEmpty(res.RootDomain, res.Target)
-
-	var inventoryInfra []InfraExposure
-	var infra []finding
-	for _, e := range res.Exposures {
-		if !e.Actionable() {
-			inventoryInfra = append(inventoryInfra, e)
-			continue
-		}
-		infra = append(infra, finding{Target: target, Finding: e.Detail, Severity: e.Severity,
-			Type: "docker-" + e.Kind, Module: moduleName, URL: e.URL, Items: e.Items, Description: e.Detail})
-	}
+	infra, inventoryInfra := infraRows(res)
 
 	inv := map[string]any{
 		"target":       res.Target,
@@ -83,34 +76,20 @@ func writeOutputs(res *Result) {
 		warnf("[DOCKER] Writing %s failed: %v", fileInventory, err)
 	}
 
-	var hist []finding
-	for _, h := range res.HistoryHits {
-		hist = append(hist, finding{Target: target, Severity: h.Severity, Type: "docker-build-secret", Module: moduleName,
-			Finding: fmt.Sprintf("%s build step %d: %s", h.Image, h.Step, h.Rule),
-			URL:     layersURL(h.Image, h.Digest),
-			Image:   h.Image, Step: h.Step, Rule: h.Rule, Instruction: h.Instruction,
-			Description: "Image build history copies a credential file or carries a secret inline; the file stays in that layer even if a later step deletes it. Pull the layer to confirm (secret values masked here)."})
-	}
+	hist := historyRows(res)
 	if len(hist) > 0 {
 		if err := utils.WriteJSONToScanDir(scanID, fileHistory, hist); err != nil {
 			warnf("[DOCKER] Writing %s failed: %v", fileHistory, err)
 		}
 	}
 
-	if len(res.Secrets) > 0 {
-		objs := make([]map[string]any, 0, len(res.Secrets))
-		for _, line := range res.Secrets {
-			var m map[string]any
-			if json.Unmarshal([]byte(line), &m) != nil {
-				continue
-			}
-			if img := dockerSourceImage(m); img != "" {
-				m["image_url"] = ImageURL(img)
-			}
-			objs = append(objs, m)
+	confirmed, unconfirmed := secretRows(res)
+	for file, rows := range map[string][]map[string]any{fileSecrets: confirmed, fileUnconfirmed: unconfirmed} {
+		if len(rows) == 0 {
+			continue
 		}
-		if err := utils.WriteJSONToScanDir(scanID, fileSecrets, objs); err != nil {
-			warnf("[DOCKER] Writing %s failed: %v", fileSecrets, err)
+		if err := utils.WriteJSONToScanDir(scanID, file, rows); err != nil {
+			warnf("[DOCKER] Writing %s failed: %v", file, err)
 		}
 	}
 
@@ -120,9 +99,146 @@ func writeOutputs(res *Result) {
 		}
 	}
 
-	if len(hist) == 0 && len(res.Secrets) == 0 && len(infra) == 0 {
+	if len(hist) == 0 && len(confirmed) == 0 && len(infra) == 0 {
 		_ = utils.WriteNoFindingsJSON(scanID, target, moduleName, "docker-exposure-findings.json")
 	}
+}
+
+// infraRows are the exposed services that are findings, and those that are inventory.
+func infraRows(res *Result) (rows []finding, inventory []InfraExposure) {
+	target := firstNonEmpty(res.RootDomain, res.Target)
+	for _, e := range res.Exposures {
+		if !e.Actionable() {
+			inventory = append(inventory, e)
+			continue
+		}
+		rows = append(rows, finding{Target: target, Finding: e.Detail, Severity: e.Severity,
+			Type: "docker-" + e.Kind, Module: moduleName, URL: e.URL, Items: e.Items, Description: e.Detail})
+	}
+	return rows, inventory
+}
+
+// historyRows are the risky build steps as findings.
+func historyRows(res *Result) (rows []finding) {
+	for _, h := range res.HistoryHits {
+		rows = append(rows, finding{Target: firstNonEmpty(res.RootDomain, res.Target), Severity: h.Severity, Type: "docker-build-secret", Module: moduleName,
+			Finding: fmt.Sprintf("%s build step %d: %s", h.Image, h.Step, h.Rule),
+			URL:     layersURL(h.Image, h.Digest),
+			Image:   h.Image, Step: h.Step, Rule: h.Rule, Instruction: h.Instruction,
+			Description: "Image build history copies a credential file or carries a secret inline; the file stays in that layer even if a later step deletes it. Pull the layer to confirm (secret values masked here)."})
+	}
+	return rows
+}
+
+// TargetKey names, in a row of TruffleHog, the domain whose image it is: the row itself
+// only knows the registry.
+const TargetKey = "docker_target"
+
+// secretRows are the layer secrets as TruffleHog told them, with their image and target:
+// those that their provider confirmed, which are findings, and the others.
+func secretRows(res *Result) (confirmed, unconfirmed []map[string]any) {
+	for _, line := range res.Secrets {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) != nil {
+			continue
+		}
+		if img := dockerSourceImage(m); img != "" {
+			m["image_url"] = ImageURL(img)
+		}
+		if res.RootDomain != "" {
+			m[TargetKey] = res.RootDomain
+		}
+		if ok, _ := m["Verified"].(bool); ok {
+			confirmed = append(confirmed, m)
+		} else {
+			unconfirmed = append(unconfirmed, m)
+		}
+	}
+	return confirmed, unconfirmed
+}
+
+// SweepEntry is what a sweep keeps of one domain that has no finding file.
+type SweepEntry struct {
+	Target     string           `json:"target"`
+	Program    string           `json:"program,omitempty"`
+	Namespaces []SweepNamespace `json:"namespaces,omitempty"`
+	Scanned    []string         `json:"deep_scanned,omitempty"`
+	Skipped    []string         `json:"deep_skipped,omitempty"`
+	Infra      []InfraExposure  `json:"infra_seen,omitempty"`
+	Findings   int              `json:"findings,omitempty"`
+	// Unverified are keys that no provider confirmed, or that nobody tested.
+	Unverified      []map[string]any `json:"unverified,omitempty"`
+	UnverifiedTotal int              `json:"unverified_total,omitempty"`
+	Error           string           `json:"error,omitempty"`
+}
+
+// SweepNamespace is a registry namespace with the company's name.
+type SweepNamespace struct {
+	Registry   string   `json:"registry"`
+	Name       string   `json:"namespace"`
+	Confidence string   `json:"confidence"`
+	Evidence   []string `json:"evidence,omitempty"`
+	Repos      int      `json:"repos"`
+}
+
+// maxUnverified caps the unconfirmed keys kept of one domain: an image full of test data
+// can hold thousands.
+const maxUnverified = 100
+
+// WriteSweepFindings writes the findings of one domain of a sweep into the scan's folder
+// and returns what the sweep keeps of the rest. n numbers the domain's files; its name stays out of them,
+// because AutoAR tells by words in a file's name what is in it.
+func WriteSweepFindings(scanID string, n int, res *Result) (SweepEntry, error) {
+	e := SweepEntry{Target: firstNonEmpty(res.RootDomain, res.Target), Scanned: res.DeepScanned, Skipped: res.DeepSkipped}
+	for _, ns := range res.Namespaces {
+		if ns.Confidence != ConfLow {
+			e.Namespaces = append(e.Namespaces, SweepNamespace{Registry: ns.Registry, Name: ns.Name, Confidence: ns.Confidence, Evidence: ns.Evidence, Repos: ns.RepoCount})
+		}
+	}
+	var infra []finding
+	infra, e.Infra = infraRows(res)
+	confirmed, unconfirmed := secretRows(res)
+	e.UnverifiedTotal = len(unconfirmed)
+	e.Unverified = unconfirmed[:min(len(unconfirmed), maxUnverified)]
+	hist := historyRows(res)
+	var errs []error
+	write := func(file string, count int, rows any) {
+		if count == 0 {
+			return
+		}
+		name := fmt.Sprintf("%s-%05d.json", strings.TrimSuffix(file, ".json"), n)
+		if err := utils.WriteJSONToScanDir(scanID, name, rows); err != nil {
+			errs = append(errs, err)
+			return
+		}
+		e.Findings += count
+	}
+	write(fileHistory, len(hist), hist)
+	write(fileSecrets, len(confirmed), confirmed)
+	write(fileInfra, len(infra), infra)
+	return e, errors.Join(errs...)
+}
+
+// WriteSweepInventory writes what a sweep saw besides its findings.
+func WriteSweepInventory(scanID, target string, entries []SweepEntry) error {
+	var unverified []map[string]any
+	found, listed := 0, make([]SweepEntry, 0, len(entries))
+	for _, e := range entries {
+		found += e.Findings
+		unverified = append(unverified, e.Unverified...)
+		e.Unverified = nil
+		if len(e.Namespaces)+len(e.Infra)+e.Findings > 0 || e.Error != "" {
+			listed = append(listed, e)
+		}
+	}
+	err := utils.WriteJSONToScanDir(scanID, fileInventory, map[string]any{"target": target, "domains_checked": len(entries), "domains": listed})
+	if len(unverified) > 0 {
+		err = errors.Join(err, utils.WriteJSONToScanDir(scanID, fileUnconfirmed, unverified))
+	}
+	if found == 0 {
+		err = errors.Join(err, utils.WriteNoFindingsJSON(scanID, target, moduleName, "docker-exposure-findings.json"))
+	}
+	return err
 }
 
 // dockerSourceImage reads "image:tag" from a TruffleHog docker finding.

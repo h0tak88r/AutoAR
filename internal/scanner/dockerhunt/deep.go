@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -30,7 +32,7 @@ type deepPick struct {
 // pickDeepImages chooses what TruffleHog scans: every tag with a flagged
 // build step, and the newest tag of each repo in a linked namespace. Flagged
 // and high-confidence images go first.
-func pickDeepImages(res *Result) []deepPick {
+func pickDeepImages(res *Result, strict bool) []deepPick {
 	flagged := map[string]bool{}
 	for _, h := range res.HistoryHits {
 		flagged[h.Image] = true
@@ -38,7 +40,7 @@ func pickDeepImages(res *Result) []deepPick {
 	seen := map[string]bool{}
 	var picks []deepPick
 	for _, ns := range res.Namespaces {
-		if ns.Confidence == ConfLow {
+		if ns.Confidence == ConfLow || strict && ns.Confidence != ConfHigh {
 			continue
 		}
 		for _, r := range ns.Repos {
@@ -77,7 +79,7 @@ func deepScan(ctx context.Context, hub *hubClient, res *Result, opts Options) {
 		warnf("[DOCKER] trufflehog is not installed; layer secrets were not scanned")
 		return
 	}
-	picks := pickDeepImages(res)
+	picks := pickDeepImages(res, opts.Strict)
 	if len(picks) == 0 {
 		return
 	}
@@ -131,9 +133,41 @@ func deepScan(ctx context.Context, hub *hubClient, res *Result, opts Options) {
 		if !verify {
 			mode = "keys not verified"
 		}
-		logf("[DOCKER] %s (%s, %s confidence, %s): %d secret finding(s)", p.ref, p.reason, p.conf, mode, len(lines))
+		all := len(lines)
+		lines = slices.DeleteFunc(lines, packageNoise)
+		logf("[DOCKER] %s (%s, %s confidence, %s): %d possible key(s), %d more in files of installed packages left out", p.ref, p.reason, p.conf, mode, len(lines), all-len(lines))
 		res.Secrets = append(res.Secrets, lines...)
 	}
+}
+
+// packageFileRE are the folders that package managers fill: checksums, test keys and
+// examples of other people's software, which look like keys by the hundred.
+var packageFileRE = regexp.MustCompile(`^/(?:\./)?(?:` +
+	`(?:usr/)?(?:lib|lib32|lib64|libexec|bin|sbin|include)/|usr/share/|usr/local/(?:lib|lib64|share|include|go|aws-cli)/|` +
+	`var/(?:lib/(?:dpkg|apt|rpm|apk|yum|dnf|pacman)|cache)/|opt/yarn[^/]*/)|` +
+	`/(?:node_modules|site-packages|dist-packages|\.npm|\.yarn|\.cache|\.bundle|\.nuget/packages|\.cargo/registry|\.m2/repository|pkg/mod|vendor/bundle)/`)
+
+// packageNoise: an unconfirmed key in a file of an installed package. What a web server
+// shows from /usr/share is the image's own.
+func packageNoise(line string) bool {
+	var m struct {
+		Verified       bool
+		SourceMetadata struct {
+			Data struct {
+				Docker struct {
+					File string `json:"file"`
+				}
+			}
+		}
+	}
+	if json.Unmarshal([]byte(line), &m) != nil || m.Verified {
+		return false
+	}
+	file := m.SourceMetadata.Data.Docker.File
+	if !strings.HasPrefix(file, "/") {
+		file = "/" + file
+	}
+	return packageFileRE.MatchString(file) && !strings.HasPrefix(file, "/usr/share/nginx/")
 }
 
 // runTruffleHog scans one image's layers (every layer on its own, so files a

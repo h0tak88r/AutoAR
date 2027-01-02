@@ -46,8 +46,8 @@ func discoverGHCR(ctx context.Context, gh *githubClient, reg *ociClient, root, b
 	var out []*Namespace
 	found, lookups := 0, 0
 	for i, c := range cands {
-		if found >= opts.MaxNamespaces || lookups >= opts.MaxNamespaces*3 {
-			warnf("[DOCKER] GHCR: stopped after %d owner lookup(s); %d more candidate(s) not checked", lookups, len(cands)-i)
+		if found >= opts.MaxNamespaces || lookups >= opts.MaxLookups {
+			capf(opts)("[DOCKER] GHCR: stopped after %d owner lookup(s); %d more candidate(s) not checked", lookups, len(cands)-i)
 			break
 		}
 		if ctx.Err() != nil {
@@ -168,7 +168,7 @@ func discoverQuay(ctx context.Context, reg *ociClient, root, brand string, named
 			conf, ev := "", ""
 			switch {
 			case MentionsDomain(h.Description, root):
-				conf, ev = ConfHigh, fmt.Sprintf("quay.io/%s description names %s", h.Repo, root)
+				conf, ev = mentionConf(ns, brand), fmt.Sprintf("quay.io/%s description names %s", h.Repo, root)
 			case searchNamespaceMatches(ns, brand):
 				conf, ev = ConfLow, fmt.Sprintf("Quay search %q matched quay.io/%s", brand, h.Repo)
 			default:
@@ -191,8 +191,8 @@ func discoverQuay(ctx context.Context, reg *ociClient, root, brand string, named
 	var out []*Namespace
 	found, lookups := 0, 0
 	for i, c := range cands {
-		if found >= opts.MaxNamespaces || lookups >= opts.MaxNamespaces*3 {
-			warnf("[DOCKER] Quay: stopped after %d namespace lookup(s); %d more candidate(s) not checked", lookups, len(cands)-i)
+		if found >= opts.MaxNamespaces || lookups >= opts.MaxLookups {
+			capf(opts)("[DOCKER] Quay: stopped after %d namespace lookup(s); %d more candidate(s) not checked", lookups, len(cands)-i)
 			break
 		}
 		if ctx.Err() != nil {
@@ -211,7 +211,7 @@ func discoverQuay(ctx context.Context, reg *ociClient, root, brand string, named
 		ns := &Namespace{Registry: RegQuay, Name: c.name, Confidence: c.conf, Evidence: []string{c.evidence}, RepoCount: len(repos)}
 		for _, r := range repos {
 			ns.Repos = append(ns.Repos, RepoInfo{Repo: r})
-			if root != "" && ns.Confidence != ConfHigh && MentionsDomain(r.Description, root) {
+			if root != "" && ns.Confidence != ConfHigh && MentionsDomain(r.Description, root) && mentionConf(c.name, brand) == ConfHigh {
 				ns.Confidence = ConfHigh
 				ns.Evidence = appendUnique(ns.Evidence, fmt.Sprintf("repo %s description names %s", r.Ref(), root))
 			}
