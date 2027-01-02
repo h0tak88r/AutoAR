@@ -51,11 +51,14 @@ type Options struct {
 	Strict      bool
 	InfraOnly   bool                   // only probe the target's hosts, no registries
 	HostAllowed func(host string) bool // nil = probe every host of the target
-	Clients     *Clients               // shared by the runs of a sweep; nil = clients of its own
-	Aliases     []string               // other root domains of the same company (example.de), which count as its name too
-	HubUser     string                 // Docker Hub username (optional)
-	HubToken    string                 // Docker Hub personal access token (optional)
-	GitHubToken string                 // GitHub token (optional): 5,000 API calls an hour instead of 60; with read:packages it lists GHCR packages
+	// Route is how the target\'s hosts are reached; nil = from here. When it fails they are not
+	// asked at all.
+	Route       func(ctx context.Context) (*Route, error)
+	Clients     *Clients // shared by the runs of a sweep; nil = clients of its own
+	Aliases     []string // other root domains of the same company (example.de), which count as its name too
+	HubUser     string   // Docker Hub username (optional)
+	HubToken    string   // Docker Hub personal access token (optional)
+	GitHubToken string   // GitHub token (optional): 5,000 API calls an hour instead of 60; with read:packages it lists GHCR packages
 }
 
 func (o *Options) defaults() {
@@ -108,6 +111,7 @@ type Result struct {
 	DeepScanned []string        `json:"deep_scanned"`
 	DeepSkipped []string        `json:"deep_skipped,omitempty"`
 	Exposures   []InfraExposure `json:"exposures"`
+	NotProbed   string          `json:"not_probed,omitempty"` // why the hosts were not asked
 	PullBudget  PullBudget      `json:"pull_budget"`
 	domains     []string        // RootDomain and its aliases
 }
@@ -220,7 +224,11 @@ func Hunt(ctx context.Context, opts Options) (*Result, error) {
 		deepScan(ctx, hub, res, opts)
 	}
 	if !opts.SkipInfra && res.RootDomain != "" {
-		res.Exposures = probeInfra(ctx, res.RootDomain, opts.HostAllowed)
+		var err error
+		if res.Exposures, err = probeInfra(ctx, res.RootDomain, opts); err != nil && ctx.Err() == nil {
+			res.NotProbed = err.Error()
+			warnf("[DOCKER] The hosts of %s were not asked for Docker services: %v", res.RootDomain, err)
+		}
 	}
 
 	linked := 0

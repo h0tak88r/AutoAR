@@ -1,7 +1,10 @@
 package dockerhunt
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,6 +17,10 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
+
+// imageSlots are the images that TruffleHog reads at once, for all scans together. Each
+// needs up to a gigabyte of memory.
+var imageSlots = make(chan struct{}, 3)
 
 // imageTimeout bounds one TruffleHog run over one image.
 const imageTimeout = 20 * time.Minute
@@ -124,7 +131,13 @@ func deepScan(ctx context.Context, hub *hubClient, res *Result, opts Options) {
 		// Verify keys only where the image is clearly the target's: a
 		// name-guess namespace may belong to someone else.
 		verify := !opts.NoVerify && p.conf == ConfHigh
+		select {
+		case imageSlots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		lines, err := runTruffleHog(ctx, image, token, verify)
+		<-imageSlots
 		res.DeepScanned = append(res.DeepScanned, p.ref)
 		if err != nil {
 			warnf("[DOCKER] TruffleHog on %s: %v", p.ref, err)
@@ -147,9 +160,15 @@ var packageFileRE = regexp.MustCompile(`^/(?:\./)?(?:` +
 	`var/(?:lib/(?:dpkg|apt|rpm|apk|yum|dnf|pacman)|cache)/|opt/yarn[^/]*/)|` +
 	`/(?:node_modules|site-packages|dist-packages|\.npm|\.yarn|\.cache|\.bundle|\.nuget/packages|\.cargo/registry|\.m2/repository|pkg/mod|vendor/bundle)/`)
 
-// packageNoise: an unconfirmed key in a file of an installed package. What a web server
-// shows from /usr/share is the image's own.
+// packageNoise: an unconfirmed key in a file of an installed package.
 func packageNoise(line string) bool {
+	verified, inPackage := keyPlace(line)
+	return inPackage && !verified
+}
+
+// keyPlace says whether a key works, and whether it is in a file of an installed package.
+// What a web server shows from /usr/share is the image's own.
+func keyPlace(line string) (verified, inPackage bool) {
 	var m struct {
 		Verified       bool
 		SourceMetadata struct {
@@ -160,14 +179,14 @@ func packageNoise(line string) bool {
 			}
 		}
 	}
-	if json.Unmarshal([]byte(line), &m) != nil || m.Verified {
-		return false
+	if json.Unmarshal([]byte(line), &m) != nil {
+		return false, false
 	}
 	file := m.SourceMetadata.Data.Docker.File
 	if !strings.HasPrefix(file, "/") {
 		file = "/" + file
 	}
-	return packageFileRE.MatchString(file) && !strings.HasPrefix(file, "/usr/share/nginx/")
+	return m.Verified, packageFileRE.MatchString(file) && !strings.HasPrefix(file, "/usr/share/nginx/")
 }
 
 // runTruffleHog scans one image's layers (every layer on its own, so files a
@@ -187,9 +206,16 @@ func runTruffleHog(ctx context.Context, image, token string, verify bool) ([]str
 		// Passed through the environment, not argv, so it stays out of ps.
 		cmd.Env = append(cmd.Env, "DOCKER_TOKEN="+token)
 	}
-	out, runErr := cmd.CombinedOutput()
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	runErr := cmd.Start()
+	if runErr == nil {
+		// When memory runs out the kernel takes this process, not AutoAR. Only Linux has the file.
+		_ = os.WriteFile(fmt.Sprintf("/proc/%d/oom_score_adj", cmd.Process.Pid), []byte("1000"), 0o644)
+		runErr = cmd.Wait()
+	}
 	var findings, logs []string
-	for _, raw := range strings.Split(string(out), "\n") {
+	for _, raw := range strings.Split(out.String(), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
@@ -226,6 +252,10 @@ func sanitizeFinding(line string) (string, bool) {
 			m["Redacted"] = utils.MaskSecret(raw)
 		}
 	}
+	if raw := firstNonEmpty(textOf(m["Raw"]), textOf(m["RawV2"])); raw != "" {
+		sum := sha256.Sum256([]byte(raw)) // tells the same key from another one, and no more
+		m[keyID] = hex.EncodeToString(sum[:8])
+	}
 	delete(m, "Raw")
 	delete(m, "RawV2")
 	b, err := json.Marshal(m)
@@ -233,6 +263,14 @@ func sanitizeFinding(line string) (string, bool) {
 		return "", false
 	}
 	return string(b), true
+}
+
+// keyID is the field of a row that is the same for every place with the same key.
+const keyID = "key_id"
+
+func textOf(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 func lastLog(lines []string) string {

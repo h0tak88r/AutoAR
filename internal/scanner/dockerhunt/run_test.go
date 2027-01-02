@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
@@ -256,6 +258,61 @@ func TestUnconfirmedKeysAreNoFindings(t *testing.T) {
 	yes, no := secretRows(&Result{RootDomain: "example.com", Secrets: []string{`{"DetectorName":"AWS","Verified":true}`, `{"DetectorName":"Box","Verified":false}`, `{"DetectorName":"URI"}`}})
 	if len(yes) != 1 || len(no) != 2 || yes[0]["DetectorName"] != "AWS" || yes[0][TargetKey] != "example.com" {
 		t.Errorf("confirmed %v, others %v", yes, no)
+	}
+}
+
+// One key is one finding, and a library's own public key is none.
+func TestOneFindingPerKey(t *testing.T) {
+	row := func(key, file string) string {
+		line, ok := sanitizeFinding(fmt.Sprintf(`{"DetectorName":"Slack","Verified":true,"Raw":%q,"SourceMetadata":{"Data":{"Docker":{"image":"acme/bot","tag":"1","file":%q}}}}`, key, file))
+		if !ok || strings.Contains(line, key) {
+			t.Fatalf("sanitize: %v %s", ok, line)
+		}
+		return line
+	}
+	one, two := fakeSecret("one", 24), fakeSecret("two", 24)
+	yes, no := secretRows(&Result{Secrets: []string{row(one, "/app/a.py"), row(one, "/app/b.py"), row(two, "/app/a.py"), row(two, "/var/node_modules/ethers/dist/ethers.js")}})
+	if len(yes) != 2 || len(no) != 1 || no[0]["note"] == nil {
+		t.Fatalf("findings %v, others %v", yes, no)
+	}
+	if also, _ := yes[0]["also_in"].([]string); len(also) != 1 || also[0] != "acme/bot:1 /app/b.py" || yes[1]["also_in"] != nil {
+		t.Errorf("places: %v and %v", yes[0]["also_in"], yes[1]["also_in"])
+	}
+}
+
+// Hosts are asked over the route only: again when it broke, never without it.
+func TestProbeOverRoute(t *testing.T) {
+	dbtest.Open(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/" {
+			w.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
+			w.Write([]byte("{}"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	if err := db.InsertSubdomain("example.com", "registry.example.com", true, "http://registry.example.com", "", 200, 0); err != nil {
+		t.Fatal(err)
+	}
+	tries := 0
+	opts := Options{Route: func(context.Context) (*Route, error) {
+		tries++
+		broken := tries == 1
+		return &Route{Lost: func() bool { return broken }, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if broken || addr != "registry.example.com:80" {
+				return nil, errors.New("no way")
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+		}}, nil
+	}}
+	got, err := probeInfra(context.Background(), "example.com", opts)
+	if err != nil || len(got) != 1 || got[0].Kind != "registry-open" || tries != 2 {
+		t.Errorf("%+v %v after %d tries", got, err, tries)
+	}
+	opts.Route = func(context.Context) (*Route, error) { return nil, errors.New("no node") }
+	if got, err := probeInfra(context.Background(), "example.com", opts); err == nil || got != nil {
+		t.Errorf("without a route: %v %v", got, err)
 	}
 }
 

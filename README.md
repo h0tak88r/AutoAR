@@ -16,6 +16,11 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.37.2
+
+- **Docker Exposure and scan nodes:** images are read on this server, which has the memory for it, and requests to a target's hosts go out through a scan node. Before, TruffleHog ran on the nodes beside nuclei and used up the memory of small ones, which ended both; and a scan of all programs sent its requests from this server.
+- **One finding per key:** it lists the other files and layers with the same key. A key in a library's own files is not a finding, even when it works: `ethers` and others ship public ones.
+
 ## New in 7.37.1
 
 - **Docker Exposure misses fewer images:** in a scan of every program, a company that only has country domains (`example.bg`, `example.ro`) is recognised by each of them, and a search that Docker Hub cuts short keeps the results it gave.
@@ -1266,6 +1271,9 @@ Hosting providers suspend servers that send scan traffic. **Settings ▸ Scans &
   added by name and address alone.
 - The SSH keys are stored encrypted, which needs `AUTOAR_HUNT_SECRET`. A node whose host key changes is
   refused until you remove it and add it again.
+- **Docker Exposure** reads images here, because that takes up to a gigabyte of memory each; only Docker Hub,
+  GHCR, Quay, GitHub and the providers of found keys see this server. What goes to a target's hosts leaves
+  from a node, through its SSH connection (`AllowTcpForwarding`). Without a node that works they are not asked.
 - Still sent from this server: hunts, the monitors, the fingerprinting of live hosts and re-checks of findings.
 
 `AUTOAR_NODE_IMAGE` names another image, for example your own build.

@@ -92,10 +92,13 @@ func scanDocker(c *gin.Context) {
 	scanID := generateScanID(c)
 	cmd := inprocessCommand("docker-exposure", target, opt, boolOpt("no_verify", noVerify))
 	go RunScanInProcessWithCommand(scanID, "docker-exposure", target, cmd, func() error {
+		route := &nodeRoute{scanID: scanID}
+		defer route.close()
 		_, err := dockerhunt.Run(utils.CurrentScanContext(), dockerhunt.Options{
 			Target:      target,
 			Namespaces:  namespaces,
 			NoVerify:    noVerify,
+			Route:       route.get,
 			HubUser:     apikeys.Get("DOCKERHUB_USERNAME"),
 			HubToken:    apikeys.Get("DOCKERHUB_TOKEN"),
 			GitHubToken: apikeys.Get("GITHUB_TOKEN"),

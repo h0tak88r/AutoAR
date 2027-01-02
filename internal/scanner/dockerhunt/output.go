@@ -137,8 +137,11 @@ func historyRows(res *Result) (rows []finding) {
 const TargetKey = "docker_target"
 
 // secretRows are the layer secrets as TruffleHog told them, with their image and target:
-// those that their provider confirmed, which are findings, and the others.
+// those that their provider confirmed, which are findings, and the others. A key is one
+// finding, however many files and layers hold it. One that works but is in an installed
+// package is among the others: libraries ship public keys of their own.
 func secretRows(res *Result) (confirmed, unconfirmed []map[string]any) {
+	first := map[string]map[string]any{}
 	for _, line := range res.Secrets {
 		var m map[string]any
 		if json.Unmarshal([]byte(line), &m) != nil {
@@ -150,13 +153,36 @@ func secretRows(res *Result) (confirmed, unconfirmed []map[string]any) {
 		if res.RootDomain != "" {
 			m[TargetKey] = res.RootDomain
 		}
-		if ok, _ := m["Verified"].(bool); ok {
-			confirmed = append(confirmed, m)
-		} else {
+		verified, inPackage := keyPlace(line)
+		if !verified || inPackage {
+			if verified {
+				m["note"] = "it works, but it is in a file of an installed package: most likely that software's public key"
+			}
 			unconfirmed = append(unconfirmed, m)
+			continue
 		}
+		id := textOf(m[keyID])
+		if seen := first[id]; id != "" && seen != nil {
+			if also, _ := seen["also_in"].([]string); len(also) < maxPlaces {
+				seen["also_in"] = append(also, dockerPlace(m))
+			}
+			continue
+		}
+		first[id] = m
+		confirmed = append(confirmed, m)
 	}
 	return confirmed, unconfirmed
+}
+
+// maxPlaces caps the other places that a key's finding lists.
+const maxPlaces = 50
+
+// dockerPlace is the image and the file of a TruffleHog row.
+func dockerPlace(m map[string]any) string {
+	sm, _ := m["SourceMetadata"].(map[string]any)
+	data, _ := sm["Data"].(map[string]any)
+	d, _ := data["Docker"].(map[string]any)
+	return strings.TrimSpace(dockerSourceImage(m) + " " + textOf(d["file"]))
 }
 
 // SweepEntry is what a sweep keeps of one domain that has no finding file.
@@ -172,6 +198,7 @@ type SweepEntry struct {
 	// Unverified are keys that no provider confirmed, or that nobody tested.
 	Unverified      []map[string]any `json:"unverified,omitempty"`
 	UnverifiedTotal int              `json:"unverified_total,omitempty"`
+	NotProbed       string           `json:"not_probed,omitempty"`
 	Error           string           `json:"error,omitempty"`
 }
 
@@ -192,7 +219,7 @@ const maxUnverified = 100
 // and returns what the sweep keeps of the rest. n numbers the domain's files; its name stays out of them,
 // because AutoAR tells by words in a file's name what is in it.
 func WriteSweepFindings(scanID string, n int, res *Result) (SweepEntry, error) {
-	e := SweepEntry{Target: firstNonEmpty(res.RootDomain, res.Target), Scanned: res.DeepScanned, Skipped: res.DeepSkipped}
+	e := SweepEntry{Target: firstNonEmpty(res.RootDomain, res.Target), Scanned: res.DeepScanned, Skipped: res.DeepSkipped, NotProbed: res.NotProbed}
 	for _, ns := range res.Namespaces {
 		if ns.Confidence != ConfLow {
 			e.Namespaces = append(e.Namespaces, SweepNamespace{Registry: ns.Registry, Name: ns.Name, Confidence: ns.Confidence, Evidence: ns.Evidence, Repos: ns.RepoCount})
@@ -231,7 +258,7 @@ func WriteSweepInventory(scanID, target string, entries []SweepEntry) error {
 		unverified = append(unverified, e.Unverified...)
 		steps = append(steps, e.BuildSteps...)
 		e.Unverified, e.BuildSteps = nil, nil
-		if len(e.Namespaces)+len(e.Infra)+e.Findings > 0 || e.Error != "" {
+		if len(e.Namespaces)+len(e.Infra)+e.Findings > 0 || e.Error != "" || e.NotProbed != "" {
 			listed = append(listed, e)
 		}
 	}
