@@ -19,7 +19,8 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 ## New in 7.37.0
 
 - **Docker exposure over all programs, as one scan:** tick **Every in-scope domain of every program** in **New scan ▸ Docker Exposure**, for all platforms or one. It is one scan like the global nuclei sweep: it says how many domains are done, can pause, and goes on after a restart. It asks the registries once for a company's name, however many country domains its program lists, and only requests hosts that are in scope.
-- **Far fewer wrong findings from Docker Exposure**, for one domain too: a key is a finding only when its provider confirms it; the others are in the scan's file of unconfirmed keys. Checksums, test keys and examples in the files of installed packages are left out. Somebody else's repository that only mentions the domain no longer counts as the company's.
+- **Far fewer wrong findings from Docker Exposure**, for one domain too: a key is a finding only when its provider confirms it; the others are in the scan's file of unconfirmed keys. Checksums, test keys and examples in the files of installed packages are left out. Somebody else's repository that only mentions the domain no longer counts as the company's. Risky build steps are in a file to look through.
+- **Open registries and Docker APIs** that the scan finds now reach Findings. They only were on the scan's page before.
 - **Over MCP:** `bulk_scan` (or `run_scan type=docker corpus=true`) starts that one scan. It used to start one per domain, stopped at 100 a call, started the same ones again on the next call and saw only the first 500 scope entries of a platform.
 - **Keys found in images** name the company's domain as their host, not `hub.docker.com`.
 

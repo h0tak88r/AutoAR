@@ -12,11 +12,13 @@ import (
 const moduleName = "docker-exposure"
 
 // Output files in the scan folder. The inventory is recon (not counted as
-// findings); the other three are findings.
+// findings); keys that work and exposed services are findings.
 const (
 	fileInventory = "docker-inventory.json"
-	fileHistory   = "docker-build-history-findings.json"
-	fileSecrets   = "docker-layer-secrets.json"
+	// Build steps that handle a key or a password: mostly placeholders and examples, so
+	// they are to look through too. Their images are scanned first.
+	fileHistory = "docker-inventory-build-steps.json"
+	fileSecrets = "docker-layer-secrets.json"
 	// Keys that no provider confirmed, or that nobody tested: to look through, no findings.
 	fileUnconfirmed = "docker-inventory-unconfirmed-keys.json"
 	fileInfra       = "docker-exposed-infra.json"
@@ -99,7 +101,7 @@ func writeOutputs(res *Result) {
 		}
 	}
 
-	if len(hist) == 0 && len(confirmed) == 0 && len(infra) == 0 {
+	if len(confirmed) == 0 && len(infra) == 0 {
 		_ = utils.WriteNoFindingsJSON(scanID, target, moduleName, "docker-exposure-findings.json")
 	}
 }
@@ -166,6 +168,7 @@ type SweepEntry struct {
 	Skipped    []string         `json:"deep_skipped,omitempty"`
 	Infra      []InfraExposure  `json:"infra_seen,omitempty"`
 	Findings   int              `json:"findings,omitempty"`
+	BuildSteps []finding        `json:"build_steps,omitempty"`
 	// Unverified are keys that no provider confirmed, or that nobody tested.
 	Unverified      []map[string]any `json:"unverified,omitempty"`
 	UnverifiedTotal int              `json:"unverified_total,omitempty"`
@@ -200,7 +203,7 @@ func WriteSweepFindings(scanID string, n int, res *Result) (SweepEntry, error) {
 	confirmed, unconfirmed := secretRows(res)
 	e.UnverifiedTotal = len(unconfirmed)
 	e.Unverified = unconfirmed[:min(len(unconfirmed), maxUnverified)]
-	hist := historyRows(res)
+	e.BuildSteps = historyRows(res)
 	var errs []error
 	write := func(file string, count int, rows any) {
 		if count == 0 {
@@ -213,7 +216,6 @@ func WriteSweepFindings(scanID string, n int, res *Result) (SweepEntry, error) {
 		}
 		e.Findings += count
 	}
-	write(fileHistory, len(hist), hist)
 	write(fileSecrets, len(confirmed), confirmed)
 	write(fileInfra, len(infra), infra)
 	return e, errors.Join(errs...)
@@ -222,16 +224,21 @@ func WriteSweepFindings(scanID string, n int, res *Result) (SweepEntry, error) {
 // WriteSweepInventory writes what a sweep saw besides its findings.
 func WriteSweepInventory(scanID, target string, entries []SweepEntry) error {
 	var unverified []map[string]any
+	var steps []finding
 	found, listed := 0, make([]SweepEntry, 0, len(entries))
 	for _, e := range entries {
 		found += e.Findings
 		unverified = append(unverified, e.Unverified...)
-		e.Unverified = nil
+		steps = append(steps, e.BuildSteps...)
+		e.Unverified, e.BuildSteps = nil, nil
 		if len(e.Namespaces)+len(e.Infra)+e.Findings > 0 || e.Error != "" {
 			listed = append(listed, e)
 		}
 	}
 	err := utils.WriteJSONToScanDir(scanID, fileInventory, map[string]any{"target": target, "domains_checked": len(entries), "domains": listed})
+	if len(steps) > 0 {
+		err = errors.Join(err, utils.WriteJSONToScanDir(scanID, fileHistory, steps))
+	}
 	if len(unverified) > 0 {
 		err = errors.Join(err, utils.WriteJSONToScanDir(scanID, fileUnconfirmed, unverified))
 	}

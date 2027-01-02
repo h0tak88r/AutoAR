@@ -43,7 +43,7 @@ func ingestableVulnFile(name string) bool {
 	}
 	for _, ok := range []string{"zeroday", "misconfig", "takeover", "dangling", "dnsreap", "cf1016", "cf-1016",
 		"exposure", "secret", "dalfox", "sqlmap", "depconf", "confusion", "backup", "aem", "mcp-server",
-		"mcp_discovery", "aws-", "azure-", "gcp-", "bucket", "s3-", "firebase", "swagger-hits"} {
+		"mcp_discovery", "aws-", "azure-", "gcp-", "bucket", "s3-", "firebase", "swagger-hits", dockerInfraFiles} {
 		if strings.Contains(n, ok) {
 			return true
 		}

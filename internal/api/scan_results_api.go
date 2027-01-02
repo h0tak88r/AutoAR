@@ -493,6 +493,9 @@ func inferModuleFromFileName(name string) string {
 	}
 }
 
+// dockerInfraFiles begins the names of the files with exposed Docker services.
+const dockerInfraFiles = "docker-exposed-infra"
+
 func inferCategoryFromFileName(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	// Vulnerability outputs
@@ -505,7 +508,7 @@ func inferCategoryFromFileName(name string) string {
 		strings.Contains(n, "aws-") || strings.Contains(n, "azure-") || strings.Contains(n, "gcp-") ||
 		strings.Contains(n, "takeover") || strings.Contains(n, "dangling") || strings.Contains(n, "dnsreap") ||
 		strings.Contains(n, "confusion") || strings.Contains(n, "depconf") || strings.Contains(n, "backup") ||
-		strings.Contains(n, "aem") || strings.HasPrefix(n, "swagger-hits") ||
+		strings.Contains(n, "aem") || strings.HasPrefix(n, "swagger-hits") || strings.HasPrefix(n, dockerInfraFiles) ||
 		strings.Contains(n, "mcp-server") || strings.Contains(n, "mcp_discovery") {
 		return "vulnerability"
 	}
@@ -1443,6 +1446,17 @@ func parseFindingFromObject(v map[string]interface{}, fallback string) parsedFin
 			Module:   "csp-gadget",
 			Kind:     "csp-gadget",
 			Raw:      normRaw,
+		}
+	}
+
+	// An exposed Docker service, or a build step (internal/scanner/dockerhunt). Its
+	// type must not reach the DNS rows below, which would take it for their own.
+	if mod, _ := v["module"].(string); mod == dockerScanType && v["finding"] != nil && v["target"] != nil {
+		return parsedFinding{
+			Severity: firstNonEmpty(thJSONStr(v["severity"]), "medium"),
+			Target:   firstNonEmpty(thJSONStr(v["url"]), thJSONStr(v["target"])),
+			Finding:  thJSONStr(v["finding"]),
+			Raw:      v,
 		}
 	}
 

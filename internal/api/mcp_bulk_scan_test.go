@@ -243,6 +243,8 @@ func TestDockerSweepFindings(t *testing.T) {
 			}
 			res.Secrets = []string{key("AWS", "true"), key("Box", "false"), key("URI", "false")}
 			res.HistoryHits = []dockerhunt.HistoryHit{{Image: "bravo/app:1", Step: 2, Rule: "ssh-private-key-copied", Severity: "high", Instruction: "COPY id_rsa /root"}}
+			res.Exposures = []dockerhunt.InfraExposure{{Kind: "docker-api-open", URL: "http://build.bravo.com:2375/version", Severity: "high", Detail: "Docker Engine API without a login"},
+				{Kind: "harbor", URL: "https://harbor.bravo.com", Severity: "info", Detail: "Harbor"}}
 		}
 		return res
 	})
@@ -258,13 +260,30 @@ func TestDockerSweepFindings(t *testing.T) {
 	if err != nil || len(list) != 2 {
 		t.Fatalf("findings: %v %v", list, err)
 	}
-	for _, f := range list {
-		if f.Host != "bravo.com" || f.Severity != "high" {
-			t.Errorf("%s on %s, %s", f.Title, f.Host, f.Severity)
-		}
+	hosts := []string{list[0].Host, list[1].Host}
+	slices.Sort(hosts)
+	if !slices.Equal(hosts, []string{"bravo.com", "build.bravo.com"}) || list[0].Severity != "high" || list[1].Severity != "high" {
+		t.Errorf("%+v and %+v", list[0], list[1])
 	}
 	if rec, _ := db.GetScan(id); rec.FilesUploaded != 2 {
 		t.Errorf("the scan says %d findings, want 2", rec.FilesUploaded)
+	}
+}
+
+// Exposed services reach Findings with their own title; leads do not.
+func TestDockerRows(t *testing.T) {
+	p := parseFindingFromObject(map[string]any{"module": dockerScanType, "type": "docker-docker-api-open", "target": "example.com", "severity": "critical",
+		"finding": "Docker Engine API without a login", "url": "http://build.example.com:2375/version"}, "")
+	p.File = "docker-exposed-infra-00001.json"
+	f, ok := findingFromRow("s", p)
+	if !ok || f.Name != "Docker Engine API without a login" || f.Host != "build.example.com" || f.Severity != "critical" {
+		t.Errorf("%+v", f)
+	}
+	for file, want := range map[string]bool{"docker-exposed-infra.json": true, "docker-exposed-infra-00001.json": true, "docker-layer-secrets-00001.json": true,
+		"docker-inventory.json": false, "docker-inventory-build-steps.json": false, "docker-inventory-unconfirmed-keys.json": false} {
+		if got := ingestableVulnFile(file) && inferCategoryFromFileName(file) == "vulnerability"; got != want {
+			t.Errorf("%s goes into Findings: %v, want %v", file, got, want)
+		}
 	}
 }
 
