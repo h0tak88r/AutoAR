@@ -90,18 +90,31 @@ func ProfileNamesTarget(rootDomain string, fields ...string) bool {
 	return false
 }
 
+// SharedHosting are services where others have a page, an app or an account. Their own
+// images and hosts are not that company's, and a link to one says nothing about whose
+// something is.
+var SharedHosting = map[string]bool{
+	"github.com": true, "gitlab.com": true, "bitbucket.org": true, "docker.com": true, "quay.io": true, "npmjs.com": true, "pypi.org": true,
+	"apple.com": true, "google.com": true, "microsoft.com": true, "amazonaws.com": true, "cloudfront.net": true, "windows.net": true,
+	"facebook.com": true, "linkedin.com": true, "twitter.com": true, "x.com": true, "youtube.com": true, "instagram.com": true, "t.me": true,
+	"notion.site": true, "atlassian.net": true, "zendesk.com": true, "salesforce.com": true, "hackerone.com": true, "bugcrowd.com": true,
+}
+
 // namedDomain is the domain of the target that text names, "" for none.
 func namedDomain(text string, domains []string) string {
-	i := slices.IndexFunc(domains, func(d string) bool { return MentionsDomain(text, d) })
+	i := slices.IndexFunc(domains, func(d string) bool { return !SharedHosting[d] && MentionsDomain(text, d) })
 	if i < 0 {
 		return ""
 	}
 	return domains[i]
 }
 
-// profileDomain is the domain of the target that a namespace profile points at, "" for none.
-func profileDomain(domains []string, fields ...string) string {
-	i := slices.IndexFunc(domains, func(d string) bool { return ProfileNamesTarget(d, fields...) })
+// profileDomain is the domain of the target that the profile of namespace ns points at, ""
+// for none. To github.com anybody's profile does: there the name has to fit too.
+func profileDomain(ns string, domains []string, fields ...string) string {
+	i := slices.IndexFunc(domains, func(d string) bool {
+		return ProfileNamesTarget(d, fields...) && (!SharedHosting[d] || mentionConf(ns, BrandLabel(d)) == ConfHigh)
+	})
 	if i < 0 {
 		return ""
 	}

@@ -146,6 +146,9 @@ func StartAPI() error {
 	// (targets and schedule live in the DB).
 	api.StartPortMonitor()
 
+	// Keys that older versions stored whole.
+	api.MaskStoredKeysOnce()
+
 	// Finished scans go into Findings.
 	api.StartFindingsImport()
 

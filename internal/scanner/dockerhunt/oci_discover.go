@@ -70,7 +70,7 @@ func discoverGHCR(ctx context.Context, gh *githubClient, reg *ociClient, domains
 		owner := strings.ToLower(prof.Login)
 		ns := &Namespace{Registry: RegGHCR, Name: owner, Confidence: c.conf, Evidence: []string{c.evidence},
 			Profile: &Profile{Namespace: owner, Type: prof.Type, FullName: prof.Name, Company: prof.Company, Location: prof.Location, ProfileURL: prof.Blog}}
-		if root := profileDomain(domains, prof.Blog, prof.Company, prof.Name, prof.Location, prof.Email); root != "" {
+		if root := profileDomain(c.name, domains, prof.Blog, prof.Company, prof.Name, prof.Location, prof.Email); root != "" {
 			ns.Confidence = ConfHigh
 			ns.Evidence = appendUnique(ns.Evidence, "GitHub profile names "+root)
 		}

@@ -253,7 +253,7 @@ func Run(opts Options) (*Result, error) {
 // itself. They are dropped before anything is persisted (secrets.json in the
 // results tree, github-secrets.json → dashboard/DB); detector, location,
 // Verified and Redacted (or a masked stand-in) are kept.
-var plaintextSecretFields = []string{"Raw", "RawV2"}
+var plaintextSecretFields = []string{"Raw", "RawV2", "SecretParts"}
 
 // stripPlaintextSecrets removes plaintextSecretFields from a TruffleHog result,
 // filling an empty Redacted with a masked form of Raw so the finding still says

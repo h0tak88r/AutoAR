@@ -232,6 +232,20 @@ func TestAliasesAndCutOffSearch(t *testing.T) {
 	}
 }
 
+// Everybody's profile may link to github.com: only GitHub's own name makes it GitHub's.
+func TestProfileOnSharedHosting(t *testing.T) {
+	gh := []string{"github.com"}
+	if d := profileDomain("corpus", gh, "https://github.com/corpus"); d != "" {
+		t.Errorf("an account on GitHub became %s", d)
+	}
+	if profileDomain("github", gh, "https://github.com/github") == "" || profileDomain("corpus", []string{"example.com"}, "https://example.com") == "" {
+		t.Error("a company's own profile does not count")
+	}
+	if d := namedDomain("source: https://github.com/corpus/app", gh); d != "" {
+		t.Errorf("a link to GitHub named %s", d)
+	}
+}
+
 // Files of installed packages hold no keys of the company, unless one works.
 func TestPackageNoise(t *testing.T) {
 	line := func(file string, verified bool) string {
@@ -364,7 +378,7 @@ func TestParsePullBudget(t *testing.T) {
 
 func TestSanitizeFindingDropsPlaintext(t *testing.T) {
 	keyID := fakeSecret("AK"+"IA", 16)
-	line := `{"DetectorName":"AWS","Raw":"` + keyID + `","RawV2":"` + keyID + `:secret","Redacted":"","SourceMetadata":{"Data":{"Docker":{"image":"exampleco/cache-svc","tag":"1.4.2","file":"/root/.aws/credentials"}}}}`
+	line := `{"DetectorName":"AWS","Raw":"` + keyID + `","RawV2":"` + keyID + `:secret","SecretParts":{"key":"` + keyID + `"},"Redacted":"","SourceMetadata":{"Data":{"Docker":{"image":"exampleco/cache-svc","tag":"1.4.2","file":"/root/.aws/credentials"}}}}`
 	got, ok := sanitizeFinding(line)
 	if !ok || strings.Contains(got, keyID+`"`) || strings.Contains(got, `secret"`) {
 		t.Fatalf("sanitize: ok=%v %s", ok, got)
