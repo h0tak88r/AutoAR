@@ -71,7 +71,7 @@ func TestReadRegularFile(t *testing.T) {
 // TestSanitizeTruffleHogLine: the plaintext secret (Raw/RawV2) must never be
 // persisted; detector, location, Verified and a redacted form stay.
 func TestSanitizeTruffleHogLine(t *testing.T) {
-	line := `{"DetectorName":"AWS","Verified":true,"Raw":"AKIAIOSFODNN7EXAMPLE","RawV2":"AKIAIOSFODNN7EXAMPLEwJalrXUtnFEMI","Redacted":"","SourceMetadata":{"Data":{"Git":{"file":"a.py","line":3}}}}`
+	line := `{"DetectorName":"AWS","Verified":true,"Raw":"AKIAIOSFODNN7EXAMPLE","RawV2":"AKIAIOSFODNN7EXAMPLEwJalrXUtnFEMI","SecretParts":{"key":"wJalrXUtnFEMI"},"Redacted":"","SourceMetadata":{"Data":{"Git":{"file":"a.py","line":3}}}}`
 	clean, ok := sanitizeTruffleHogLine(line)
 	if !ok {
 		t.Fatal("valid line rejected")

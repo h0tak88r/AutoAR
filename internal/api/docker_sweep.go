@@ -187,7 +187,7 @@ func dockerSweepDomains(o dockerSweep) ([]dockerDomain, dockerSkipped, error) {
 	for _, a := range assets {
 		host := bulkScanScopeHost(a.Asset)
 		root := utils.RootDomain(strings.TrimPrefix(utils.HostOf(a.Asset), "*.")) // without the name that host asks for a wildcard
-		if !realRootDomain(root) || sharedHosting[root] && !strings.Contains(strings.ToLower(a.Handle), dockerhunt.BrandLabel(root)) {
+		if !realRootDomain(root) || dockerhunt.SharedHosting[root] && !strings.Contains(strings.ToLower(a.Handle), dockerhunt.BrandLabel(root)) {
 			continue
 		}
 		cand := roots[root]
@@ -254,15 +254,6 @@ func dockerSweepDomains(o dockerSweep) ([]dockerDomain, dockerSkipped, error) {
 func realRootDomain(root string) bool {
 	suffix, icann := publicsuffix.PublicSuffix(root)
 	return root != suffix && (icann || strings.Contains(suffix, "."))
-}
-
-// sharedHosting are services where programs list a page or an app of theirs. Their own
-// images and hosts are not that program's, only those of the service's own one.
-var sharedHosting = map[string]bool{
-	"github.com": true, "gitlab.com": true, "bitbucket.org": true, "docker.com": true, "quay.io": true, "npmjs.com": true, "pypi.org": true,
-	"apple.com": true, "google.com": true, "microsoft.com": true, "amazonaws.com": true, "cloudfront.net": true, "windows.net": true,
-	"facebook.com": true, "linkedin.com": true, "twitter.com": true, "x.com": true, "youtube.com": true, "instagram.com": true, "t.me": true,
-	"notion.site": true, "atlassian.net": true, "zendesk.com": true, "salesforce.com": true, "hackerone.com": true, "bugcrowd.com": true,
 }
 
 // dockerSweepState is what a sweep that is not over keeps in its results folder: the
@@ -339,7 +330,8 @@ func (st *dockerSweepState) readDone() error {
 	for sc.Scan() {
 		var e dockerhunt.SweepEntry
 		// The last line may be cut off: that domain runs again.
-		if json.Unmarshal(sc.Bytes(), &e) == nil && !st.done[e.Target] {
+		line, _ := utils.StripSecretParts(sc.Text()) // written before 7.37.3 it has whole keys
+		if json.Unmarshal([]byte(line), &e) == nil && !st.done[e.Target] {
 			st.done[e.Target] = true
 			st.entries = append(st.entries, e)
 		}

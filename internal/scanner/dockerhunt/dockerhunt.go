@@ -356,7 +356,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, domains []string, b
 		}
 		found++
 		ns.Profile = &prof
-		if root := profileDomain(domains, prof.ProfileURL, prof.Company, prof.FullName, prof.Location); root != "" {
+		if root := profileDomain(name, domains, prof.ProfileURL, prof.Company, prof.FullName, prof.Location); root != "" {
 			ns.Confidence = ConfHigh
 			ns.Evidence = appendUnique(ns.Evidence, "profile names "+root)
 		}

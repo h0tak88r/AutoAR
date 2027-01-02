@@ -16,6 +16,11 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.37.3
+
+- **Found keys are masked everywhere:** the results of the Docker and GitHub scans kept each key whole in a second field. New results do not have it, and AutoAR removes it once from everything stored: result files, findings and their reports. Backups made before still have it.
+- **Docker Exposure:** a Docker profile that links to its own GitHub account no longer makes its images those of `github.com`.
+
 ## New in 7.37.2
 
 - **Docker Exposure and scan nodes:** images are read on this server, which has the memory for it, and requests to a target's hosts go out through a scan node. Before, TruffleHog ran on the nodes beside nuclei and used up the memory of small ones, which ended both; and a scan of all programs sent its requests from this server.

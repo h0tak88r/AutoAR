@@ -258,6 +258,7 @@ func sanitizeFinding(line string) (string, bool) {
 	}
 	delete(m, "Raw")
 	delete(m, "RawV2")
+	delete(m, "SecretParts") // the key again, in its parts
 	b, err := json.Marshal(m)
 	if err != nil {
 		return "", false
