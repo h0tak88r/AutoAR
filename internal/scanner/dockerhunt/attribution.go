@@ -90,6 +90,24 @@ func ProfileNamesTarget(rootDomain string, fields ...string) bool {
 	return false
 }
 
+// namedDomain is the domain of the target that text names, "" for none.
+func namedDomain(text string, domains []string) string {
+	i := slices.IndexFunc(domains, func(d string) bool { return MentionsDomain(text, d) })
+	if i < 0 {
+		return ""
+	}
+	return domains[i]
+}
+
+// profileDomain is the domain of the target that a namespace profile points at, "" for none.
+func profileDomain(domains []string, fields ...string) string {
+	i := slices.IndexFunc(domains, func(d string) bool { return ProfileNamesTarget(d, fields...) })
+	if i < 0 {
+		return ""
+	}
+	return domains[i]
+}
+
 // MentionsDomain reports whether text (a build step, a label value) names the
 // target domain, one of its subdomains, or an address at it. "acme.com" does
 // not match inside "notacme.com" or "acme.com.evil.net".

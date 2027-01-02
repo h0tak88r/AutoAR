@@ -163,6 +163,8 @@ type dockerDomain struct {
 	Program string `json:"program"`
 	// InfraOnly: another domain of the program with the same name asks the registries.
 	InfraOnly bool `json:"infra_only,omitempty"`
+	// Aliases are those other domains, for the one that asks.
+	Aliases []string `json:"aliases,omitempty"`
 }
 
 // dockerSkipped counts the domains that a sweep leaves out.
@@ -235,11 +237,15 @@ func dockerSweepDomains(o dockerSweep) ([]dockerDomain, dockerSkipped, error) {
 		}
 		return cmp.Or(cmp.Compare(a.Program, b.Program), cmp.Compare(com(a), com(b)), cmp.Compare(len(a.Root), len(b.Root)), cmp.Compare(a.Root, b.Root))
 	})
-	asked := map[string]bool{}
+	asks := map[string]int{}
 	for i, d := range out {
 		k := d.Program + "\x00" + dockerhunt.BrandLabel(d.Root)
-		out[i].InfraOnly = asked[k]
-		asked[k] = true
+		if first, ok := asks[k]; ok {
+			out[i].InfraOnly = true
+			out[first].Aliases = append(out[first].Aliases, d.Root)
+		} else {
+			asks[k] = i
+		}
 	}
 	return out, skipped, nil
 }
@@ -440,7 +446,7 @@ func runDockerSweep(scanID string, o dockerSweep) (ended error) {
 			var res *dockerhunt.Result
 			err := utils.SafeCall(func() (err error) {
 				opts := opts
-				opts.Target, opts.InfraOnly = d.Root, d.InfraOnly
+				opts.Target, opts.InfraOnly, opts.Aliases = d.Root, d.InfraOnly, d.Aliases
 				res, err = dockerSweepHunt(ctx, opts)
 				return err
 			})

@@ -41,7 +41,7 @@ func ociCandidates(named []string, brand, where string) []nsCandidate {
 // images. GitHub has no anonymous package listing, so images are listed
 // through the packages API when the token may read it, and otherwise found by
 // asking GHCR for an image named after each of the owner's repositories.
-func discoverGHCR(ctx context.Context, gh *githubClient, reg *ociClient, root, brand string, named []string, opts Options) []*Namespace {
+func discoverGHCR(ctx context.Context, gh *githubClient, reg *ociClient, domains []string, brand string, named []string, opts Options) []*Namespace {
 	cands := ociCandidates(named, brand, "GitHub owner")
 	var out []*Namespace
 	found, lookups := 0, 0
@@ -70,7 +70,7 @@ func discoverGHCR(ctx context.Context, gh *githubClient, reg *ociClient, root, b
 		owner := strings.ToLower(prof.Login)
 		ns := &Namespace{Registry: RegGHCR, Name: owner, Confidence: c.conf, Evidence: []string{c.evidence},
 			Profile: &Profile{Namespace: owner, Type: prof.Type, FullName: prof.Name, Company: prof.Company, Location: prof.Location, ProfileURL: prof.Blog}}
-		if ProfileNamesTarget(root, prof.Blog, prof.Company, prof.Name, prof.Location, prof.Email) {
+		if root := profileDomain(domains, prof.Blog, prof.Company, prof.Name, prof.Location, prof.Email); root != "" {
 			ns.Confidence = ConfHigh
 			ns.Evidence = appendUnique(ns.Evidence, "GitHub profile names "+root)
 		}
@@ -81,7 +81,7 @@ func discoverGHCR(ctx context.Context, gh *githubClient, reg *ociClient, root, b
 		}
 		for _, r := range images {
 			ns.Repos = append(ns.Repos, RepoInfo{Repo: r})
-			if root != "" && ns.Confidence != ConfHigh && MentionsDomain(r.Description, root) {
+			if root := namedDomain(r.Description, domains); root != "" && ns.Confidence != ConfHigh {
 				ns.Confidence = ConfHigh
 				ns.Evidence = appendUnique(ns.Evidence, fmt.Sprintf("image %s description names %s", r.Ref(), root))
 			}
@@ -151,7 +151,7 @@ func ghcrImages(ctx context.Context, gh *githubClient, reg *ociClient, owner str
 
 // discoverQuay finds the target's Quay namespaces: operator-named, brand-name
 // variants with public repositories, and search hits.
-func discoverQuay(ctx context.Context, reg *ociClient, root, brand string, named []string, opts Options) []*Namespace {
+func discoverQuay(ctx context.Context, reg *ociClient, domains []string, brand string, named []string, opts Options) []*Namespace {
 	cands := ociCandidates(named, brand, "Quay namespace")
 	seen := map[string]int{}
 	for i, c := range cands {
@@ -166,8 +166,9 @@ func discoverQuay(ctx context.Context, reg *ociClient, root, brand string, named
 		for _, h := range hits {
 			ns := strings.SplitN(h.Repo, "/", 2)[0]
 			conf, ev := "", ""
+			root := namedDomain(h.Description, domains)
 			switch {
-			case MentionsDomain(h.Description, root):
+			case root != "":
 				conf, ev = mentionConf(ns, brand), fmt.Sprintf("quay.io/%s description names %s", h.Repo, root)
 			case searchNamespaceMatches(ns, brand):
 				conf, ev = ConfLow, fmt.Sprintf("Quay search %q matched quay.io/%s", brand, h.Repo)
@@ -211,7 +212,7 @@ func discoverQuay(ctx context.Context, reg *ociClient, root, brand string, named
 		ns := &Namespace{Registry: RegQuay, Name: c.name, Confidence: c.conf, Evidence: []string{c.evidence}, RepoCount: len(repos)}
 		for _, r := range repos {
 			ns.Repos = append(ns.Repos, RepoInfo{Repo: r})
-			if root != "" && ns.Confidence != ConfHigh && MentionsDomain(r.Description, root) && mentionConf(c.name, brand) == ConfHigh {
+			if root := namedDomain(r.Description, domains); root != "" && ns.Confidence != ConfHigh && mentionConf(c.name, brand) == ConfHigh {
 				ns.Confidence = ConfHigh
 				ns.Evidence = appendUnique(ns.Evidence, fmt.Sprintf("repo %s description names %s", r.Ref(), root))
 			}
@@ -310,9 +311,9 @@ func pickOCITags(all []string, max int) []string {
 // target's domain raises the namespace to high confidence.
 func triageSteps(res *Result, ns *Namespace, ref, digest string, steps []string) {
 	for i, step := range steps {
-		if res.RootDomain != "" && ns.Confidence != ConfHigh && MentionsDomain(step, res.RootDomain) {
+		if root := namedDomain(step, res.domains); root != "" && ns.Confidence != ConfHigh {
 			ns.Confidence = ConfHigh
-			ns.Evidence = appendUnique(ns.Evidence, fmt.Sprintf("build step of %s names %s", ref, res.RootDomain))
+			ns.Evidence = appendUnique(ns.Evidence, fmt.Sprintf("build step of %s names %s", ref, root))
 		}
 		for _, r := range TriageInstruction(step) {
 			res.HistoryHits = append(res.HistoryHits, HistoryHit{

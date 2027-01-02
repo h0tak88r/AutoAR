@@ -44,6 +44,9 @@ func sweepHunts(t *testing.T, next chan struct{}, hunt func(dockerhunt.Options) 
 		if o.InfraOnly {
 			name += " (hosts only)"
 		}
+		if len(o.Aliases) > 0 {
+			name += " and " + strings.Join(o.Aliases, " ")
+		}
 		ran = append(ran, name)
 		mu.Unlock()
 		if next != nil {
@@ -115,7 +118,7 @@ func TestBulkScanIsOneScan(t *testing.T) {
 		target string
 		want   []string
 	}{
-		{map[string]any{}, "all-programs", []string{"alpha.co.uk (hosts only)", "alpha.com", "beta.com", "bravo.com", "charlie.com"}},
+		{map[string]any{}, "all-programs", []string{"alpha.co.uk (hosts only)", "alpha.com and alpha.co.uk", "beta.com", "bravo.com", "charlie.com"}},
 		{map[string]any{"platform": "hackerone"}, "all-programs-h1", []string{"bravo.com", "charlie.com"}},
 		{map[string]any{"platform": "h1", "program": "Prog-B"}, "h1/prog-b", []string{"bravo.com"}},
 	} {

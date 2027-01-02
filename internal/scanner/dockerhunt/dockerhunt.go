@@ -52,6 +52,7 @@ type Options struct {
 	InfraOnly   bool                   // only probe the target's hosts, no registries
 	HostAllowed func(host string) bool // nil = probe every host of the target
 	Clients     *Clients               // shared by the runs of a sweep; nil = clients of its own
+	Aliases     []string               // other root domains of the same company (example.de), which count as its name too
 	HubUser     string                 // Docker Hub username (optional)
 	HubToken    string                 // Docker Hub personal access token (optional)
 	GitHubToken string                 // GitHub token (optional): 5,000 API calls an hour instead of 60; with read:packages it lists GHCR packages
@@ -108,6 +109,7 @@ type Result struct {
 	DeepSkipped []string        `json:"deep_skipped,omitempty"`
 	Exposures   []InfraExposure `json:"exposures"`
 	PullBudget  PullBudget      `json:"pull_budget"`
+	domains     []string        // RootDomain and its aliases
 }
 
 // Clients are the registry clients of a run. A sweep shares one set, so that its
@@ -182,6 +184,7 @@ func Hunt(ctx context.Context, opts Options) (*Result, error) {
 	case strings.Contains(target, "."):
 		res.RootDomain = utils.RootDomain(target)
 		brand = BrandLabel(res.RootDomain)
+		res.domains = append([]string{res.RootDomain}, opts.Aliases...)
 	case target != "":
 		opts.Namespaces = append([]string{target}, opts.Namespaces...)
 	}
@@ -196,15 +199,15 @@ func Hunt(ctx context.Context, opts Options) (*Result, error) {
 	}
 	hubOpts := opts
 	hubOpts.Namespaces = named[RegDockerHub]
-	res.Namespaces = discoverNamespaces(ctx, hub, res.RootDomain, brand, hubOpts)
+	res.Namespaces = discoverNamespaces(ctx, hub, res.domains, brand, hubOpts)
 	if brand != "" || len(named[RegGHCR]) > 0 {
 		if gh.token == "" && opts.Clients == nil {
 			logf("[DOCKER] No GitHub token set: GHCR discovery uses the anonymous GitHub API (60 calls an hour)")
 		}
-		res.Namespaces = append(res.Namespaces, discoverGHCR(ctx, gh, ghcr, res.RootDomain, brand, named[RegGHCR], opts)...)
+		res.Namespaces = append(res.Namespaces, discoverGHCR(ctx, gh, ghcr, res.domains, brand, named[RegGHCR], opts)...)
 	}
 	if brand != "" || len(named[RegQuay]) > 0 {
-		res.Namespaces = append(res.Namespaces, discoverQuay(ctx, quay, res.RootDomain, brand, named[RegQuay], opts)...)
+		res.Namespaces = append(res.Namespaces, discoverQuay(ctx, quay, res.domains, brand, named[RegQuay], opts)...)
 	}
 
 	readHistory(ctx, hub, map[string]*ociClient{RegGHCR: ghcr, RegQuay: quay}, res, opts)
@@ -256,7 +259,7 @@ const maxEvidence = 6
 
 // discoverNamespaces builds the namespace list: operator-named first, then
 // brand-name variants that exist, then search hits.
-func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string, opts Options) []*Namespace {
+func discoverNamespaces(ctx context.Context, hub *hubClient, domains []string, brand string, opts Options) []*Namespace {
 	byName := map[string]*Namespace{}
 	var order []string
 	add := func(name, conf, evidence string) *Namespace {
@@ -290,7 +293,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 		// any of them, so most hits are unrelated: keep a hit only when its
 		// description names the domain (mentionConf) or its namespace contains
 		// the brand (low, listed for review, never pulled).
-		for _, q := range utils.UniqueStrings([]string{brand, root}) {
+		for _, q := range utils.UniqueStrings([]string{brand, firstNonEmpty(domains...)}) {
 			if q == "" {
 				continue
 			}
@@ -302,8 +305,9 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 			kept := 0
 			for _, h := range hits {
 				ns := strings.SplitN(h.Repo, "/", 2)[0]
+				root := namedDomain(h.Description, domains)
 				switch {
-				case MentionsDomain(h.Description, root):
+				case root != "":
 					add(ns, mentionConf(ns, brand), fmt.Sprintf("repo %s description names %s", h.Repo, root))
 				case searchNamespaceMatches(ns, brand):
 					add(ns, ConfLow, fmt.Sprintf("search %q matched %s", q, h.Repo))
@@ -344,7 +348,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 		}
 		found++
 		ns.Profile = &prof
-		if ProfileNamesTarget(root, prof.ProfileURL, prof.Company, prof.FullName, prof.Location) {
+		if root := profileDomain(domains, prof.ProfileURL, prof.Company, prof.FullName, prof.Location); root != "" {
 			ns.Confidence = ConfHigh
 			ns.Evidence = appendUnique(ns.Evidence, "profile names "+root)
 		}
@@ -361,7 +365,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 		}
 		for _, r := range repos {
 			ns.Repos = append(ns.Repos, RepoInfo{Repo: r})
-			if root != "" && ns.Confidence != ConfHigh && MentionsDomain(r.Description, root) && mentionConf(name, brand) == ConfHigh {
+			if root := namedDomain(r.Description, domains); root != "" && ns.Confidence != ConfHigh && mentionConf(name, brand) == ConfHigh {
 				ns.Confidence = ConfHigh
 				ns.Evidence = appendUnique(ns.Evidence, fmt.Sprintf("repo %s description names %s", r.Ref(), root))
 			}

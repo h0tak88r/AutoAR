@@ -191,6 +191,45 @@ func TestMentionIsNoOwner(t *testing.T) {
 	}
 }
 
+// A company with country domains goes by each of them, and a search that Docker Hub cuts
+// short keeps what it gave.
+func TestAliasesAndCutOffSearch(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("page") == "2":
+			http.Error(w, `{"message":"pagination too large for anonymous requests"}`, http.StatusForbidden)
+		case strings.HasPrefix(r.URL.Path, "/v2/search/"):
+			json.NewEncoder(w).Encode(map[string]any{"count": 300, "next": srv.URL + "/v2/search/repositories/?page=2", "results": []map[string]any{
+				{"repo_name": "examplestore/app", "short_description": "the app of www.example.ro"}}})
+		case r.URL.Path == "/v2/users/examplestore/":
+			json.NewEncoder(w).Encode(map[string]any{"username": "examplestore"})
+		case r.URL.Path == "/v2/users/example/":
+			json.NewEncoder(w).Encode(map[string]any{"username": "example", "profile_url": "https://example.ro"})
+		case strings.HasSuffix(r.URL.Path, "/repositories"):
+			json.NewEncoder(w).Encode(map[string]any{"count": 1, "results": []map[string]any{{"name": "app", "namespace": "x"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	pointRegistriesAt(t, srv.URL)
+	opts := Options{Strict: true}
+	opts.defaults()
+	for _, c := range []struct {
+		domains []string
+		want    string
+	}{{[]string{"example.bg", "example.ro"}, ConfHigh}, {[]string{"example.bg"}, ""}} {
+		got := map[string]string{}
+		for _, ns := range discoverNamespaces(context.Background(), newHubClient("", ""), c.domains, "example", opts) {
+			got[ns.Name] = ns.Confidence
+		}
+		if c.want == ConfHigh && (got["example"] != ConfHigh || got["examplestore"] != ConfHigh) || c.want == "" && (got["example"] != ConfMedium || got["examplestore"] != ConfLow) {
+			t.Errorf("%v: %v", c.domains, got)
+		}
+	}
+}
+
 // Files of installed packages hold no keys of the company, unless one works.
 func TestPackageNoise(t *testing.T) {
 	line := func(file string, verified bool) string {
