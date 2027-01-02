@@ -73,7 +73,7 @@ var mcpScanTypes = map[string]mcpScanType{
 	"s3_bucket":       {handler: scanS3, field: "bucket", opts: []string{"region"}, takes: "bucket name or S3 URL", help: "one bucket"},
 	"github":          {handler: scanGitHub, field: "repo", takes: "owner/repo", help: "secrets in one repo"},
 	"github_org":      {handler: scanGitHubOrg, field: "domain", takes: "GitHub org", help: "secrets across an org"},
-	"docker":          {handler: scanDocker, field: "domain", opts: []string{"namespaces", "no_verify"}, takes: "root domain or namespace", help: "Docker exposure: the company's public container images on Docker Hub, GHCR and Quay (namespace guesses + search, rated by link to the domain), risky build steps (COPY id_rsa, ENV *_TOKEN=…), TruffleHog over layers, and open registries / Docker Engine API / Harbor / Portainer on its hosts; namespaces=[...] adds namespaces you know are theirs (acme = Docker Hub, ghcr.io/acme, quay.io/acme)"},
+	"docker":          {handler: scanDocker, field: "domain", opts: []string{"namespaces", "no_verify", "corpus", "platform", "program"}, takes: "root domain or namespace (blank + corpus=true: every in-scope domain of every program that is not paused, in ONE scan; platform and program narrow it)", help: "Docker exposure: the company's public container images on Docker Hub, GHCR and Quay (namespace guesses + search, rated by link to the domain), risky build steps (COPY id_rsa, ENV *_TOKEN=…), TruffleHog over layers, and open registries / Docker Engine API / Harbor / Portainer on its hosts; namespaces=[...] adds namespaces you know are theirs (acme = Docker Hub, ghcr.io/acme, quay.io/acme)"},
 	"ffuf":            {handler: scanFFuf, field: "target", opts: []string{"threads", "recursion", "bypass_403"}, takes: "URL", help: "content fuzzing"},
 	"nuclei_target":   {handler: scanNuclei, field: "url|domain", opts: []string{"mode"}, takes: "domain or URL", help: "nuclei on one target, mode full|cves|panels|default-logins|vulnerabilities"},
 }
@@ -201,7 +201,7 @@ func mcpScanBody(t mcpScanType, target string, args map[string]any) (map[string]
 				return nil, fmt.Errorf("region must look like us-east-1")
 			}
 			body[k] = s
-		case "webhook":
+		case "webhook", "platform", "program":
 			if s := argStr(args, k); s != "" {
 				body[k] = s
 			}
@@ -317,11 +317,12 @@ func planScanByType(typ, target, template string, args map[string]any) (scanLaun
 		return nil, fmt.Errorf("unknown scan type %q — use one of: %s", typ, strings.Join(mcpScanTypeNames(), ", "))
 	}
 	if target == "" {
-		// csp_gadget sweeps every live host with an explicit corpus=true;
+		// csp_gadget sweeps every live host, and docker every in-scope domain,
+		// with an explicit corpus=true;
 		// swagger can have its addresses in urls; every other handler type
 		// needs a target.
 		corpus, _ := args["corpus"].(bool)
-		if !(typ == "csp_gadget" && corpus) && !(typ == swaggerScan && args["urls"] != nil) {
+		if !((typ == "csp_gadget" || typ == "docker") && corpus) && !(typ == swaggerScan && args["urls"] != nil) {
 			return nil, fmt.Errorf("%s needs a target (%s)", typ, t.target())
 		}
 	}

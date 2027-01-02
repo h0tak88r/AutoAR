@@ -39,6 +39,17 @@ test('title falls back to "<Type> · <target>" and names the global target', () 
   assert.equal(w.scanDescription({ description: ' why \n' }), 'why');
 });
 
+test('a docker scan over all programs says so and counts domains', () => {
+  const w = load();
+  const s = { scan_id: 's1', scan_type: 'docker-exposure', target: 'all-programs', status: 'running', command: 'inprocess:docker-exposure target=all-programs sweep=true', can_pause: true, hosts_done: 50, hosts_total: 200 };
+  assert.match(w.scanTitle(s), /all programs$/);
+  assert.match(w.scanTitle({ ...s, target: 'all-programs-h1' }), /all programs on HackerOne$/);
+  assert.match(w.ScansPage.scanItemHtml(s), /50 of 200 domains done \(25%\)/);
+  assert.match(w.ScansPage.scanItemHtml({ ...s, scan_type: 'nuclei', target: 'global-subdomains' }), /50 of 200 hosts done/);
+  const wizard = fs.readFileSync(path.join(repoRoot, 'internal/api/ui/pages/launch-wizard.js'), 'utf8');
+  assert.match(wizard, /if \(chk\('wiz-docker-all'\)\) \{[^}]*payload = \{ all: true, platform: val\('wiz-docker-platform'\) \|\| undefined \};/);
+});
+
 test('active scan card shows title, target and description as inert text', () => {
   const w = load();
   const html = w.ScansPage.scanItemHtml({

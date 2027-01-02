@@ -3,12 +3,16 @@ package dockerhunt
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/utils"
@@ -140,7 +144,7 @@ func TestRunFindsLinkedNamespaceAndRiskyHistory(t *testing.T) {
 	}
 
 	// Deep-scan selection: the flagged old tag first, then the newest tag.
-	picks := pickDeepImages(res)
+	picks := pickDeepImages(res, false)
 	if len(picks) != 2 || picks[0].ref != "exampleco/cache-svc:1.4.2" || picks[1].ref != "exampleco/cache-svc:latest" {
 		t.Fatalf("picks = %+v", picks)
 	}
@@ -154,6 +158,97 @@ func TestRunFindsLinkedNamespaceAndRiskyHistory(t *testing.T) {
 	raw, _ := os.ReadFile(filepath.Join(scanDir, fileHistory))
 	if strings.Contains(string(raw), fakeSecret("", 40)) {
 		t.Fatal("history findings file holds the plaintext secret")
+	}
+}
+
+// A sweep reports only images that are clearly the target's, and only asks hosts it may.
+func TestStrict(t *testing.T) {
+	ns := func(name, conf string) *Namespace {
+		return &Namespace{Registry: RegDockerHub, Name: name, Confidence: conf, Repos: []RepoInfo{{Repo: Repo{Namespace: name, Name: "app"}, Tags: []Tag{{Name: "1"}}}}}
+	}
+	res := &Result{Namespaces: []*Namespace{ns("acme", ConfHigh), ns("acmeco", ConfMedium)},
+		HistoryHits: []HistoryHit{{Image: "acme/app:1"}, {Image: "acmeco/app:1"}}}
+	if n := len(pickDeepImages(res, false)); n != 2 {
+		t.Errorf("%d images for one domain, want 2", n)
+	}
+	if picks := pickDeepImages(res, true); len(picks) != 1 || picks[0].ref != "acme/app:1" {
+		t.Errorf("strict: %+v", picks)
+	}
+	if keepClearHits(res); len(res.HistoryHits) != 1 || res.HistoryHits[0].Image != "acme/app:1" {
+		t.Errorf("hits: %+v", res.HistoryHits)
+	}
+}
+
+// A repo of somebody else that mentions the domain says nothing about whose it is.
+func TestMentionIsNoOwner(t *testing.T) {
+	for _, c := range []struct{ ns, brand, want string }{
+		{"jdoe", "example", ConfLow}, {"jdoe", "jwt", ConfLow}, {"jwt", "jwt", ConfHigh}, {"jwtio", "jwt", ConfHigh},
+		{"exampleco", "example", ConfHigh}, {"example0blog", "example", ConfHigh},
+	} {
+		if got := mentionConf(c.ns, c.brand); got != c.want {
+			t.Errorf("%s for %s: %s, want %s", c.ns, c.brand, got, c.want)
+		}
+	}
+}
+
+// Files of installed packages hold no keys of the company, unless one works.
+func TestPackageNoise(t *testing.T) {
+	line := func(file string, verified bool) string {
+		return fmt.Sprintf(`{"DetectorName":"Box","Verified":%v,"SourceMetadata":{"Data":{"Docker":{"image":"a/b","file":%q}}}}`, verified, file)
+	}
+	for file, noise := range map[string]bool{
+		"/var/lib/dpkg/info/libc6:amd64.md5sums": true, "/usr/lib/x86_64-linux-gnu/libgnutls.so.30": true, "/./usr/lib64/python2.7/x.py": true,
+		"/usr/local/lib/python3.9/site-packages/x/test.pem": true, "/app/node_modules/public-encrypt/test/key.pem": true, "/root/.npm/_cacache/index": true,
+		"/usr/share/doc/x/README": true, "/var/cache/apt/pkgcache.bin": true, "/opt/yarn-v1.22.22/README.md": true, "usr/share/perl/5.28/x.pm": true,
+		"/opt/app/.env": false, "/usr/src/app/config.json": false, "/root/.ssh/id_rsa": false, "/etc/ssl/private/a.key": false,
+		"/usr/share/nginx/html/app.js": false, "/library/app.env": false, "/root/.aws/credentials": false, "": false,
+	} {
+		if got := packageNoise(line(file, false)); got != noise {
+			t.Errorf("%s: %v, want %v", file, got, noise)
+		}
+		if packageNoise(line(file, true)) {
+			t.Errorf("%s: a key that works always counts", file)
+		}
+	}
+}
+
+// Of one domain, too, only confirmed keys are findings.
+func TestUnconfirmedKeysAreNoFindings(t *testing.T) {
+	yes, no := secretRows(&Result{RootDomain: "example.com", Secrets: []string{`{"DetectorName":"AWS","Verified":true}`, `{"DetectorName":"Box","Verified":false}`, `{"DetectorName":"URI"}`}})
+	if len(yes) != 1 || len(no) != 2 || yes[0]["DetectorName"] != "AWS" || yes[0][TargetKey] != "example.com" {
+		t.Errorf("confirmed %v, others %v", yes, no)
+	}
+}
+
+// A sweep leaves a part of GitHub's hourly limit to the rest of AutoAR.
+func TestGitHubClientWaits(t *testing.T) {
+	left := "4000"
+	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", left)
+		w.Header().Set("X-RateLimit-Reset", reset)
+		w.Write([]byte(`{"login":"acme"}`))
+	}))
+	t.Cleanup(srv.Close)
+	pointRegistriesAt(t, srv.URL)
+	ask := func(c *githubClient) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, _, err := c.profile(ctx, "acme")
+		return err
+	}
+	sweep, one := NewClients("", "", "token").gh, newGitHubClient("token")
+	for range 2 {
+		if err := ask(sweep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left = "100"
+	if err := errors.Join(ask(sweep), ask(one), ask(one)); err != nil {
+		t.Fatalf("the answer that says so still counts, and a single scan does not wait: %v", err)
+	}
+	if err := ask(sweep); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("the sweep must wait for the next hour: %v", err)
 	}
 }
 

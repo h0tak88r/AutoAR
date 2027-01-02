@@ -9,8 +9,12 @@
 
   const TARGET_LABEL = { 'global-subdomains': 'all subdomains', corpus: 'whole corpus' };
 
+  const PLATFORM = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', it: 'Intigriti', cantina: 'Cantina', bizone: 'BI.ZONE', immunefi: 'Immunefi', sa: 'bugbounty.sa' };
+
   function prettyScanTarget(target) {
     const t = String(target || '').trim();
+    const all = /^all-programs(?:-(\w+))?$/.exec(t);
+    if (all) return all[1] ? `all programs on ${PLATFORM[all[1]] || all[1]}` : 'all programs';
     return TARGET_LABEL[t] || t || 'no target';
   }
 

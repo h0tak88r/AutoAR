@@ -167,7 +167,7 @@ func TestRunFindsGHCRAndQuayImages(t *testing.T) {
 		}
 	}
 
-	picks := pickDeepImages(res)
+	picks := pickDeepImages(res, false)
 	refs := map[string]string{}
 	for _, p := range picks {
 		refs[p.ref] = p.registry

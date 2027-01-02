@@ -44,10 +44,12 @@ const maxInfraHosts = 1000
 
 // probeInfra checks the root domain's live hosts (and the Docker ports the
 // ports scan recorded for them) with read-only GETs.
-func probeInfra(ctx context.Context, root string) []InfraExposure {
-	bases := infraBases(root)
+func probeInfra(ctx context.Context, root string, allowed func(host string) bool) []InfraExposure {
+	bases := infraBases(root, allowed)
 	if len(bases) == 0 {
-		logf("[DOCKER] No live hosts stored for %s; run livehosts first to probe for exposed registries", root)
+		if allowed == nil {
+			logf("[DOCKER] No live hosts stored for %s; run livehosts first to probe for exposed registries", root)
+		}
 		return nil
 	}
 	logf("[DOCKER] Probing %d base URL(s) on %s for exposed Docker registries, Engine APIs, Harbor and Portainer", len(bases), root)
@@ -87,13 +89,27 @@ func probeInfra(ctx context.Context, root string) []InfraExposure {
 }
 
 // infraBases lists base URLs to probe: each live host's own URL, plus
-// host:port URLs for Docker ports the ports scan saw open.
-func infraBases(root string) []string {
+// host:port URLs for Docker ports the ports scan saw open. Hosts that allowed (if
+// there is one) refuses are left out.
+func infraBases(root string, allowed func(host string) bool) []string {
+	verdict := map[string]bool{}
+	may := func(u string) bool {
+		if allowed == nil {
+			return true
+		}
+		h := utils.HostOf(u)
+		ok, known := verdict[h]
+		if !known {
+			ok = allowed(h)
+			verdict[h] = ok
+		}
+		return ok
+	}
 	seen := map[string]bool{}
 	var out []string
 	add := func(u string) {
 		u = strings.TrimRight(strings.TrimSpace(u), "/")
-		if u != "" && !seen[u] && len(out) < maxInfraHosts {
+		if u != "" && !seen[u] && len(out) < maxInfraHosts && may(u) {
 			seen[u] = true
 			out = append(out, u)
 		}

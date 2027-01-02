@@ -997,6 +997,34 @@ func ListProgramInScopeAssets(platform, handle string) ([]ProgramScopeAsset, err
 	return out, err
 }
 
+// InScopeWebAssets returns the current in-scope web assets of every program, of one
+// platform or of one program of it, without a limit. Only the platform, the handle and
+// the asset are filled in.
+func InScopeWebAssets(platform, handle string) ([]ProgramScopeAsset, error) {
+	c, err := programScopeAssetsDB()
+	if err != nil {
+		return nil, err
+	}
+	cond, args := "", []any{ProgramAssetWeb}
+	for _, f := range [][2]string{{"platform", platform}, {"lower(handle)", handle}} {
+		if v := strings.ToLower(strings.TrimSpace(f[1])); v != "" {
+			cond += " AND " + f[0] + " = ?"
+			args = append(args, v)
+		}
+	}
+	var out []ProgramScopeAsset
+	err = c.query(`SELECT platform, handle, asset FROM program_scope_assets
+		WHERE in_scope = 1 AND present = 1 AND type_class = ?`+cond+` ORDER BY platform, handle, asset`, func(r rowScanner) error {
+		a := ProgramScopeAsset{InScope: true, Present: true}
+		if err := r.Scan(&a.Platform, &a.Handle, &a.Asset); err != nil {
+			return err
+		}
+		out = append(out, a)
+		return nil
+	}, args...)
+	return out, err
+}
+
 // midLabelWildcard reports a host pattern with a "*" beyond a leading "*."
 // (boards.*.example.com, api-*.example.com). The catalog form widens it to
 // "*.example.com", so it would share, and overwrite, the real wildcard's row:

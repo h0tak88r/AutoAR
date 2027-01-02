@@ -338,6 +338,8 @@ type ScanRequest struct {
 	Pattern           *string `json:"pattern"`
 	Interval          *int    `json:"interval"`
 	All               *bool   `json:"all"`
+	Platform          *string `json:"platform"` // docker with all: only this platform
+	Program           *string `json:"program"`  // docker with all: only this program of it
 	Daemon            *bool   `json:"daemon"`
 	Mode              *string `json:"mode"`
 	SkipJS            *bool   `json:"skip_js"`

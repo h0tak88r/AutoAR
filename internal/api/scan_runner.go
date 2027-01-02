@@ -434,6 +434,9 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	// hung scanner (e.g. waiting on an unreachable host) doesn't hold a
 	// semaphore slot forever. Default: 6 hours. Override: AUTOAR_SCAN_TIMEOUT.
 	maxDur := scanTimeoutFor(scanType)
+	if isDockerSweep(scanType, command) {
+		maxDur = max(maxDur, dockerSweepBudget)
+	}
 	ctx, cancelCtx := context.WithTimeout(context.Background(), maxDur)
 	defer cancelCtx() // always release resources
 

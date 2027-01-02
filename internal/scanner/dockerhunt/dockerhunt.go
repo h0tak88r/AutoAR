@@ -24,6 +24,7 @@ package dockerhunt
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -44,9 +45,16 @@ type Options struct {
 	SkipDeep      bool     // history + inventory only
 	SkipInfra     bool     // no probes of the target's hosts
 	NoVerify      bool     // never let TruffleHog test found keys against their provider
-	HubUser       string   // Docker Hub username (optional)
-	HubToken      string   // Docker Hub personal access token (optional)
-	GitHubToken   string   // GitHub token (optional): 5,000 API calls an hour instead of 60; with read:packages it lists GHCR packages
+	MaxLookups    int      // namespace names looked up per registry (default 3 * MaxNamespaces)
+	// Strict is for a sweep over many companies: only what is clearly the target's (high
+	// confidence) is pulled and reported. A namespace that just has the name is listed.
+	Strict      bool
+	InfraOnly   bool                   // only probe the target's hosts, no registries
+	HostAllowed func(host string) bool // nil = probe every host of the target
+	Clients     *Clients               // shared by the runs of a sweep; nil = clients of its own
+	HubUser     string                 // Docker Hub username (optional)
+	HubToken    string                 // Docker Hub personal access token (optional)
+	GitHubToken string                 // GitHub token (optional): 5,000 API calls an hour instead of 60; with read:packages it lists GHCR packages
 }
 
 func (o *Options) defaults() {
@@ -58,6 +66,9 @@ func (o *Options) defaults() {
 	}
 	if o.MaxTags <= 0 {
 		o.MaxTags = 5
+	}
+	if o.MaxLookups <= 0 {
+		o.MaxLookups = o.MaxNamespaces * 3
 	}
 	if o.MaxDeep <= 0 {
 		o.MaxDeep = 15
@@ -99,22 +110,65 @@ type Result struct {
 	PullBudget  PullBudget      `json:"pull_budget"`
 }
 
+// Clients are the registry clients of a run. A sweep shares one set, so that its
+// domains wait for the same request limits.
+type Clients struct {
+	hub        *hubClient
+	gh         *githubClient
+	ghcr, quay *ociClient
+}
+
+// NewClients returns clients for a sweep. GitHub's limit is shared with the rest of
+// AutoAR: these leave githubReserve requests of every hour to it and wait for the next one.
+func NewClients(hubUser, hubToken, githubToken string) *Clients {
+	c := newClients(hubUser, hubToken, githubToken)
+	c.gh.wait = c.gh.token != ""
+	return c
+}
+
+func newClients(hubUser, hubToken, githubToken string) *Clients {
+	return &Clients{hub: newHubClient(hubUser, hubToken), gh: newGitHubClient(githubToken), ghcr: newGHCRClient(), quay: newQuayClient()}
+}
+
 func logf(format string, args ...any) { logger.GetLogger().Infof(format, args...) }
 
 func warnf(format string, args ...any) {
 	utils.RecordScanWarning(utils.GetCurrentScanID(), format, args...)
 }
 
+// capf reports a limit that was reached. In a sweep that is how it is meant, not a warning.
+func capf(opts Options) func(string, ...any) {
+	if opts.Strict {
+		return logf
+	}
+	return warnf
+}
+
 // Run executes the scan and writes its files into the scan's folder.
 func Run(ctx context.Context, opts Options) (*Result, error) {
+	res, err := Hunt(ctx, opts)
+	if err == nil {
+		writeOutputs(res)
+	}
+	return res, err
+}
+
+// Hunt executes the scan and writes nothing.
+func Hunt(ctx context.Context, opts Options) (*Result, error) {
 	opts.defaults()
 	target := strings.ToLower(strings.TrimSpace(opts.Target))
 	if target == "" && len(opts.Namespaces) == 0 {
 		return nil, fmt.Errorf("a root domain or a namespace is required")
 	}
 	res := &Result{Target: target}
-	hub := newHubClient(opts.HubUser, opts.HubToken)
-	if hub.user != "" && hub.pat != "" {
+	cl := opts.Clients
+	if cl == nil {
+		cl = newClients(opts.HubUser, opts.HubToken, opts.GitHubToken)
+	}
+	hub, gh, ghcr, quay := cl.hub, cl.gh, cl.ghcr, cl.quay
+	if opts.Clients != nil || opts.InfraOnly {
+		// A sweep says it once.
+	} else if hub.user != "" && hub.pat != "" {
 		logf("[DOCKER] Using Docker Hub account %s for registry pulls", hub.user)
 	} else {
 		logf("[DOCKER] No Docker Hub token set: registry pulls are anonymous (lower pull limit)")
@@ -137,13 +191,14 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		named[reg] = append(named[reg], name)
 	}
 
+	if opts.InfraOnly {
+		brand, named = "", nil
+	}
 	hubOpts := opts
 	hubOpts.Namespaces = named[RegDockerHub]
 	res.Namespaces = discoverNamespaces(ctx, hub, res.RootDomain, brand, hubOpts)
-	gh := newGitHubClient(opts.GitHubToken)
-	ghcr, quay := newGHCRClient(), newQuayClient()
 	if brand != "" || len(named[RegGHCR]) > 0 {
-		if gh.token == "" {
+		if gh.token == "" && opts.Clients == nil {
 			logf("[DOCKER] No GitHub token set: GHCR discovery uses the anonymous GitHub API (60 calls an hour)")
 		}
 		res.Namespaces = append(res.Namespaces, discoverGHCR(ctx, gh, ghcr, res.RootDomain, brand, named[RegGHCR], opts)...)
@@ -154,15 +209,17 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 
 	readHistory(ctx, hub, map[string]*ociClient{RegGHCR: ghcr, RegQuay: quay}, res, opts)
 	sortNamespaces(res.Namespaces)
+	if opts.Strict {
+		keepClearHits(res)
+	}
 
 	if !opts.SkipDeep {
 		deepScan(ctx, hub, res, opts)
 	}
 	if !opts.SkipInfra && res.RootDomain != "" {
-		res.Exposures = probeInfra(ctx, res.RootDomain)
+		res.Exposures = probeInfra(ctx, res.RootDomain, opts.HostAllowed)
 	}
 
-	writeOutputs(res)
 	linked := 0
 	for _, ns := range res.Namespaces {
 		if ns.Confidence != ConfLow {
@@ -173,10 +230,24 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	for _, ns := range res.Namespaces {
 		perReg[ns.Registry]++
 	}
-	logf("[SUMMARY] docker exposure on %s: %d namespace(s) linked (%d checked: Docker Hub %d, GHCR %d, Quay %d), %d risky build step(s), %d layer secret(s) in %d image(s), %d exposed Docker service(s)",
+	logf("[SUMMARY] docker exposure on %s: %d namespace(s) linked (%d checked: Docker Hub %d, GHCR %d, Quay %d), %d risky build step(s), %d possible key(s) in %d image(s), %d exposed Docker service(s)",
 		firstNonEmpty(res.RootDomain, target), linked, len(res.Namespaces), perReg[RegDockerHub], perReg[RegGHCR], perReg[RegQuay],
 		len(res.HistoryHits), len(res.Secrets), len(res.DeepScanned), len(res.Exposures))
 	return res, nil
+}
+
+// keepClearHits drops the build steps of images that may be somebody else's.
+func keepClearHits(res *Result) {
+	clear := map[string]bool{}
+	for _, ns := range res.Namespaces {
+		for _, r := range ns.Repos {
+			clear[r.Ref()] = ns.Confidence == ConfHigh
+		}
+	}
+	res.HistoryHits = slices.DeleteFunc(res.HistoryHits, func(h HistoryHit) bool {
+		repo, _, _ := strings.Cut(h.Image, ":")
+		return !clear[repo]
+	})
 }
 
 // maxEvidence caps the reasons kept per namespace; search can match dozens of
@@ -217,8 +288,8 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 		}
 		// Search by brand and by domain. Hub search splits words and matches
 		// any of them, so most hits are unrelated: keep a hit only when its
-		// description names the domain (high) or its namespace contains the
-		// brand (low, listed for review, never pulled).
+		// description names the domain (mentionConf) or its namespace contains
+		// the brand (low, listed for review, never pulled).
 		for _, q := range utils.UniqueStrings([]string{brand, root}) {
 			if q == "" {
 				continue
@@ -233,7 +304,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 				ns := strings.SplitN(h.Repo, "/", 2)[0]
 				switch {
 				case MentionsDomain(h.Description, root):
-					add(ns, ConfHigh, fmt.Sprintf("repo %s description names %s", h.Repo, root))
+					add(ns, mentionConf(ns, brand), fmt.Sprintf("repo %s description names %s", h.Repo, root))
 				case searchNamespaceMatches(ns, brand):
 					add(ns, ConfLow, fmt.Sprintf("search %q matched %s", q, h.Repo))
 				default:
@@ -250,13 +321,12 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 	// capped by maxLookups.
 	var out []*Namespace
 	found, lookups := 0, 0
-	maxLookups := opts.MaxNamespaces * 3
 	sort.SliceStable(order, func(i, j int) bool {
 		return confRank(byName[order[i]].Confidence) > confRank(byName[order[j]].Confidence)
 	})
 	for i, name := range order {
-		if found >= opts.MaxNamespaces || lookups >= maxLookups {
-			warnf("[DOCKER] Stopped after %d namespace lookup(s); %d more candidate(s) not checked", lookups, len(order)-i)
+		if found >= opts.MaxNamespaces || lookups >= opts.MaxLookups {
+			capf(opts)("[DOCKER] Stopped after %d namespace lookup(s); %d more candidate(s) not checked", lookups, len(order)-i)
 			break
 		}
 		if ctx.Err() != nil {
@@ -291,7 +361,7 @@ func discoverNamespaces(ctx context.Context, hub *hubClient, root, brand string,
 		}
 		for _, r := range repos {
 			ns.Repos = append(ns.Repos, RepoInfo{Repo: r})
-			if root != "" && ns.Confidence != ConfHigh && MentionsDomain(r.Description, root) {
+			if root != "" && ns.Confidence != ConfHigh && MentionsDomain(r.Description, root) && mentionConf(name, brand) == ConfHigh {
 				ns.Confidence = ConfHigh
 				ns.Evidence = appendUnique(ns.Evidence, fmt.Sprintf("repo %s description names %s", r.Ref(), root))
 			}

@@ -16,6 +16,14 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.37.0
+
+- **Docker exposure over all programs, as one scan:** tick **Every in-scope domain of every program** in **New scan ▸ Docker Exposure**, for all platforms or one. It is one scan like the global nuclei sweep: it says how many domains are done, can pause, and goes on after a restart. It asks the registries once for a company's name, however many country domains its program lists, and only requests hosts that are in scope.
+- **Far fewer wrong findings from Docker Exposure**, for one domain too: a key is a finding only when its provider confirms it; the others are in the scan's file of unconfirmed keys. Checksums, test keys and examples in the files of installed packages are left out. Somebody else's repository that only mentions the domain no longer counts as the company's. Risky build steps are in a file to look through.
+- **Open registries and Docker APIs** that the scan finds now reach Findings. They only were on the scan's page before.
+- **Over MCP:** `bulk_scan` (or `run_scan type=docker corpus=true`) starts that one scan. It used to start one per domain, stopped at 100 a call, started the same ones again on the next call and saw only the first 500 scope entries of a platform.
+- **Keys found in images** name the company's domain as their host, not `hub.docker.com`.
+
 ## New in 7.36.2
 
 - **News of reports only for admins:** a new state, severity, bounty or comment on a report shows on the bell of admins, whoever sent the report. Members keep the rest of their bell. The usernames on the platforms in **Settings ▸ Users** are gone, because only this used them.
@@ -670,7 +678,7 @@ API (and `run_scan` over MCP) rather than from the CLI:
 | **JS endpoints** — API paths in a domain's JavaScript | Dashboard scan type / `POST /scan/js-endpoints`; phase of `autoar subdomain` |
 | **MCP discovery** — exposed MCP servers | Dashboard scan type / `POST /scan/mcp-discovery`; phase of `autoar domain run` and `autoar subdomain` |
 | **GitHub secret scanning** | One repository: dashboard scan type / `POST /scan/github`. An organization: `POST /scan/github_org` |
-| **Docker exposure** — a target's public images on Docker Hub, GHCR and Quay, searched for secrets | Dashboard scan type / `POST /scan/docker`; every target of a platform with MCP `bulk_scan` |
+| **Docker exposure** — a target's public images on Docker Hub, GHCR and Quay, searched for secrets | Dashboard scan type / `POST /scan/docker`; every in-scope domain of all programs in one scan with the box in the wizard, `{"all": true}` or MCP `bulk_scan` |
 | **AEM discovery and scanning** | Phase of `autoar domain run` and `autoar subdomain` |
 | **Dependency confusion** (npm, PyPI and RubyGems manifests on live hosts) + WordPress plugins and themes | Phases of `autoar domain run` and `autoar subdomain`; by hand in Security Lab → Dependency Confusion |
 | **S3 bucket permutation enumeration** | Phase of `autoar domain run` and `autoar subdomain`; `POST /scan/s3` with a `domain` (the CLI exposes only `s3 scan` for one bucket) |

@@ -3,7 +3,8 @@ package api
 // Pause and Resume of a running scan.
 //
 // A nuclei sweep over every live host can pause: it works in batches and keeps
-// a checkpoint (sweepCheckpoint). Pause lets the batch that is running finish.
+// a checkpoint (sweepCheckpoint). So can a docker scan of every program, between
+// two domains. Pause lets the batch that is running finish.
 // Then the worker ends and the row stays "paused": it holds no slot, and it is
 // still there after a restart. Resume starts a new worker, which goes on from
 // the checkpoint; until it has a slot the row is queued, like that of any scan
@@ -39,9 +40,10 @@ var ErrScanPaused = errors.New("scan paused by user")
 // var so tests can shorten it).
 var pausePoll = 500 * time.Millisecond
 
-// sweepCanPause: the scan is a nuclei sweep over every live host.
+// sweepCanPause: the scan is a nuclei sweep over every live host, or a docker scan of
+// every program.
 func sweepCanPause(scanType, target, command string) bool {
-	return strings.EqualFold(scanType, "nuclei") && !isRacePassTarget(target) &&
+	return isDockerSweep(scanType, command) || strings.EqualFold(scanType, "nuclei") && !isRacePassTarget(target) &&
 		strings.Contains(command, "target=global-subdomains template=") && !strings.Contains(command, "targeted=true")
 }
 
@@ -112,7 +114,7 @@ func PauseScanByID(id string) (string, error) {
 		scan.Status = scanStatusPaused
 		return "paused", nil
 	case scan.Status != "running" || !sweepCanPause(scan.ScanType, scan.Target, scan.Command):
-		return "", errors.New("this scan has no point to go on from, so it can only be stopped; Pause works for nuclei sweeps over all hosts")
+		return "", errors.New("this scan has no point to go on from, so it can only be stopped; Pause works for nuclei sweeps over all hosts and docker scans of every program")
 	}
 	scan.PauseRequested = true
 	savePauseWish(id)

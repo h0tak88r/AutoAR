@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/scanner/dockerhunt"
 	"github.com/h0tak88r/AutoAR/internal/triage"
 )
 
@@ -42,7 +43,7 @@ func ingestableVulnFile(name string) bool {
 	}
 	for _, ok := range []string{"zeroday", "misconfig", "takeover", "dangling", "dnsreap", "cf1016", "cf-1016",
 		"exposure", "secret", "dalfox", "sqlmap", "depconf", "confusion", "backup", "aem", "mcp-server",
-		"mcp_discovery", "aws-", "azure-", "gcp-", "bucket", "s3-", "firebase", "swagger-hits"} {
+		"mcp_discovery", "aws-", "azure-", "gcp-", "bucket", "s3-", "firebase", "swagger-hits", dockerInfraFiles} {
 		if strings.Contains(n, ok) {
 			return true
 		}
@@ -127,6 +128,9 @@ func findingFromRow(scanID string, r parsedFinding) (triage.Finding, bool) {
 		if b, err := json.Marshal(r.Raw); err == nil {
 			f.Response = clipStr(string(b), 6000) // the module's own record is the evidence
 		}
+	}
+	if t, _ := r.Raw[dockerhunt.TargetKey].(string); t != "" {
+		f.Host = t // whose image it is; the address is the registry's
 	}
 	if module == swaggerScan {
 		swaggerEvidence(&f, r.Raw)
