@@ -16,6 +16,10 @@ AutoAR keeps its data, the result files of the scans included, in PostgreSQL; th
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
 
+## New in 7.37.1
+
+- **Docker Exposure misses fewer images:** in a scan of every program, a company that only has country domains (`example.bg`, `example.ro`) is recognised by each of them, and a search that Docker Hub cuts short keeps the results it gave.
+
 ## New in 7.37.0
 
 - **Docker exposure over all programs, as one scan:** tick **Every in-scope domain of every program** in **New scan ▸ Docker Exposure**, for all platforms or one. It is one scan like the global nuclei sweep: it says how many domains are done, can pause, and goes on after a restart. It asks the registries once for a company's name, however many country domains its program lists, and only requests hosts that are in scope.

@@ -196,7 +196,7 @@ func TestGitHubRateLimitStopsGHCRDiscovery(t *testing.T) {
 	pointRegistriesAt(t, srv.URL)
 	opts := Options{}
 	opts.defaults()
-	out := discoverGHCR(context.Background(), newGitHubClient(""), newGHCRClient(), "example.com", "example", nil, opts)
+	out := discoverGHCR(context.Background(), newGitHubClient(""), newGHCRClient(), []string{"example.com"}, "example", nil, opts)
 	if len(out) != 0 || calls != 1 {
 		t.Fatalf("after the limit: %d namespaces, %d calls (want 0, 1)", len(out), calls)
 	}

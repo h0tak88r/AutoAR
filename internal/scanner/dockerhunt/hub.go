@@ -302,6 +302,11 @@ func (c *hubClient) search(ctx context.Context, query string, max int) ([]Search
 			} `json:"results"`
 		}
 		if err := c.getJSON(ctx, next, &page); err != nil {
+			if len(out) > 0 && ctx.Err() == nil {
+				// Docker Hub shows only the first pages without a sign-in.
+				logf("[DOCKER] Docker Hub search %q: the first %d result(s) only: %v", query, len(out), err)
+				break
+			}
 			return out, total, err
 		}
 		total = page.Count
