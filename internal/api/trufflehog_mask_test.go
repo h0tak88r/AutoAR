@@ -26,8 +26,11 @@ func TestMaskStoredKeys(t *testing.T) {
 		t.Fatalf("%d hits", hits)
 	}
 	list, _, err := db.ListFindings(db.FindingFilter{ScanID: "old", Limit: 5})
-	if err != nil || len(list) != 1 || !strings.Contains(list[0].Evidence, key) {
+	if err != nil || len(list) != 1 {
 		t.Fatalf("before: %v %v", list, err)
+	}
+	if f, err := db.GetFinding(list[0].ID); err != nil || !strings.Contains(f.Evidence, key) { // a list has no evidence
+		t.Fatalf("before: %v %+v", err, f)
 	}
 	if err := db.UpdateFindingReport(list[0].ID, "the key is "+key); err != nil {
 		t.Fatal(err)
